@@ -15,6 +15,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { JIUGUAN_ENDPOINT, JiuguanCdpClient, jiuguanAvailable, jiuguanReset } from './jiuguan-webview.js';
+import {
+    allowsProxy, buildCatalogContext, catalogGreetings, definitionPublic, extractCard, extractCharName,
+    extractExample, extractFirstMessage, extractScenario, fieldsFromMeta, fieldsFromPayload, getSystemContent,
+    htmlToText, loadLoreBudget, LORE_TOKEN_CAP, mergeLorebookTexts, normalizeExtractedGreetings, parsePublishedContent,
+    parseScriptRecord, restoreMacros, scanInjectedFields, separate, splitEntries, splitTrigger, stripJanitorCredit,
+    withoutInjected,
+} from './janitor-lore.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -3427,6 +3434,72 @@ function registerJanitoraiBrowserRoutes(router) {
         }
     });
 
+    // Fires the character's closed lorebooks and captures what janitorai injects, alongside the
+    // card. The lore comes back as raw text; Character Library rebuilds it into entries with the
+    // user's own LLM connection. Long-running: progress and cancel share the recover job plumbing.
+    router.post('/janitorai-lore-capture', async (req, res) => {
+        const { characterId, token: clientToken, refreshToken, jobId, trigger } = req.body ?? {};
+        if (typeof characterId !== 'string' || !JANITORAI_UUID_RE.test(characterId)) {
+            return res.status(400).json({ error: 'characterId must be a JanitorAI character uuid' });
+        }
+        for (const t of [clientToken, refreshToken]) {
+            if (t !== undefined && (typeof t !== 'string' || t.length > 4096)) {
+                return res.status(400).json({ error: 'Invalid token' });
+            }
+        }
+        if (jobId !== undefined && (typeof jobId !== 'string' || jobId.length > 64)) {
+            return res.status(400).json({ error: 'Invalid jobId' });
+        }
+        const opts = trigger && typeof trigger === 'object' ? trigger : {};
+        const extra = typeof opts.extra === 'string' ? opts.extra.slice(0, 20000) : '';
+        const report = (phase, n = 0) => setRecoverPhase(jobId, phase, n);
+        const cancelled = () => isRecoverCancelled(jobId);
+        const busy = [..._recoverInFlight.entries()].find(([id]) => id !== jobId);
+        if (busy) {
+            return res.status(409).json({
+                ok: false, error: 'An extraction is already running; wait for it or close its card to stop it.',
+                characterId: busy[1].characterId,
+            });
+        }
+        if (jobId) _recoverInFlight.set(jobId, { characterId, at: Date.now() });
+        try {
+            report('setup');
+            const endpoint = await resolveBrowserEndpoint(req);
+            const result = await withJanitoraiPage(endpoint, async (page) => {
+                await page.goto(`${JANITORAI_ORIGIN}/`, { timeout: CDP_NAV_TIMEOUT });
+                await new Promise(r => setTimeout(r, 3500));
+                const browser = readJanitoraiToken(await page.cookies([JANITORAI_ORIGIN]));
+                const token = clientToken || browser.token;
+                const inject = janitoraiSessionToInject(browser, clientToken, refreshToken);
+                if (inject) await injectJanitoraiSession(page, inject.accessToken, inject.refreshToken);
+                if (!token) throw new Error('This needs a JanitorAI account. Sign in under Settings > Online > JanitorAI.');
+                const detailRes = await page.evaluate(janitoraiCall('GET', `/hampter/characters/${characterId}`, null, token));
+                if (detailRes.status === 404) throw new Error('That character no longer exists on JanitorAI.');
+                if (detailRes.status >= 400 || !detailRes.data) throw new Error(`JanitorAI returned HTTP ${detailRes.status} for that character.`);
+                const detail = detailRes.data;
+                const capture = await captureJanitoraiPrompt(page, token, detail, {
+                    lore: true,
+                    trigger: { card: opts.card !== false, catalog: opts.catalog !== false, greetings: opts.greetings === true, lorebookDescs: opts.lorebookDescs === true, extra },
+                    report,
+                    cancelled,
+                });
+                return { detail, ...capture, definitionHidden: !detail.personality };
+            });
+            report('done');
+            res.json({ ok: true, ...result });
+        } catch (err) {
+            if (err?.cancelled) {
+                res.status(499).json({ ok: false, cancelled: true, error: 'Extraction cancelled' });
+            } else {
+                console.warn('[cl-helper] JanitorAI lore capture failed:', err.message);
+                res.status(502).json({ ok: false, error: err.message });
+            }
+        } finally {
+            clearRecoverJob(jobId);
+            if (jobId) setTimeout(() => _recoverProgress.delete(jobId), 30000);
+        }
+    });
+
     // Best effort for the one state /janitorai-extract cannot reach: definition locked AND the
     // creator forbids proxies, so no prompt is ever handed back. Asks the site's own model to
     // copy its context out instead. The result is MODEL OUTPUT and is labelled as such all the
@@ -3704,11 +3777,13 @@ async function sendChatMessage(page, text, step) {
 }
 
 /**
- * The generateAlpha capture. Every account mutation is undone in the finally block. The persona
- * is named with a random sentinel rather than the macro itself: janitorai substitutes the
- * persona name into the prompt, so a sentinel round-trips back to the macro exactly.
+ * Puts the account into capture mode for `body` and undoes it afterwards, whatever happens:
+ * a throwaway persona named with a random sentinel (janitorai substitutes the persona name into
+ * the prompt, so the sentinel round-trips back to {{user}} exactly), a dead-end proxy preset so
+ * janitorai assembles the prompt in the browser and hands it back, and context_length 0 so the
+ * prompt keeps its section boundaries. Restores the settings, preset, persona and profile name.
  */
-async function extractHiddenDefinition(page, token, detail) {
+async function withExtractionSession(page, token, detail, body) {
     // Rare and user-driven, so it narrates itself. Shapes only, never the token or the definition.
     const started = Date.now();
     const step = (msg) => console.log(`[cl-helper] extract +${((Date.now() - started) / 1000).toFixed(1)}s ${msg}`);
@@ -3745,7 +3820,6 @@ async function extractHiddenDefinition(page, token, detail) {
     const userSentinel = randomHex(12).toUpperCase();
     let proxyId = null;
     let personaId = null;
-    let chatId = null;
     let profileRestore = null;
     try {
         // A first chat on a fresh account raises a profile modal that eats the message. It gates
@@ -3814,73 +3888,8 @@ async function extractHiddenDefinition(page, token, detail) {
             throw new Error(`JanitorAI did not switch to the temporary preset, so the definition cannot be read (HTTP ${switched.status}, it reported ${shape}). Open your API settings on janitorai.com once, then try again.`);
         }
 
-        const chat = await page.evaluate(janitoraiCall('POST', '/hampter/chats',
-            personaId ? { character_id: detail.id, persona_id: personaId } : { character_id: detail.id }, token));
-        chatId = chat.data?.id;
-        step(`chat HTTP ${chat.status} id=${chatId || 'none'}`);
-        if (!chatId) throw new Error(`Could not open a chat with that character (HTTP ${chat.status})`);
-
-        const capture = page.captureResponse(/generateAlpha/, { timeout: 45000, frameDone: isAlphaDoneFrame });
-        try {
-            await page.goto(`${JANITORAI_ORIGIN}/chats/${chatId}`, { timeout: CDP_NAV_TIMEOUT });
-            // Same reason as the recovery path: a CDP target is a background tab, and a throttled
-            // renderer can sit on the request this send is meant to trigger.
-            await page.send('Page.bringToFront').catch(() => {});
-
-            await sendChatMessage(page, 'hi', step);
-
-            const body = (await capture.wait())?.text || null;
-            step(`generateAlpha ${body ? `captured ${String(body).length} bytes` : 'NOT SEEN (45s)'}`);
-            if (!body) throw new Error('JanitorAI never assembled the prompt. It may be rate limiting; try again shortly.');
-
-            // The payload is the whole chat request, not just the definition:
-            //   system    = the definition
-            //   user "."  = a dummy turn janitorai injects
-            //   assistant = the character's opening line, ie. the first message
-            //   user      = our priming message
-            // A withheld definition withholds first_message from the API too, so the assistant
-            // turn is the only place it can be recovered from.
-            let system = '';
-            let firstMessage = '';
-            try {
-                const msgs = JSON.parse(body).messages || [];
-                system = msgs.find(m => m.role === 'system')?.content || '';
-                firstMessage = msgs.find(m => m.role === 'assistant')?.content || '';
-            } catch {
-                // Proxy mode is the only mode that hands the assembled prompt back, so a creator
-                // who forbids it has closed the sole surface the definition can be read from.
-                if (/proxies are forbidden/i.test(body)) {
-                    throw new Error('The creator has turned off proxy access for this character, so its definition cannot be recovered.');
-                }
-                // Anything else: keep what janitorai said, or an opaque parse error reads like a CL bug.
-                throw new Error(`JanitorAI did not return a prompt for this character: ${promptErrorSnippet(body)}`);
-            }
-            if (!system) throw new Error('Captured prompt carried no system message.');
-            return {
-                detail,
-                definition: restoreJanitoraiMacros(system, { userSentinel, detail }),
-                firstMessage: firstMessage ? restoreJanitoraiMacros(firstMessage, { userSentinel, detail }) : '',
-                extracted: true,
-            };
-        } finally {
-            capture.cancel();
-        }
+        return await body({ personaId, userSentinel, step });
     } finally {
-        // The chat exists only so janitorai will assemble the prompt; it is a side effect of the
-        // capture, not a result. Leaving it behind puts one dead entry in the account's chat list
-        // per extraction. Removed before the persona it references.
-        if (chatId) {
-            await page.evaluate(`
-                (async () => {
-                    try {
-                        const r = await fetch('/hampter/chats/${chatId}', {
-                            method: 'DELETE', credentials: 'include',
-                            headers: { Authorization: 'Bearer ' + ${JSON.stringify(token)} },
-                        });
-                        return r.status;
-                    } catch { return 0; }
-                })()`).catch(() => {});
-        }
         if (personaId) {
             await page.evaluate(`
                 (async () => {
@@ -3926,6 +3935,287 @@ async function extractHiddenDefinition(page, token, detail) {
     }
 }
 
+
+// ----------------------------------------------------------------------------- prompt capture
+//
+// Ported from Glaze (hydall/Glaze, AGPL-3.0), janitor_webview_proxy.dart captureGenerateAlpha and
+// janitor_extractor.dart extract, which port JAR and the SillyTavern janitor-lorebook plugin.
+// A capture sends "." (the BEFORE snapshot: card, almost no lore), then a trigger message packed
+// with the card and the catalog's names so as many closed-lorebook entries fire as possible (the
+// AFTER snapshot). janitor-lore.js takes the two prompts apart.
+
+/** Account-mutating captures run one at a time; overlapping ones would undo each other. */
+let _accountChain = Promise.resolve();
+function serializeAccount(fn) {
+    const run = _accountChain.then(fn, fn);
+    _accountChain = run.catch(() => {});
+    return run;
+}
+
+const CAPTURE_PROBE_MS = 60000;
+const CAPTURE_TRIGGER_MS = 120000;
+const MAX_SPLIT_PASSES = 16;
+
+function cancelledError() {
+    return Object.assign(new Error('Recovery cancelled'), { cancelled: true });
+}
+
+/** Opens a fresh chat bound to the capture persona, runs `fn(chatId)`, always deletes the chat. */
+async function inFreshChat(page, token, detail, personaId, step, fn) {
+    const chat = await page.evaluate(janitoraiCall('POST', '/hampter/chats',
+        personaId ? { character_id: detail.id, persona_id: personaId } : { character_id: detail.id }, token));
+    const chatId = chat.data?.id;
+    step(`chat HTTP ${chat.status} id=${chatId || 'none'}`);
+    if (!chatId) throw new Error(`Could not open a chat with that character (HTTP ${chat.status})`);
+    try {
+        await page.goto(`${JANITORAI_ORIGIN}/chats/${chatId}`, { timeout: CDP_NAV_TIMEOUT });
+        // A CDP target can be a background tab, and a throttled renderer sits on the send.
+        await page.send('Page.bringToFront').catch(() => {});
+        return await fn(chatId);
+    } finally {
+        await page.evaluate(`
+            (async () => {
+                try {
+                    const r = await fetch('/hampter/chats/${chatId}', {
+                        method: 'DELETE', credentials: 'include',
+                        headers: { Authorization: 'Bearer ' + ${JSON.stringify(token)} },
+                    });
+                    return r.status;
+                } catch { return 0; }
+            })()`).catch(() => {});
+    }
+}
+
+/** Sends one chat message and returns the prompt janitorai assembled for it. */
+async function captureSend(page, text, step, timeout) {
+    const capture = page.captureResponse(/generateAlpha/, { timeout, frameDone: isAlphaDoneFrame });
+    try {
+        await sendChatMessage(page, text, step);
+        const body = (await capture.wait())?.text || null;
+        step(`generateAlpha ${body ? `captured ${String(body).length} bytes` : `NOT SEEN (${timeout / 1000}s)`}`);
+        if (!body) return { payload: null, problem: 'JanitorAI never assembled the prompt. It may be rate limiting; try again shortly.' };
+        try {
+            const payload = JSON.parse(body);
+            if (Array.isArray(payload?.messages)) return { payload };
+        } catch { /* not JSON */ }
+        if (/proxies are forbidden/i.test(body)) return { payload: null, refusal: 'The creator has turned off proxy access for this character, so it cannot be extracted.' };
+        return { payload: null, problem: `JanitorAI did not return a prompt for this character: ${promptErrorSnippet(body)}` };
+    } finally {
+        capture.cancel();
+    }
+}
+
+/** The greetings the chat object carries verbatim, even for a card that withholds them. */
+async function chatGreetings(page, token, chatId) {
+    const res = await page.evaluate(janitoraiCall('GET', `/hampter/chats/${chatId}`, null, token)).catch(() => null);
+    const c = res?.data?.character || {};
+    const list = [c.first_message, ...(Array.isArray(c.first_messages) ? c.first_messages : [])];
+    return list.filter(g => typeof g === 'string' && /[\p{L}\p{N}]/u.test(g));
+}
+
+/**
+ * The character's lorebooks: verbatim entries of the public ones (subtracted from the capture so
+ * public content never lands in the closed book), the source of advanced (JavaScript) ones, and
+ * every book's page description (context for key inference).
+ */
+async function fetchCharacterScripts(page, token, detail, step) {
+    const refs = (Array.isArray(detail?.scripts) ? detail.scripts : [])
+        .filter(s => s && (s.type === 'lorebook' || s.type === 'advanced') && typeof s.id === 'string' && JANITORAI_UUID_RE.test(s.id));
+    const publicContents = [];
+    const books = [];
+    for (const ref of refs) {
+        const book = { id: ref.id, title: String(ref.title || ''), isPublic: ref.is_public !== false, description: '', entries: 0, jsSource: '' };
+        const rec = await page.evaluate(janitoraiCall('GET', `/hampter/script/${ref.id}`, null, token)).catch(() => null);
+        if (rec?.status < 400 && rec?.data) {
+            const parsed = parseScriptRecord(rec.data);
+            book.entries = parsed.entries.length;
+            book.jsSource = parsed.jsSource;
+            for (const e of parsed.entries) publicContents.push(String(e.content));
+            if (!book.title && rec.data.title) book.title = String(rec.data.title);
+        }
+        const html = await page.evaluate(`(async () => {
+            try { const r = await fetch('/scripts/${ref.id}', { credentials: 'include' }); return r.ok ? await r.text() : ''; }
+            catch { return ''; }
+        })()`).catch(() => '');
+        book.description = htmlToText(parsePublishedContent(html) || rec?.data?.description || '');
+        books.push(book);
+    }
+    step(`lorebooks ${books.length} (public entries ${publicContents.length}, scripts ${books.filter(b => b.jsSource).length})`);
+    return { publicContents, books };
+}
+
+/**
+ * Captures what janitorai assembles for `detail` and takes it apart. With `lore`, also fires the
+ * closed lorebooks with a trigger message, re-firing it in smaller pieces in fresh chats when one
+ * prompt comes back at janitorai's lore cap.
+ *
+ * @param {Object} opts
+ * @param {boolean} [opts.lore]
+ * @param {Object} [opts.trigger] - { card, catalog, greetings, lorebookDescs: booleans, extra: string }
+ * @param {(phase: string, n?: number) => void} [opts.report]
+ * @param {() => boolean} [opts.cancelled]
+ */
+async function captureJanitoraiPrompt(page, token, detail, { lore = false, trigger = {}, report = () => {}, cancelled = () => false } = {}) {
+    if (!allowsProxy(detail)) throw new Error('The creator has turned off proxy access for this character, so it cannot be extracted.');
+    const check = () => { if (cancelled()) throw cancelledError(); };
+
+    return serializeAccount(() => withExtractionSession(page, token, detail, async ({ personaId, userSentinel, step }) => {
+        report('scripts');
+        const scripts = lore ? await fetchCharacterScripts(page, token, detail, step) : { publicContents: [], books: [] };
+        const publicContents = scripts.publicContents;
+        const lorebookDescs = scripts.books
+            .map(b => (b.description ? `- ${b.title}: ${b.description}` : (b.title ? `- ${b.title}` : '')))
+            .filter(Boolean).join('\n');
+        const catalogContext = buildCatalogContext(detail);
+        const catalogGreetingText = catalogGreetings(detail);
+        const budget = lore ? await loadLoreBudget() : null;
+
+        let probe = null;
+        let main = null;
+        let triggerText = '.';
+        let greetings = [];
+        check();
+        await inFreshChat(page, token, detail, personaId, step, async (chatId) => {
+            greetings = await chatGreetings(page, token, chatId);
+            report('probe');
+            const dot = await captureSend(page, '.', step, CAPTURE_PROBE_MS);
+            if (dot.refusal) throw new Error(dot.refusal);
+            if (!dot.payload) throw new Error(dot.problem);
+            probe = dot.payload;
+            if (!lore) return;
+
+            const card = extractCard(probe);
+            const parts = [
+                trigger.card !== false ? card : '',
+                trigger.catalog !== false ? catalogContext : '',
+                trigger.greetings ? (catalogGreetingText || greetings.join('\n\n---\n\n')) : '',
+                trigger.lorebookDescs ? lorebookDescs : '',
+                String(trigger.extra || ''),
+            ].map(t => String(t || '').trim()).filter(Boolean);
+            if (!parts.length) return;
+            triggerText = parts.join('\n\n');
+            check();
+            report('trigger');
+            const full = await captureSend(page, triggerText, step, CAPTURE_TRIGGER_MS);
+            if (full.refusal) throw new Error(full.refusal);
+            if (full.payload) main = full.payload;
+            else step(`trigger capture failed: ${full.problem}`);
+        });
+
+        // Lore past janitorai's cap was silently dropped; re-fire the trigger in pieces.
+        const extraPasses = [];
+        if (lore && main && budget) {
+            const tokens = budget.loreTokens(main, { probe, submitted: triggerText });
+            step(`lore ${tokens}t of ${LORE_TOKEN_CAP}${budget.exact ? '' : ' (estimated)'}`);
+            const probeFull = budget.isSaturated(probe, { submitted: '.' });
+            if (budget.isSaturated(main, { probe, submitted: triggerText }) && !probeFull) {
+                const first = splitTrigger(triggerText);
+                const queue = first.length > 1 ? first : [];
+                let pass = 0;
+                while (queue.length) {
+                    if (pass >= MAX_SPLIT_PASSES) { step(`split limit reached, ${queue.length} pieces unsent`); break; }
+                    check();
+                    const piece = queue.shift();
+                    pass++;
+                    report('split', pass);
+                    const sent = await inFreshChat(page, token, detail, personaId, step,
+                        () => captureSend(page, piece, step, CAPTURE_TRIGGER_MS));
+                    if (sent.refusal) throw new Error(sent.refusal);
+                    if (!sent.payload) { step(`pass ${pass} captured nothing: ${sent.problem}`); continue; }
+                    extraPasses.push({ payload: sent.payload, trigger: piece });
+                    if (budget.isSaturated(sent.payload, { probe, submitted: piece })) {
+                        const halves = splitTrigger(piece);
+                        if (halves.length > 1) queue.push(...halves);
+                    }
+                }
+            } else if (probeFull) {
+                step('the "." probe alone fills the lore cap; always-on entries, not splitting');
+            }
+        }
+
+        report('separating');
+        const payload = main || probe;
+        const rawCard = extractCard(payload);
+        const charName = extractCharName(payload) || String(detail.name || '');
+        const charNames = [charName, detail.name, detail.chat_name].filter(n => String(n || '').trim());
+        const macro = (t) => restoreMacros(stripJanitorCredit(t || ''), { charNames, userName: userSentinel });
+
+        const separatedText = lore ? mergeLorebookTexts([
+            ...(main ? [separate(main, rawCard, publicContents, triggerText).lorebookText] : []),
+            ...extraPasses.map(p => separate(p.payload, rawCard, publicContents, p.trigger).lorebookText),
+            separate(probe, rawCard, publicContents, '.').lorebookText,
+        ]) : '';
+        const separated = macro(separatedText);
+        const isPublic = definitionPublic(detail);
+        const probeFields = fieldsFromPayload(probe, macro);
+        const injected = lore ? scanInjectedFields({
+            capture: main ? fieldsFromPayload(main, macro) : probeFields,
+            extraCaptures: extraPasses.map(p => fieldsFromPayload(p.payload, macro)),
+            probe: main ? probeFields : null,
+            clean: isPublic ? fieldsFromMeta(detail) : null,
+            publicContents,
+            existing: separated,
+        }) : [];
+        const lorebookText = [separated, injected.map(b => b.text).join('\n\n')].map(t => t.trim()).filter(Boolean).join('\n\n');
+
+        // The card comes from the "." probe: the trigger exists to fire entries, and any that wrote
+        // into a field would otherwise be imported as part of the character.
+        let card = withoutInjected(macro(extractCard(probe)), 'persona', injected);
+        // A prompt shape without the persona wrapper: keep everything rather than lose the card.
+        if (!card.trim()) card = macro(getSystemContent(probe));
+        const capturedScenario = extractScenario(probe);
+        const scenario = withoutInjected(macro(capturedScenario || htmlToText(detail.scenario)), 'scenario', injected);
+        const example = withoutInjected(macro(extractExample(probe)), 'example', injected);
+        const g = normalizeExtractedGreetings({
+            chat: greetings.map(macro),
+            catalog: [typeof detail.first_message === 'string' ? detail.first_message : '',
+                ...(Array.isArray(detail.first_messages) ? detail.first_messages.filter(x => typeof x === 'string') : [])].map(macro),
+            captured: macro(extractFirstMessage(probe)),
+        });
+        const clean = isPublic ? fieldsFromMeta(detail) : null;
+        step(`separated card=${card.length} lore=${lorebookText.length} blocks=${splitEntries(lorebookText).length} injected=${injected.length} passes=${1 + extraPasses.length}`);
+        return {
+            card,
+            scenario,
+            example,
+            firstMes: g.firstMes,
+            alternates: g.alternates,
+            lorebook: lore ? {
+                text: lorebookText,
+                blocks: splitEntries(lorebookText).length,
+                injected,
+                passes: (main ? 1 : 0) + extraPasses.length,
+                tokens: budget && main ? budget.loreTokens(main, { probe, submitted: triggerText }) : 0,
+                exactTokens: !!budget?.exact,
+            } : null,
+            // Context for the rebuild: the catalog's clean copy wherever there is one, because the
+            // captured copy has the injected lore baked in and would teach the model to drop it.
+            context: {
+                card: clean?.persona?.trim() ? clean.persona : card,
+                catalog: catalogContext,
+                scenario: clean?.scenario?.trim() ? clean.scenario : scenario,
+                greetings: [g.firstMes, ...g.alternates].filter(Boolean).join('\n\n---\n\n'),
+                lorebookDescs,
+            },
+            books: scripts.books.map(b => ({ id: b.id, title: b.title, isPublic: b.isPublic, entries: b.entries, description: b.description, jsSource: b.jsSource })),
+        };
+    }));
+}
+
+/** The original single-purpose extraction: the hidden card and its opening line. */
+async function extractHiddenDefinition(page, token, detail) {
+    const r = await captureJanitoraiPrompt(page, token, detail, { lore: false });
+    return {
+        detail,
+        definition: r.card,
+        firstMessage: r.firstMes,
+        alternateGreetings: r.alternates,
+        scenario: r.scenario,
+        exampleDialogs: r.example,
+        extracted: true,
+    };
+}
+
 // =============================================================================
 // Plugin entry
 // =============================================================================
@@ -3934,7 +4224,7 @@ async function extractHiddenDefinition(page, token, detail) {
  * @param {import('express').Router} router
  */
 // Files installed by /self-update. Add here if the bundle grows; nothing else lands on disk.
-const _SELF_UPDATE_FILES = ['package.json', 'index.js'];
+const _SELF_UPDATE_FILES = ['package.json', 'index.js', 'jiuguan-webview.js', 'janitor-lore.js'];
 const _SELF_UPDATE_MAX_BYTES = 2 * 1024 * 1024;
 const _SELF_UPDATE_VERSION_RE = /^[\w.\-+]{1,32}$/;
 let _selfUpdateInFlight = false;

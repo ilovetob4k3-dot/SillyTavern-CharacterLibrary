@@ -553,6 +553,13 @@ const DEFAULT_SETTINGS = {
     janitoraiBrowserMode: 'managed',
     janitoraiNsfw: false,
     janitoraiExtractOnUpdate: false,
+    // Closed lorebooks (ported from Glaze): fire them on import and rebuild with the LLM.
+    janitoraiClosedLore: true,
+    janitoraiLoreRebuild: true,
+    janitoraiLoreTriggerGreetings: false,
+    janitoraiLoreTriggerDescs: false,
+    janitoraiLoreExtra: '',
+    janitoraiLoreMaxTokens: 8192,
     botbooruToken: null,
     botbooruUsername: null,
     botbooruPassword: null,
@@ -4686,6 +4693,33 @@ function setupSettingsModal() {
         janitoraiExtractOnUpdateCheckbox.checked = getSetting('janitoraiExtractOnUpdate') === true;
         janitoraiExtractOnUpdateCheckbox.onchange = () => {
             setSetting('janitoraiExtractOnUpdate', janitoraiExtractOnUpdateCheckbox.checked);
+        };
+    }
+
+    // ── JanitorAI closed lorebooks ──
+    for (const [id, key, dflt] of [
+        ['janitoraiClosedLoreCheckbox', 'janitoraiClosedLore', true],
+        ['janitoraiLoreRebuildCheckbox', 'janitoraiLoreRebuild', true],
+        ['janitoraiLoreTriggerGreetingsCheckbox', 'janitoraiLoreTriggerGreetings', false],
+        ['janitoraiLoreTriggerDescsCheckbox', 'janitoraiLoreTriggerDescs', false],
+    ]) {
+        const box = document.getElementById(id);
+        if (!box) continue;
+        const v = getSetting(key);
+        box.checked = v === undefined || v === null ? dflt : v === true;
+        box.onchange = () => setSetting(key, box.checked);
+    }
+    const janitoraiLoreExtraInput = document.getElementById('janitoraiLoreExtraInput');
+    if (janitoraiLoreExtraInput) {
+        janitoraiLoreExtraInput.value = getSetting('janitoraiLoreExtra') || '';
+        janitoraiLoreExtraInput.onchange = () => setSetting('janitoraiLoreExtra', janitoraiLoreExtraInput.value);
+    }
+    const janitoraiLoreMaxTokensInput = document.getElementById('janitoraiLoreMaxTokensInput');
+    if (janitoraiLoreMaxTokensInput) {
+        janitoraiLoreMaxTokensInput.value = getSetting('janitoraiLoreMaxTokens') || 8192;
+        janitoraiLoreMaxTokensInput.onchange = () => {
+            const n = parseInt(janitoraiLoreMaxTokensInput.value, 10);
+            setSetting('janitoraiLoreMaxTokens', Number.isFinite(n) && n >= 1024 ? n : 8192);
         };
     }
 

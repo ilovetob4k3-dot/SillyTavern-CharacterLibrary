@@ -25,7 +25,32 @@ import {
     browserLogout,
     browserSetSession,
     decodeHtmlEntities,
+    captureLoreViaBrowser,
+    hasClosedLorebook,
+    hasScriptLorebook,
+    loreProgressText,
 } from './janitorai-api.js';
+import { buildClosedLoreEntries } from './janitorai-lore-build.js';
+
+/**
+ * Appends recovered lorebook entries to the card's embedded book (creating it when the card had
+ * only private books), renumbering ids so they stay unique.
+ */
+function attachClosedLore(card, entries, name) {
+    if (!entries.length) return;
+    const book = card.data.character_book || {
+        name: `${name} lorebook`,
+        description: 'Recovered from JanitorAI by Character Library.',
+        scan_depth: 4,
+        token_budget: 0,
+        recursive_scanning: false,
+        extensions: {},
+        entries: [],
+    };
+    let id = book.entries.reduce((m, e) => Math.max(m, typeof e.id === 'number' ? e.id : -1), -1) + 1;
+    for (const e of entries) book.entries.push({ ...e, id: id++ });
+    card.data.character_book = book;
+}
 
 let api = null;
 
@@ -190,7 +215,7 @@ class JanitoraiProvider extends ProviderBase {
         if (card) {
             card._listingName = this.getListingName(detail);
             // Unknown, not removed: an unreadable lorebook must not diff as deleted.
-            if (hasUnfetchedLorebook(detail)) card._lorebookUnavailable = true;
+            if (hasUnfetchedLorebook(detail) || hasClosedLorebook(detail)) card._lorebookUnavailable = true;
             if (hasHiddenDefinition(detail)) {
                 const fields = hiddenDefinitionFields(detail);
                 if (refreshed?.definition) fields.delete('description');
@@ -204,7 +229,7 @@ class JanitoraiProvider extends ProviderBase {
     normalizeRemoteCard(rawData) {
         if (rawData?.spec === 'chara_card_v2') return rawData;
         const card = buildV2FromJanitorai(rawData);
-        if (card && hasUnfetchedLorebook(rawData)) card._lorebookUnavailable = true;
+        if (card && (hasUnfetchedLorebook(rawData) || hasClosedLorebook(rawData))) card._lorebookUnavailable = true;
         if (card && hasHiddenDefinition(rawData)) card._unavailableFields = hiddenDefinitionFields(rawData);
         return card;
     }
@@ -365,22 +390,47 @@ class JanitoraiProvider extends ProviderBase {
             // Model output from the no-proxy path, already paid for in the preview. It stands in
             // for the definition, so the proxy capture below must not run and fail on top of it.
             let recovered = options?.recovered || null;
+            // Closed lorebooks: fire them in a capture chat and rebuild what JanitorAI injects. The
+            // same capture also yields a hidden card, so it stands in for the plain extraction.
+            let extractedFields = {};
+            let loreCapture = null;
+            let loreError = '';
+            const wantLore = CoreAPI.getSetting('janitoraiClosedLore') !== false
+                && hasBrowserEndpoint() && !isLockedNoProxy(detail)
+                && (hasClosedLorebook(detail) || (hasScriptLorebook(detail) && CoreAPI.getSetting('janitoraiLoreRebuild') !== false));
+            if (wantLore && !recovered) {
+                const progress = options?.onProgress;
+                try {
+                    loreCapture = await captureLoreViaBrowser(charId, undefined,
+                        progress ? (phase, d) => progress(loreProgressText(phase, d), { phase, detail: d }) : undefined,
+                        { signal: options?.signal });
+                    if (!definition && hasHiddenDefinition(detail) && loreCapture?.card) {
+                        definition = loreCapture.card;
+                        firstMessage = loreCapture.firstMes || firstMessage;
+                        extractedFields = {
+                            scenario: loreCapture.scenario,
+                            exampleDialogs: loreCapture.example,
+                            alternateGreetings: loreCapture.alternates,
+                        };
+                    }
+                } catch (e) {
+                    if (options?.signal?.aborted) throw e;
+                    loreError = e?.message || 'capture failed';
+                    console.warn('[JanitoraiProvider] closed lorebook capture failed:', loreError);
+                    api?.showToast?.(`Could not capture the closed lorebook: ${loreError}`, 'warning', 7000);
+                }
+            }
             if (!definition && !recovered && hasHiddenDefinition(detail) && hasBrowserEndpoint()) {
                 try {
                     if (isLockedNoProxy(detail)) {
-                        // Proxy forbidden, so the capture cant work: ask the model instead (slow,
-                        // and MODEL OUTPUT). Callers get user-ready labels, not raw phases.
-                        const progress = options?.onProgress;
-                        recovered = await recoverViaBrowser(charId, undefined,
-                            // Additive: the batch log reads the label, the preview uses the phase.
-                            progress ? (phase, detail) => progress(recoverPhaseLabel(phase), { phase, detail }) : undefined,
-                            // Without this the caller can abandon the import while the server keeps
-                            // driving the account.
-                            { signal: options?.signal });
+                        // Proxy forbidden: the prompt is never assembled where the browser can read
+                        // it. This fork no longer asks JanitorAI's model to recite the card instead.
+                        throw new Error('the creator turned off proxy access, so it cannot be extracted');
                     } else {
                         const rec = await extractViaBrowser(charId, undefined, { signal: options?.signal });
                         if (rec?.definition) definition = rec.definition;
                         if (rec?.firstMessage) firstMessage = rec.firstMessage;
+                        extractedFields = { scenario: rec?.scenario, exampleDialogs: rec?.exampleDialogs, alternateGreetings: rec?.alternateGreetings };
                     }
                 } catch (e) {
                     recoveryError = e?.message || 'extraction failed';
@@ -398,8 +448,32 @@ class JanitoraiProvider extends ProviderBase {
             }
 
             await hydrateJanitoraiScripts(detail);
-            const characterCard = buildV2FromJanitorai(detail, { definition, firstMessage, recovered });
+            const characterCard = buildV2FromJanitorai(detail, { definition, firstMessage, recovered, ...extractedFields });
             if (!characterCard?.data) throw new Error('Failed to build character card');
+
+            if (loreCapture) {
+                const built = await buildClosedLoreEntries(loreCapture, {
+                    onProgress: options?.onProgress ? (label) => options.onProgress(label, { phase: 'rebuild' }) : undefined,
+                    signal: options?.signal,
+                });
+                attachClosedLore(characterCard, built.entries, characterCard.data.name);
+                characterCard.data.extensions.janitorai = {
+                    ...(characterCard.data.extensions.janitorai || {}),
+                    closedLore: {
+                        capturedAt: new Date().toISOString(),
+                        entries: built.entries.length,
+                        rebuilt: built.mode,
+                        passes: loreCapture.lorebook?.passes || 0,
+                        error: built.error || undefined,
+                    },
+                };
+                if (built.error) api?.showToast?.(`Lorebook: ${built.error}`, 'warning', 8000);
+                else if (built.entries.length) {
+                    api?.showToast?.(`Recovered ${built.entries.length} lorebook entr${built.entries.length === 1 ? 'y' : 'ies'}${built.mode === 'raw' ? ' (raw, switched off: add keys to use them)' : ''}`, 'success', 6000);
+                }
+            } else if (loreError) {
+                characterCard.data.extensions.janitorai = { ...(characterCard.data.extensions.janitorai || {}), closedLore: { error: loreError } };
+            }
 
             characterCard.data.extensions.janitorai = {
                 ...(characterCard.data.extensions.janitorai || {}),

@@ -624,6 +624,84 @@ export async function recoverViaBrowser(characterId, endpoint, onProgress, { sig
     }
 }
 
+/** Lorebooks attached to the card whose contents only exist inside the assembled prompt. */
+export function hasClosedLorebook(detail) {
+    return (Array.isArray(detail?.scripts) ? detail.scripts : []).some(s => s
+        && (s.type === 'lorebook' || s.type === 'advanced')
+        && (s.is_public === false || s.is_code_public === false));
+}
+
+/** Advanced (JavaScript) lorebooks whose source is public, which still need an LLM to convert. */
+export function hasScriptLorebook(detail) {
+    return (Array.isArray(detail?.scripts) ? detail.scripts : []).some(s => s && s.type === 'advanced' && s.is_public !== false);
+}
+
+/** Banner text for a closed-lorebook capture phase. */
+export function loreProgressText(phase, detail = null) {
+    const pass = detail?.chars || 0;
+    return ({
+        setup: 'Opening JanitorAI and switching the account into capture mode.',
+        scripts: 'Reading the lorebooks attached to this character.',
+        probe: 'Sending "." to capture the card.',
+        trigger: 'Sending the trigger message to fire the closed lorebook.',
+        split: `The lore hit JanitorAI's cap; re-sending the trigger in pieces (pass ${pass + 1}).`,
+        separating: 'Separating the card from the injected lore.',
+        done: 'Building the card.',
+    })[phase] || 'Extracting.';
+}
+
+/**
+ * Captures the card and fires its closed lorebooks (cl-helper /janitorai-lore-capture). Returns
+ * the separated card fields, the raw lore text and the context for the rebuild.
+ * `onProgress(phase, {chars, elapsedMs})` polls like recoverViaBrowser.
+ */
+export async function captureLoreViaBrowser(characterId, endpoint, onProgress, { signal, trigger } = {}) {
+    const token = (await getValidJanitoraiToken()) || '';
+    const refreshToken = CoreAPI.getSetting('janitoraiRefreshToken') || '';
+    const jobId = `lore_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const onAbort = () => {
+        CoreAPI.apiRequest(`${CL_HELPER_PLUGIN_BASE}/janitorai-recover-cancel`, 'POST', { jobId }).catch(() => {});
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let polling = !!onProgress;
+    const pollLoop = (async () => {
+        let phaseAt = Date.now();
+        let last = null;
+        while (polling) {
+            await new Promise(r => setTimeout(r, 2500));
+            if (!polling) break;
+            try {
+                const r = await CoreAPI.apiRequest(
+                    `${CL_HELPER_PLUGIN_BASE}/janitorai-recover-progress?job=${encodeURIComponent(jobId)}`, 'GET');
+                const j = await r.json();
+                if (!j?.phase) continue;
+                if (j.phase !== last) { last = j.phase; phaseAt = Date.now(); }
+                onProgress(j.phase, { chars: j.chars || 0, elapsedMs: Date.now() - phaseAt });
+            } catch { /* progress is a hint */ }
+        }
+    })();
+    try {
+        return await callHelper('/janitorai-lore-capture', {
+            ...browserTarget(endpoint),
+            characterId,
+            jobId,
+            token: token || undefined,
+            refreshToken: refreshToken || undefined,
+            trigger: trigger || {
+                card: true,
+                catalog: true,
+                greetings: CoreAPI.getSetting('janitoraiLoreTriggerGreetings') === true,
+                lorebookDescs: CoreAPI.getSetting('janitoraiLoreTriggerDescs') === true,
+                extra: CoreAPI.getSetting('janitoraiLoreExtra') || '',
+            },
+        }, { timeoutMs: 2700000, signal });
+    } finally {
+        polling = false;
+        signal?.removeEventListener('abort', onAbort);
+        await pollLoop.catch(() => {});
+    }
+}
+
 /**
  * `path` is hampter-relative; the /hampter prefix is added here because cl-helper validates an
  * origin-relative path.
@@ -766,7 +844,7 @@ export function buildV2FromJanitorai(detail, opts = {}) {
     // supplies them from the chat read instead; ordinary hidden cards keep first_messages[] ungated.
     const greetingSource = (detail.first_messages && detail.first_messages.length)
         ? detail.first_messages
-        : (rec?.firstMessages || []);
+        : (rec?.firstMessages || (opts.alternateGreetings ? [opts.firstMessage || '', ...opts.alternateGreetings] : []));
     const rawGreetings = greetingSource
         .map(g => (typeof g === 'string' ? g : g?.first_message || g?.message || ''))
         .filter(g => g && /[\p{L}\p{N}]/u.test(g));
@@ -780,9 +858,9 @@ export function buildV2FromJanitorai(detail, opts = {}) {
             name: decodeHtmlEntities(detail.chat_name || detail.name || 'Unknown'),
             description,
             personality: '',
-            scenario: detail.scenario || rec?.scenario || '',
+            scenario: detail.scenario || opts.scenario || rec?.scenario || '',
             first_mes: firstMes,
-            mes_example: detail.example_dialogs || rec?.exampleDialogs || '',
+            mes_example: detail.example_dialogs || opts.exampleDialogs || rec?.exampleDialogs || '',
             system_prompt: '',
             post_history_instructions: '',
             creator_notes: decodeHtmlEntities(detail.description || ''),

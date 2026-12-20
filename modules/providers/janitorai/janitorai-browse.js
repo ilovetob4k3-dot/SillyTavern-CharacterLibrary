@@ -658,17 +658,14 @@ function setHiddenNotice(tokens, noProxy = false) {
     const size = tokens ? ` (~${formatNumber(tokens)} tokens)` : '';
     const configured = hasBrowserEndpoint();
     el.style.display = '';
-    // No proxy means the prompt capture has nothing to read: asking the site's own model to repeat
-    // its context is all that is left (model output), so it reads as an error rather than the amber
-    // "this will just take longer" case.
+    // No proxy means the prompt is never assembled anywhere the browser can read it. This fork
+    // does not ask JanitorAI's model to recite the card instead: that is slow and not the real file.
     if (noProxy) {
         el.innerHTML = buildProviderNotice({
             kind: 'error',
             title: `Locked definition, no proxy${size}.`,
-            message: configured
-                ? 'The creator turned off proxy access, so it cannot be extracted normally. Character Library can ask the JanitorAI model to repeat it, which usually works but is not guaranteed to be exact.'
-                : 'The creator turned off proxy access. Set up a browser in Settings to try recovering it anyway.',
-            actions: configured ? [{ key: 'tryanyway', label: 'Try anyway', icon: 'fa-solid fa-wand-magic-sparkles' }] : [],
+            message: 'The creator turned off proxy access, so the definition cannot be extracted. Importing gets you the public parts only.',
+            actions: [],
         });
         return;
     }
@@ -1107,7 +1104,14 @@ function renderLorebookSummary(detail) {
 
     const book = extractCharacterBookFromScripts(detail);
     const listed = (detail.scripts || []).filter(s => s?.type === 'lorebook' && s.is_public);
-    if (!book && !listed.length) {
+    // Private and script books: not downloadable, but the import recovers them from the prompt.
+    const closed = (detail.scripts || []).filter(s => s && (s.type === 'lorebook' || s.type === 'advanced')
+        && (s.is_public === false || s.is_code_public === false || s.type === 'advanced'));
+    const recovering = closed.length && CoreAPI.getSetting('janitoraiClosedLore') !== false && hasBrowserEndpoint();
+    const closedNote = closed.length
+        ? `<div style="color: var(--text-secondary, #888); margin-top: 6px"><em>${closed.length} closed or script lorebook${closed.length === 1 ? '' : 's'}${recovering ? ': importing fires and rebuilds it (takes a minute or more).' : ': turn on closed-lorebook recovery in Settings to import it.'}</em></div>`
+        : '';
+    if (!book && !listed.length && !closed.length) {
         section.style.display = 'none';
         el.innerHTML = '';
         if (stat) stat.style.display = 'none';
@@ -1115,7 +1119,7 @@ function renderLorebookSummary(detail) {
     }
 
     // Counts lorebooks, not entries; the entry count shows in the section body.
-    const bookCount = Math.max(listed.length, book ? 1 : 0);
+    const bookCount = Math.max(listed.length, book ? 1 : 0) + closed.length;
     if (stat && statCount) {
         statCount.textContent = String(bookCount);
         stat.innerHTML = `<i class="fa-solid fa-book"></i> <span id="janitoraiCharLorebookCount">${bookCount}</span> lorebook${bookCount === 1 ? '' : 's'}`;
@@ -1124,12 +1128,14 @@ function renderLorebookSummary(detail) {
 
     section.style.display = 'block';
     if (!book) {
-        el.innerHTML = `<em style="color: var(--text-secondary, #888)">${listed.length} lorebook${listed.length === 1 ? '' : 's'} listed, but the creator kept the contents private.</em>`;
+        el.innerHTML = listed.length
+            ? `<em style="color: var(--text-secondary, #888)">${listed.length} lorebook${listed.length === 1 ? '' : 's'} listed, but the creator kept the contents private.</em>${closedNote}`
+            : closedNote;
         return;
     }
     // Deferred: a large book is a lot of markup and the section is usually collapsed.
     const header = `<div class="janitorai-lorebook-head">${escapeHtml(book.name)} &middot; ${book.entries.length} ${book.entries.length === 1 ? 'entry' : 'entries'}</div>`;
-    deferRender(el, () => header + CoreAPI.renderLorebookEntriesHtml(book.entries));
+    deferRender(el, () => header + CoreAPI.renderLorebookEntriesHtml(book.entries) + closedNote);
 }
 
 function cleanupCharModal() {

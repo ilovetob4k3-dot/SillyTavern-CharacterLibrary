@@ -2743,6 +2743,47 @@ https://jannyai.com/characters/uuid_slug
                                     </div>
                                 </div>
                                 <div class="settings-group">
+                                    <div class="settings-group-title"><i class="fa-solid fa-book-skull"></i> Closed Lorebooks</div>
+                                    <div class="settings-row">
+                                        <label class="settings-checkbox-label">
+                                            <input type="checkbox" id="janitoraiClosedLoreCheckbox">
+                                            <span>Recover closed lorebooks on import</span>
+                                        </label>
+                                    </div>
+                                    <div class="settings-row">
+                                        <span class="settings-hint">For characters with private or script lorebooks: sends "." and then a trigger message packed with the card's names in a throwaway chat, captures the lore JanitorAI injects, and re-sends in pieces when it hits JanitorAI's lore cap. Takes a minute or more per character and needs the browser plus a signed-in account. Only entries the trigger actually fires come back.</span>
+                                    </div>
+                                    <div class="settings-row">
+                                        <label class="settings-checkbox-label">
+                                            <input type="checkbox" id="janitoraiLoreRebuildCheckbox">
+                                            <span>Rebuild them into keyed entries with my LLM connection</span>
+                                        </label>
+                                    </div>
+                                    <div class="settings-row">
+                                        <span class="settings-hint">Uses the Chat Completion connection selected in SillyTavern (costs tokens). The keys are the model's guesses: JanitorAI never sends the real ones. Off, or if the call fails: the text is kept as keyless entries that are switched off. Also converts script (JavaScript) lorebooks.</span>
+                                    </div>
+                                    <div class="settings-row">
+                                        <label class="settings-checkbox-label">
+                                            <input type="checkbox" id="janitoraiLoreTriggerGreetingsCheckbox">
+                                            <span>Add the greetings to the trigger message</span>
+                                        </label>
+                                    </div>
+                                    <div class="settings-row">
+                                        <label class="settings-checkbox-label">
+                                            <input type="checkbox" id="janitoraiLoreTriggerDescsCheckbox">
+                                            <span>Add the lorebook descriptions to the trigger message</span>
+                                        </label>
+                                    </div>
+                                    <div class="settings-row">
+                                        <label for="janitoraiLoreExtraInput">Extra trigger words</label>
+                                        <input type="text" id="janitoraiLoreExtraInput" class="glass-input" placeholder="Names or places the card never mentions">
+                                    </div>
+                                    <div class="settings-row">
+                                        <label for="janitoraiLoreMaxTokensInput">Max reply tokens per rebuild request</label>
+                                        <input type="number" id="janitoraiLoreMaxTokensInput" min="1024" max="200000" value="8192" style="width: 90px;">
+                                    </div>
+                                </div>
+                                <div class="settings-group">
                                     <div class="settings-group-title"><i class="fa-solid fa-rotate"></i> Update Checks</div>
                                     <div class="settings-row">
                                         <label class="settings-checkbox-label">
