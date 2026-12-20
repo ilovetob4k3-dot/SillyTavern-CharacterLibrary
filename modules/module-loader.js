@@ -362,6 +362,7 @@ async function initModuleSystem() {
     loadModuleCSS('./providers/saucepan/saucepan-browse.css');
     loadModuleCSS('./providers/botbooru/botbooru-browse.css');
     loadModuleCSS('./providers/janitorai/janitorai-browse.css');
+    loadModuleCSS('./providers/cardex/cardex-browse.css');
     {
         const providerImports = [
             { name: 'chub', load: () => import('./providers/chub/chub-provider.js') },
@@ -377,6 +378,7 @@ async function initModuleSystem() {
             { name: 'datacat', load: () => import('./providers/datacat/datacat-provider.js') },
             { name: 'saucepan', load: () => import('./providers/saucepan/saucepan-provider.js') },
             { name: 'botbooru', load: () => import('./providers/botbooru/botbooru-provider.js') },
+            { name: 'cardex', load: () => import('./providers/cardex/cardex-provider.js') },
         ];
         const results = await Promise.allSettled(providerImports.map(p => p.load()));
         for (let i = 0; i < results.length; i++) {
