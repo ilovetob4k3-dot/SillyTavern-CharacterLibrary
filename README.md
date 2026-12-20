@@ -1,5 +1,8 @@
 # SillyTavern Character Library
 
+
+**FORK TO ADD CARDEX SOURCE**
+
 > **Development on this extension is paused** until the standalone version, **Project Σ**, is released.
 >
 > Project Σ is Character Library rebuilt as its own app, with its own server and database. It does not rely or use SillyTavern at all. The main differences:
