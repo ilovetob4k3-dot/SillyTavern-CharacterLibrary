@@ -14,6 +14,7 @@ import { stat, lstat, readFile, writeFile, rename, unlink, readdir, open } from 
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as zlib from 'node:zlib';
 import { promisify } from 'node:util';
+import { JIUGUAN_ENDPOINT, JiuguanCdpClient, jiuguanAvailable, jiuguanReset } from './jiuguan-webview.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -2079,6 +2080,8 @@ class CdpClient {
     }
 
     static async connect(endpoint) {
+        // Inside the Jiuguan Android app: drive its own WebViews instead of a Chrome.
+        if (endpoint === JIUGUAN_ENDPOINT) return JiuguanCdpClient.connect();
         const base = cdpHttpBase(endpoint);
         let resp;
         try {
@@ -2881,6 +2884,7 @@ function armManagedReaper() {
  * @param {boolean} [force] - bypass the failure cooldown; a button press means try again
  */
 async function getManagedEndpoint(req, force = false) {
+    if (jiuguanAvailable()) return JIUGUAN_ENDPOINT;
     // signalCode too: an OOM-killed or crashed browser keeps exitCode null and would be
     // reported alive forever, wedging every request on a dead endpoint.
     if (_managed && _managed.proc.exitCode === null && _managed.proc.signalCode === null) {
@@ -3027,6 +3031,7 @@ function registerJanitoraiBrowserRoutes(router) {
     router.post('/janitorai-managed/start', async (req, res) => {
         try {
             const endpoint = await getManagedEndpoint(req, true);
+            if (endpoint === JIUGUAN_ENDPOINT) return res.json({ ok: true, endpoint, browser: "the app's built-in browser", binary: 'Android WebView' });
             res.json({ ok: true, endpoint, browser: _managed?.browser || null, binary: _managed?.binary || null });
         } catch (err) {
             res.status(503).json({ ok: false, error: err.message, binary: findManagedBrowser() });
@@ -3034,11 +3039,27 @@ function registerJanitoraiBrowserRoutes(router) {
     });
 
     router.post('/janitorai-managed/stop', async (req, res) => {
+        if (jiuguanAvailable()) {
+            await closeWarmPage().catch(() => {});
+            await jiuguanReset().catch(() => {});
+            return res.json({ ok: true });
+        }
         await stopManagedBrowser();
         res.json({ ok: true });
     });
 
     router.get('/janitorai-managed/status', (req, res) => {
+        if (jiuguanAvailable()) {
+            return res.json({
+                running: true,
+                endpoint: JIUGUAN_ENDPOINT,
+                browser: "the app's built-in browser",
+                binary: 'Android WebView',
+                userAgentOverridden: false,
+                idleStopMinutes: WARM_IDLE_MS / 60000,
+                lastError: null,
+            });
+        }
         const running = !!(_managed && _managed.proc.exitCode === null && _managed.proc.signalCode === null);
         res.json({
             running,
