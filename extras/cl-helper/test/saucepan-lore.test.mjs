@@ -59,3 +59,8 @@ test('turns ahead of the first send split into examples and the greeting', () =>
     assert.deepEqual(P.splitPriorTurns(turns, { sentContent: '.', hasGreeting: true }), { greeting: 'Hello.', examples: '<START>\n{{user}}: a\n{{char}}: b' });
     assert.deepEqual(P.splitPriorTurns([{ role: 'user', text: '.' }], { sentContent: '.', hasGreeting: true }), { greeting: '', examples: '' });
 });
+
+test('Saucepan\'s chat marker and response instructions are not dialogue', () => {
+    const turns = [{ role: 'user', text: '[Start a new Chat]' }, { role: 'assistant', text: '*The bell rang.*' }, { role: 'user', text: '.\n\n[ Response Instructions ]\nBe terse.' }];
+    assert.deepEqual(P.splitPriorTurns(turns, { sentContent: '.', hasGreeting: true }), { greeting: '*The bell rang.*', examples: '' });
+});

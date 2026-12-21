@@ -142,13 +142,19 @@ export function mergeSaucepanCaptures(parsedList, opts = {}) {
  * turn, when the chat was opened with a scenario) and, before it, any example dialogue that came
  * as user/assistant turns. Returned in ST's mes_example form.
  */
+// Saucepan opens every chat with a "[Start a new Chat]" user turn; markers like it are not dialogue.
+const CHAT_MARKER_RE = /^\[[^[\]\n]{1,40}\]$/;
+// The chatter's response instructions ride on their message as "[ Response Instructions ]".
+const ownText = (t) => String(t || '').split(/\n\s*\[ Response Instructions \][ \t]*\n/)[0].trim();
+
 export function splitPriorTurns(turns, { sentContent = null, hasGreeting = true } = {}) {
     let end = -1;
     for (let i = turns.length - 1; i >= 0; i--) {
-        if (turns[i].role === 'user' && (sentContent == null || turns[i].text.trim() === String(sentContent).trim())) { end = i; break; }
+        if (turns[i].role === 'user' && (sentContent == null || ownText(turns[i].text) === String(sentContent).trim())) { end = i; break; }
     }
     if (end < 0) return { greeting: '', examples: '' };
-    const prior = turns.slice(0, end).filter(t => t.text && t.text.trim() && t.text.trim() !== '(captured)');
+    const prior = turns.slice(0, end)
+        .filter(t => t.text && t.text.trim() && t.text.trim() !== '(captured)' && !CHAT_MARKER_RE.test(t.text.trim()));
     let greeting = '';
     if (hasGreeting) {
         const gi = prior.map(t => t.role).lastIndexOf('assistant');
