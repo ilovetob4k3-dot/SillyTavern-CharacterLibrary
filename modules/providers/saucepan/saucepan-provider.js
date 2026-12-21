@@ -20,6 +20,9 @@ import {
     fetchSaucepanCompanion,
     submitSaucepanExtraction,
     buildV2FromSaucepan,
+    parseCaptureLink,
+    captureSaucepanCompanion,
+    applySaucepanCapture,
     hitFromCompanion,
     saucepanCompanionUrl,
     checkClHelperAvailable,
@@ -403,12 +406,47 @@ class SaucepanProvider extends ProviderBase {
                 hit = hitFromCompanion(companion, charId);
             }
 
-            const extractResult = await submitSaucepanExtraction(companionUrl, { allowPartial: !!options.allowPartial });
+            // Capture through the user's endpoint: fills a locked definition and brings the lore.
+            const captureLink = parseCaptureLink(CoreAPI.getSetting('saucepanCaptureLink'));
+            const wantCapture = !!captureLink && (options.capture === true || CoreAPI.getSetting('saucepanCaptureOnImport') !== false);
+
+            const extractResult = await submitSaucepanExtraction(companionUrl, { allowPartial: !!options.allowPartial || wantCapture });
             if (!extractResult.success) {
                 throw new Error(extractResult.error || 'Saucepan extraction failed');
             }
+
+            let capture = null;
+            let captureError = '';
+            if (wantCapture) {
+                try {
+                    const label = { setup: 'Setting up the capture...', send: 'Capturing what Saucepan sends...', separating: 'Separating the card and lore...' };
+                    capture = await captureSaucepanCompanion(charId, captureLink, {
+                        maxSends: Math.max(1, Math.min(8, parseInt(CoreAPI.getSetting('saucepanCaptureMaxSends'), 10) || 4)),
+                        queries: String(CoreAPI.getSetting('saucepanCaptureQueries') || '').split('\n').map(q => q.trim()).filter(Boolean),
+                        onProgress: options.onProgress ? (phase, n) => options.onProgress(phase === 'send' ? `Capturing (message ${n + 1})...` : (label[phase] || 'Capturing...'), { phase }) : undefined,
+                        signal: options.signal,
+                    });
+                } catch (e) {
+                    if (options.signal?.aborted) throw e;
+                    captureError = e.message || 'capture failed';
+                    console.warn('[SaucepanProvider] capture failed:', captureError);
+                }
+            }
+            const lockedWithoutCapture = extractResult.partial && !capture;
+            if (lockedWithoutCapture && !options.allowPartial) {
+                throw new Error(captureError
+                    ? `This companion's definition is locked, and the capture failed: ${captureError}`
+                    : "This companion's definition is locked by its creator");
+            }
+            if (captureError) api?.showToast?.(`Saucepan capture: ${captureError}`, 'warning', 8000);
+
             const characterCard = buildV2FromSaucepan(hit, extractResult);
             if (!characterCard?.data) throw new Error('Failed to build character card (empty definition)');
+            if (capture) {
+                applySaucepanCapture(characterCard, capture, { fillDefinition: !!extractResult.partial });
+                const chunks = capture.lore?.length || 0;
+                api?.showToast?.(`Captured ${extractResult.partial ? 'the locked definition and ' : ''}${chunks} lore chunk${chunks === 1 ? '' : 's'} over ${capture.sends} message${capture.sends === 1 ? '' : 's'}`, 'success', 6000);
+            }
 
             const characterName = characterCard.data.name || hit.name || 'Unnamed';
 

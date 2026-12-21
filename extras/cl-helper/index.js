@@ -4,7 +4,7 @@
 // custom headers (like Origin) that browsers forbid setting.
 // Also provides gallery thumbnail generation via ST's bundled jimp.
 
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { createServer } from 'node:net';
@@ -22,6 +22,7 @@ import {
     parseScriptRecord, restoreMacros, scanInjectedFields, separate, splitEntries, splitTrigger, stripJanitorCredit,
     withoutInjected,
 } from './janitor-lore.js';
+import { buildRetrievalQueries, mergeLoreChunks, mergeSaucepanCaptures, parseSaucepanPayload, sectionText } from './saucepan-lore.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -1794,7 +1795,202 @@ async function readSaucepanBody(response) {
     return text;
 }
 
+// ----------------------------------------------------------------------------- Saucepan capture
+//
+// Saucepan's servers send the assembled prompt to a chatter's custom provider, so a provider that
+// records instead of answering sees the card and the lore retrieved for each turn. The capture
+// endpoint is the user's own (a small Cloudflare Worker, see extras/cl-capture): it stores what
+// arrives under a per-run id and answers with one word. Only companions whose creator allows
+// custom providers ("Custom and vetted"), and the user's own, can be captured this way.
+
+const SP_CAPTURE_WAIT_MS = 120000;
+const SP_CAPTURE_POLL_MS = 2000;
+const SP_MAX_SENDS = 8;
+const SP_SEND_CHARS = 4000;
+
+async function saucepanApi(method, apiPath, body) {
+    if (!saucepanToken) throw new Error('Sign in to Saucepan first (Settings > Online > Saucepan).');
+    const resp = await fetch(`${SAUCEPAN_BASE}${apiPath}`, {
+        method,
+        headers: { ...saucepanHeaders(saucepanToken), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await readSaucepanBody(resp);
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
+    if (!resp.ok) {
+        const detail = data?.detail;
+        const msg = (typeof detail === 'string' ? detail : detail?.message || (Array.isArray(detail) ? detail.map(d => d?.msg).filter(Boolean).join('; ') : ''))
+            || data?.error?.message || data?.message || text.slice(0, 200) || `HTTP ${resp.status}`;
+        const err = new Error(`Saucepan ${method} ${apiPath.split('?')[0]}: ${msg}`);
+        err.status = resp.status;
+        throw err;
+    }
+    return data;
+}
+
+function validateCaptureEndpoint(url) {
+    let u;
+    try { u = new URL(String(url || '')); } catch { throw new Error('The capture endpoint is not a valid URL.'); }
+    if (u.protocol !== 'https:') throw new Error('The capture endpoint must be https (Saucepan has to reach it over the internet).');
+    return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
+}
+
+async function readCaptures(base, id, readKey) {
+    const resp = await fetch(`${base}/captures/${id}`, { headers: { Authorization: `Bearer ${readKey}` } });
+    if (resp.status === 401) throw new Error('The capture endpoint refused the read key.');
+    if (!resp.ok) throw new Error(`The capture endpoint answered HTTP ${resp.status}.`);
+    const data = await resp.json().catch(() => null);
+    return Array.isArray(data?.captures) ? data.captures : [];
+}
+
+/** Waits until the endpoint holds more than `seen` captures; returns all of them. */
+async function waitForCapture(base, id, readKey, seen, waitMs, cancelled) {
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+        if (cancelled()) throw cancelledError();
+        const list = await readCaptures(base, id, readKey);
+        if (list.length > seen) return list;
+        await new Promise(r => setTimeout(r, SP_CAPTURE_POLL_MS));
+    }
+    return null;
+}
+
 function registerSaucepanRoutes(router) {
+    // Capture a companion through the user's endpoint: temporary provider, throwaway chat, a few
+    // sends, then everything deleted again. Returns the parsed sections and the merged lore.
+    router.post('/saucepan-capture', async (req, res) => {
+        const { companionId, endpoint, captureKey, readKey, queries, maxSends, jobId } = req.body ?? {};
+        if (typeof companionId !== 'string' || !/^[a-f0-9-]{8,64}$/i.test(companionId)) {
+            return res.status(400).json({ ok: false, error: 'companionId must be a Saucepan companion id' });
+        }
+        for (const [k, v] of [['captureKey', captureKey], ['readKey', readKey]]) {
+            if (typeof v !== 'string' || v.length < 8 || v.length > 200 || /[\s.]/.test(v)) {
+                return res.status(400).json({ ok: false, error: `${k} is missing or malformed` });
+            }
+        }
+        if (jobId !== undefined && (typeof jobId !== 'string' || jobId.length > 64)) {
+            return res.status(400).json({ ok: false, error: 'Invalid jobId' });
+        }
+        const extra = (Array.isArray(queries) ? queries : []).filter(q => typeof q === 'string').map(q => q.slice(0, SP_SEND_CHARS)).slice(0, SP_MAX_SENDS);
+        const sendBudget = Math.min(SP_MAX_SENDS, Math.max(1, Number.isInteger(maxSends) ? maxSends : 4));
+        const report = (phase, n = 0) => setRecoverPhase(jobId, phase, n);
+        const cancelled = () => isRecoverCancelled(jobId);
+        if (jobId) _recoverInFlight.set(jobId, { characterId: companionId, at: Date.now() });
+
+        let base;
+        let configId = null;
+        let chatId = null;
+        const captureId = randomBytes(18).toString('base64url');
+        const steps = [];
+        const step = (m) => { steps.push(m); console.log(`[cl-helper] saucepan capture: ${m}`); };
+        try {
+            base = validateCaptureEndpoint(endpoint);
+            report('setup');
+            const detail = await saucepanApi('GET', `/api/v2/companions/${encodeURIComponent(companionId)}`);
+            const companion = detail?.companion || detail || {};
+            const policy = companion.external_model_policy || companion.providers_profile || '';
+            step(`companion "${companion.name || companionId}" policy=${policy || 'unknown'}`);
+            if (/^internal_only/.test(policy)) throw Object.assign(new Error('This companion only runs on Saucepan\'s own models, so no provider ever sees its prompt.'), { blocked: true });
+
+            const config = await saucepanApi('POST', '/api/v1/openai_provider/config', {
+                api_key: `${captureKey}.${captureId}`,
+                config_name: 'Character Library capture (temporary)',
+                context_length: 2000000,
+                is_visible: false,
+                model_id: 'capture',
+                provider: 'custom',
+                provider_url: `${base}/v1/chat/completions`,
+                use_provider_url_verbatim: true,
+                temperature: 1,
+                provider_prompt: null,
+                provider_post_history_prompt: null,
+                use_chat_temperature_override: false,
+            });
+            configId = config?.config_id || config?.id || config?.config?.config_id || null;
+            if (!configId) {
+                // Some builds answer with the full list; find ours by name.
+                const list = await saucepanApi('GET', '/api/v1/openai_provider/config').catch(() => null);
+                const items = Array.isArray(list) ? list : (list?.configs || list?.items || []);
+                configId = items.find(c => c?.config_name === 'Character Library capture (temporary)')?.config_id || null;
+            }
+            if (!configId) throw new Error('Saucepan did not return the new provider\'s id.');
+            step(`provider ${configId}`);
+
+            const chat = await saucepanApi('POST', '/api/v1/core/create-chat', { companion_id: companionId, chat_name: 'Character Library capture' });
+            chatId = chat?.chat_id || chat?.id || null;
+            if (!chatId) throw new Error('Saucepan did not return the new chat\'s id.');
+            step(`chat ${chatId}`);
+
+            const parsed = [];
+            let seen = 0;
+            const send = async (content, i) => {
+                if (cancelled()) throw cancelledError();
+                report('send', i);
+                let gen;
+                try {
+                    gen = await saucepanApi('POST', '/api/v1/core/generate-user-response', {
+                        chat_id: chatId,
+                        content,
+                        mode: 'user',
+                        generation_config: { openaiprovider: { config_id: configId } },
+                    });
+                } catch (e) {
+                    if (e.status === 403 || /vetted|provider|not allowed|policy/i.test(e.message)) {
+                        throw Object.assign(new Error(`Saucepan refused the custom provider for this companion (${e.message}). Its creator allows vetted providers only.`), { blocked: true });
+                    }
+                    throw e;
+                }
+                const wait = Math.max(SP_CAPTURE_WAIT_MS, ((Number(gen?.estimated_wait_seconds) || 0) + 60) * 1000);
+                const list = await waitForCapture(base, captureId, readKey, seen, wait, cancelled);
+                if (!list) { step(`send ${i + 1}: nothing arrived within ${Math.round(wait / 1000)}s`); return null; }
+                const fresh = list.slice(seen);
+                seen = list.length;
+                for (const c of fresh) {
+                    let payload = null;
+                    try { payload = JSON.parse(c.body); } catch { continue; }
+                    if (!Array.isArray(payload?.messages)) continue;
+                    parsed.push(parseSaucepanPayload(payload));
+                }
+                step(`send ${i + 1}: ${fresh.length} request(s), lore so far ${mergeLoreChunks(parsed.map(p => p.lore)).length}`);
+                return parsed.at(-1) || null;
+            };
+
+            const first = await send('.', 0);
+            if (!first) throw new Error('Nothing reached the capture endpoint. Check the endpoint link in Settings, and that the companion allows custom providers.');
+            const card = sectionText(mergeSaucepanCaptures(parsed), 'Roleplay Card');
+            const followUps = buildRetrievalQueries(card, extra, sendBudget - 1);
+            for (let i = 0; i < followUps.length; i++) await send(followUps[i], i + 1);
+
+            report('separating');
+            const merged = mergeSaucepanCaptures(parsed);
+            res.json({
+                ok: true,
+                companionId,
+                policy,
+                sends: 1 + followUps.length,
+                requests: parsed.length,
+                preamble: merged.preamble,
+                sections: merged.sections,
+                lore: merged.lore,
+                greeting: merged.greeting,
+                steps,
+            });
+        } catch (err) {
+            if (err?.cancelled) res.status(499).json({ ok: false, cancelled: true, error: 'Capture cancelled' });
+            else {
+                console.warn('[cl-helper] saucepan capture failed:', err.message);
+                res.status(err.blocked ? 409 : 502).json({ ok: false, blocked: !!err.blocked, error: err.message, steps });
+            }
+        } finally {
+            if (chatId) await saucepanApi('DELETE', '/api/v1/chat', { chat_id: chatId }).catch(e => console.warn('[cl-helper] capture chat not deleted:', e.message));
+            if (configId) await saucepanApi('DELETE', '/api/v1/openai_provider/config', { config_id: configId }).catch(e => console.warn('[cl-helper] capture provider not deleted:', e.message));
+            if (base && readKey) await fetch(`${base}/captures/${captureId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${readKey}` } }).catch(() => {});
+            clearRecoverJob(jobId);
+            if (jobId) setTimeout(() => _recoverProgress.delete(jobId), 30000);
+        }
+    });
+
     // Saucepan auth: password login
     router.post('/saucepan-login', async (req, res) => {
         const { handle, password } = req.body ?? {};
@@ -4224,7 +4420,7 @@ async function extractHiddenDefinition(page, token, detail) {
  * @param {import('express').Router} router
  */
 // Files installed by /self-update. Add here if the bundle grows; nothing else lands on disk.
-const _SELF_UPDATE_FILES = ['package.json', 'index.js', 'jiuguan-webview.js', 'janitor-lore.js'];
+const _SELF_UPDATE_FILES = ['package.json', 'index.js', 'jiuguan-webview.js', 'janitor-lore.js', 'saucepan-lore.js'];
 const _SELF_UPDATE_MAX_BYTES = 2 * 1024 * 1024;
 const _SELF_UPDATE_VERSION_RE = /^[\w.\-+]{1,32}$/;
 let _selfUpdateInFlight = false;

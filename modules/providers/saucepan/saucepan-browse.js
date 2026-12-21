@@ -35,6 +35,8 @@ import {
     hitFromCompanion,
     saucepanCompanionUrl,
     assembleSaucepanProfileDescription,
+    parseCaptureLink,
+    capturePolicyHint,
 } from './saucepan-api.js';
 const {
     onElement: on,
@@ -1171,7 +1173,9 @@ function renderTokenCTA({ locked = false } = {}) {
     setImportButtonState('auth');
 }
 
-function renderExtractionUnavailable({ locked = false } = {}) {
+function renderExtractionUnavailable({ locked = false, companion = null } = {}) {
+    const canCapture = !!parseCaptureLink(CoreAPI.getSetting('saucepanCaptureLink'));
+    const policy = capturePolicyHint(companion);
     for (const id of [
         'saucepanCharScenarioSection',
         'saucepanCharFirstMsgSection',
@@ -1190,14 +1194,34 @@ function renderExtractionUnavailable({ locked = false } = {}) {
                 kind: 'locked',
                 layout: 'cta',
                 message: "This companion's definition is locked by its creator.",
-                hint: 'Native extraction cannot retrieve the character body. You can still import an incomplete card: portrait, greetings, tags, and the public blurb, with no definition.',
-                actions: [{ key: 'partial', label: 'Import anyway', icon: 'fa-solid fa-download', variant: 'secondary' }],
+                hint: canCapture
+                    ? (policy === 'yes'
+                        ? 'Its creator allows custom providers, so a capture through your endpoint can recover the definition and its lore.'
+                        : policy === 'no'
+                            ? 'It only runs on Saucepan\'s own models, so no provider ever sees its prompt. You can still import an incomplete card.'
+                            : 'Its creator allows vetted providers only, so a capture only works if it is your own companion. You can still import an incomplete card.')
+                    : 'Native extraction cannot retrieve the character body. You can still import an incomplete card: portrait, greetings, tags, and the public blurb, with no definition. With a capture endpoint set up in Settings, companions that allow custom providers can be captured.',
+                actions: [
+                    ...(canCapture && policy !== 'no' ? [{ key: 'capture', label: 'Capture & import', icon: 'fa-solid fa-satellite-dish' }] : []),
+                    { key: 'partial', label: 'Import anyway', icon: 'fa-solid fa-download', variant: 'secondary' },
+                ],
             })
             : buildProviderNotice({
                 kind: 'warning',
                 layout: 'cta',
                 message: "Could not load this character's definition.",
             });
+        el.querySelector('[data-notice-action="capture"]')?.addEventListener('click', async () => {
+            if (!saucepanSelectedChar) return;
+            const btn = el.querySelector('[data-notice-action="capture"]');
+            if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Capturing...'; }
+            try {
+                await importSaucepanCharacter(saucepanSelectedChar, { capture: true });
+            } finally {
+                const again = el.querySelector('[data-notice-action="capture"]');
+                if (again) { again.disabled = false; again.innerHTML = '<i class="fa-solid fa-satellite-dish"></i> Capture & import'; }
+            }
+        });
         el.querySelector('[data-notice-action="partial"]')?.addEventListener('click', async () => {
             if (!saucepanSelectedChar) return;
             const btn = el.querySelector('[data-notice-action="partial"]');
@@ -1301,7 +1325,7 @@ async function fetchAndPopulateDetails(hit, token) {
         if (defLoading) defLoading.style.display = 'none';
 
         if (!v2Card?.data) {
-            renderExtractionUnavailable({ locked: lockedDef });
+            renderExtractionUnavailable({ locked: lockedDef, companion });
             return;
         }
 
@@ -1432,7 +1456,7 @@ async function importSaucepanCharacter(hit, opts = {}) {
     const charId = getCharId(hit);
     if (!charId) return;
     // A locked card's main button must fall back to unavailable, never to an armed Import.
-    const failState = opts.allowPartial ? 'unavailable' : 'import';
+    const failState = (opts.allowPartial || opts.capture) ? 'unavailable' : 'import';
 
     const importBtn = document.getElementById('saucepanImportBtn');
     if (importBtn) {
@@ -1495,7 +1519,7 @@ async function importSaucepanCharacter(hit, opts = {}) {
         if (!provider?.importCharacter) throw new Error('Saucepan provider not available');
 
         // The provider re-runs native extraction and downloads the avatar.
-        const result = await provider.importCharacter(charId, hit, { inheritedGalleryId, allowPartial: !!opts.allowPartial });
+        const result = await provider.importCharacter(charId, hit, { inheritedGalleryId, allowPartial: !!opts.allowPartial, capture: !!opts.capture });
         if (!result.success) throw new Error(result.error || 'Import failed');
 
         const mediaUrls = result.embeddedMediaUrls || [];

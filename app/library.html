@@ -3097,6 +3097,39 @@ https://jannyai.com/characters/uuid_slug
                                     </div>
                                 </div>
                                 <div class="settings-group">
+                                    <div class="settings-group-title"><i class="fa-solid fa-satellite-dish"></i> Capture Endpoint</div>
+                                    <div class="settings-row">
+                                        <span class="settings-hint">Saucepan sends the assembled prompt (card and retrieved lore) to a custom provider. With a capture endpoint of your own, importing adds a temporary custom provider pointing there, sends a few messages in a throwaway chat, reads back what Saucepan sent, then deletes the chat and the provider. Fills locked definitions and brings the lorebook chunks. Only companions whose creator allows custom providers, and your own.</span>
+                                    </div>
+                                    <div class="settings-row">
+                                        <div class="settings-input-group">
+                                            <input type="password" id="settingsSaucepanCaptureLink" placeholder="https://...workers.dev/#capture=...&read=..." autocomplete="off" spellcheck="false">
+                                            <button id="toggleSaucepanCaptureLinkVisibility" class="glass-btn icon-only" title="Show/Hide">
+                                                <i class="fa-solid fa-eye"></i>
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div class="settings-row">
+                                        <label class="settings-checkbox-label">
+                                            <input type="checkbox" id="saucepanCaptureOnImportCheckbox">
+                                            <span>Capture on every import (adds lore; fills locked definitions)</span>
+                                        </label>
+                                    </div>
+                                    <div class="settings-row">
+                                        <label for="saucepanCaptureMaxSendsInput">Messages per capture</label>
+                                        <input type="number" id="saucepanCaptureMaxSendsInput" min="1" max="8" value="4" style="width: 70px;">
+                                    </div>
+                                    <div class="settings-row">
+                                        <span class="settings-hint">More messages pull in more of the lore: after ".", each one is a piece of the card, so retrieval lands on what it mentions. Lore that nothing points to stays behind.</span>
+                                    </div>
+                                    <div class="settings-row">
+                                        <label for="saucepanCaptureQueriesInput">Extra retrieval queries (one per line)</label>
+                                    </div>
+                                    <div class="settings-row">
+                                        <textarea id="saucepanCaptureQueriesInput" class="glass-input" rows="3" placeholder="Topics the card never mentions, e.g. the town's history"></textarea>
+                                    </div>
+                                </div>
+                                <div class="settings-group">
                                     <div class="settings-group-title"><i class="fa-solid fa-ban"></i> Exclude Tags</div>
                                     <div class="settings-row">
                                         <div class="provider-exclude-tags-container">

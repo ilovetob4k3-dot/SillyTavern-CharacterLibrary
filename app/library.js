@@ -543,6 +543,11 @@ const DEFAULT_SETTINGS = {
     datacatJanitoraiToken: null,
     datacatJanitoraiRefreshToken: null,
     saucepanToken: null,
+    // Capture through the user's own endpoint (extras/cl-capture): link, when, how many sends.
+    saucepanCaptureLink: '',
+    saucepanCaptureOnImport: true,
+    saucepanCaptureMaxSends: 4,
+    saucepanCaptureQueries: '',
     janitoraiToken: null,
     janitoraiRefreshToken: null,
     // Kept so a lapsed session can be renewed without hunting for the password again.
@@ -4325,6 +4330,42 @@ function setupSettingsModal() {
                 }, 3000);
             }
         };
+    }
+
+    // ── Saucepan capture endpoint ──
+    const saucepanCaptureLinkInput = document.getElementById('settingsSaucepanCaptureLink');
+    if (saucepanCaptureLinkInput) {
+        saucepanCaptureLinkInput.value = getSetting('saucepanCaptureLink') || '';
+        saucepanCaptureLinkInput.onchange = () => {
+            const v = saucepanCaptureLinkInput.value.trim();
+            const ok = !v || /^https:\/\/[^#\s]+#.*capture=[^&\s]+.*&?read=[^&\s]+/.test(v) || /^https:\/\/[^#\s]+#.*read=[^&\s]+.*&?capture=[^&\s]+/.test(v);
+            setSetting('saucepanCaptureLink', v);
+            if (!ok) showToast('That does not look like a capture link (https://...#capture=...&read=...)', 'warning', 6000);
+        };
+    }
+    const saucepanCaptureLinkToggle = document.getElementById('toggleSaucepanCaptureLinkVisibility');
+    if (saucepanCaptureLinkToggle && saucepanCaptureLinkInput) {
+        saucepanCaptureLinkToggle.onclick = () => {
+            saucepanCaptureLinkInput.type = saucepanCaptureLinkInput.type === 'password' ? 'text' : 'password';
+        };
+    }
+    const saucepanCaptureOnImportBox = document.getElementById('saucepanCaptureOnImportCheckbox');
+    if (saucepanCaptureOnImportBox) {
+        saucepanCaptureOnImportBox.checked = getSetting('saucepanCaptureOnImport') !== false;
+        saucepanCaptureOnImportBox.onchange = () => setSetting('saucepanCaptureOnImport', saucepanCaptureOnImportBox.checked);
+    }
+    const saucepanCaptureMaxSendsInput = document.getElementById('saucepanCaptureMaxSendsInput');
+    if (saucepanCaptureMaxSendsInput) {
+        saucepanCaptureMaxSendsInput.value = getSetting('saucepanCaptureMaxSends') || 4;
+        saucepanCaptureMaxSendsInput.onchange = () => {
+            const n = parseInt(saucepanCaptureMaxSendsInput.value, 10);
+            setSetting('saucepanCaptureMaxSends', Number.isFinite(n) ? Math.max(1, Math.min(8, n)) : 4);
+        };
+    }
+    const saucepanCaptureQueriesInput = document.getElementById('saucepanCaptureQueriesInput');
+    if (saucepanCaptureQueriesInput) {
+        saucepanCaptureQueriesInput.value = getSetting('saucepanCaptureQueries') || '';
+        saucepanCaptureQueriesInput.onchange = () => setSetting('saucepanCaptureQueries', saucepanCaptureQueriesInput.value);
     }
 
     const saucepanClearTokenBtn = document.getElementById('saucepanClearTokenBtn');

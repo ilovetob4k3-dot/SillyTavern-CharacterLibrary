@@ -721,3 +721,152 @@ export async function fetchSaucepanV2Card(hit) {
     }
     return buildV2FromSaucepan(hit, result);
 }
+
+// ========================================
+// CAPTURE THROUGH THE USER'S ENDPOINT
+// ========================================
+//
+// Saucepan sends the assembled prompt to a chatter's custom provider. With a capture endpoint of
+// the user's own (extras/cl-capture, a small Cloudflare Worker), cl-helper adds a temporary custom
+// provider pointing there, sends a few messages in a throwaway chat and reads back what Saucepan
+// sent: the card (locked or not) and the lorebook chunks retrieved for each message. Works only on
+// companions whose creator allows custom providers, and the user's own.
+
+/**
+ * Parses the capture link from Settings: https://<endpoint>/#capture=<key>&read=<key>.
+ * @returns {{endpoint: string, captureKey: string, readKey: string}|null}
+ */
+export function parseCaptureLink(link) {
+    const raw = String(link || '').trim();
+    if (!raw) return null;
+    let u;
+    try { u = new URL(raw); } catch { return null; }
+    const params = new URLSearchParams(u.hash.replace(/^#/, ''));
+    const captureKey = params.get('capture') || '';
+    const readKey = params.get('read') || '';
+    if (u.protocol !== 'https:' || !captureKey || !readKey) return null;
+    return { endpoint: `${u.origin}${u.pathname.replace(/\/+$/, '')}`, captureKey, readKey };
+}
+
+/** 'no' when the creator allows Saucepan or vetted providers only (owners are exempt but unknown here). */
+export function capturePolicyHint(companion) {
+    const p = String(companion?.external_model_policy || companion?.providers_profile || '');
+    if (p === 'custom_and_vetted') return 'yes';
+    if (/^internal_only/.test(p)) return 'no';
+    if (/^vetted_only/.test(p)) return 'owner-only';
+    return 'unknown';
+}
+
+/**
+ * Runs a capture through cl-helper. `onProgress(phase, n)` polls the shared job progress.
+ * @returns {Promise<{sections: Array<{label: string, text: string, variants: string[]}>, lore: Array<{title: string, content: string}>, greeting: string, sends: number, requests: number}>}
+ */
+export async function captureSaucepanCompanion(companionId, link, { queries = [], maxSends = 4, onProgress, signal } = {}) {
+    if (!_apiRequest) throw new Error('Saucepan: apiRequest not bound (cl-helper required)');
+    if (!link) throw new Error('Add your capture endpoint link under Settings > Online > Saucepan.');
+    await tryPushSavedToken().catch(() => {});
+    const jobId = `spcap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const onAbort = () => { _apiRequest(`${CL_HELPER_PLUGIN_BASE}/janitorai-recover-cancel`, 'POST', { jobId }).catch(() => {}); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let polling = !!onProgress;
+    const poll = (async () => {
+        while (polling) {
+            await new Promise(r => setTimeout(r, 2000));
+            if (!polling) break;
+            try {
+                const r = await _apiRequest(`${CL_HELPER_PLUGIN_BASE}/janitorai-recover-progress?job=${encodeURIComponent(jobId)}`);
+                const j = await r.json();
+                if (j?.phase) onProgress(j.phase, j.chars || 0);
+            } catch { /* a hint only */ }
+        }
+    })();
+    try {
+        const resp = await _apiRequest(`${CL_HELPER_PLUGIN_BASE}/saucepan-capture`, 'POST', {
+            companionId, jobId, maxSends,
+            queries: queries.filter(Boolean),
+            endpoint: link.endpoint, captureKey: link.captureKey, readKey: link.readKey,
+        });
+        let data = null;
+        try { data = await resp.json(); } catch { /* not JSON */ }
+        if (resp.status === 404 && !data) throw new Error('cl-helper is too old for capture; import the updated cl-helper.');
+        if (!resp.ok || !data?.ok) {
+            const err = new Error(data?.error || `Capture failed (HTTP ${resp.status})`);
+            err.blocked = !!data?.blocked;
+            throw err;
+        }
+        return data;
+    } finally {
+        polling = false;
+        signal?.removeEventListener('abort', onAbort);
+        await poll.catch(() => {});
+    }
+}
+
+const captureSection = (capture, ...names) => {
+    const wanted = names.map(n => n.toLowerCase());
+    return capture?.sections?.find(s => wanted.includes(String(s.label).toLowerCase()))?.text || '';
+};
+
+/**
+ * Folds a capture into a built card. Sections fill the matching card fields only where the
+ * native extraction left them empty (always, when `fillDefinition` because the definition was
+ * locked); every section and every lore chunk is also kept verbatim under
+ * extensions.saucepan.capture for the user, or another tool, to rework. Lore chunks become
+ * lorebook entries keyed by their Saucepan title.
+ */
+export function applySaucepanCapture(card, capture, { fillDefinition = false } = {}) {
+    const d = card.data;
+    const fill = (field, value) => {
+        if (value && (fillDefinition || !String(d[field] || '').trim())) d[field] = value;
+    };
+    fill('description', captureSection(capture, 'Roleplay Card'));
+    fill('system_prompt', captureSection(capture, 'Instructions'));
+    fill('post_history_instructions', captureSection(capture, 'Writing Style'));
+    fill('mes_example', captureSection(capture, 'Example Dialogue', 'Example Dialogues', 'Examples'));
+    if (!String(d.first_mes || '').trim() && capture.greeting) d.first_mes = capture.greeting;
+
+    const lore = Array.isArray(capture.lore) ? capture.lore : [];
+    d.extensions = d.extensions || {};
+    d.extensions.saucepan = {
+        ...(d.extensions.saucepan || {}),
+        capture: {
+            capturedAt: new Date().toISOString(),
+            sends: capture.sends || 0,
+            requests: capture.requests || 0,
+            sections: (capture.sections || [])
+                .filter(s => !/^user description$/i.test(s.label))
+                .map(s => ({ label: s.label, text: s.text, ...(s.variants?.length ? { variants: s.variants } : {}) })),
+            lore,
+        },
+    };
+    if (lore.length) {
+        const book = d.character_book || {
+            name: `${d.name || 'Character'} (captured lore)`,
+            description: 'Lorebook chunks Saucepan retrieved while Character Library captured this companion. Keyed by chunk title; rework them as needed.',
+            scan_depth: 4, token_budget: 0, recursive_scanning: false, extensions: {}, entries: [],
+        };
+        let id = book.entries.reduce((m, e) => Math.max(m, typeof e.id === 'number' ? e.id : -1), -1) + 1;
+        for (const chunk of lore) {
+            const title = String(chunk.title || '').trim();
+            book.entries.push({
+                id: id++,
+                keys: title ? [title] : [],
+                secondary_keys: [],
+                comment: title || 'Untitled chunk',
+                name: title || 'Untitled chunk',
+                content: chunk.content,
+                constant: false,
+                selective: false,
+                insertion_order: 100,
+                // A chunk without a title has nothing to fire on; kept, but switched off.
+                enabled: !!title,
+                position: 'before_char',
+                case_sensitive: false,
+                priority: 10,
+                extensions: { saucepan_source: 'capture' },
+            });
+        }
+        d.character_book = book;
+    }
+    return card;
+}
