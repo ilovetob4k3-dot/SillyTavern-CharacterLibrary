@@ -1844,13 +1844,42 @@ async function readCaptures(base, id, readKey) {
     return Array.isArray(data?.captures) ? data.captures : [];
 }
 
-/** Waits until the endpoint holds more than `seen` captures; returns all of them. */
-async function waitForCapture(base, id, readKey, seen, waitMs, cancelled) {
+function generationError(err) {
+    if (!err) return 'generation failed';
+    if (typeof err === 'string') return err;
+    return err.message || err.detail || err.code || JSON.stringify(err).slice(0, 200);
+}
+
+/**
+ * Waits until the endpoint holds more than `seen` captures, polling Saucepan's generation status
+ * alongside (as the site does) so a refusal or provider error surfaces instead of a timeout.
+ * Returns all captures, or null when the generation ended without reaching the endpoint.
+ */
+async function waitForCapture(base, id, readKey, seen, waitMs, cancelled, generationId) {
     const deadline = Date.now() + waitMs;
+    let ended = null;
+    let graceUntil = 0;
     while (Date.now() < deadline) {
         if (cancelled()) throw cancelledError();
         const list = await readCaptures(base, id, readKey);
         if (list.length > seen) return list;
+        if (generationId && !ended) {
+            const st = await saucepanApi('GET', `/api/v2/chat/generation/${encodeURIComponent(generationId)}/poll`).catch(() => null);
+            if (st && ['completed', 'failed', 'cancelled'].includes(st.status)) {
+                ended = st;
+                // The provider call happened before the end; give the capture a moment to land.
+                graceUntil = Date.now() + 6000;
+            }
+        }
+        if (ended && Date.now() > graceUntil) {
+            if (ended.status === 'failed') {
+                const msg = generationError(ended.error);
+                const err = new Error(`Saucepan's generation failed: ${msg}`);
+                if (/vetted|custom provider|not allowed|policy|external/i.test(msg)) err.blocked = true;
+                throw err;
+            }
+            return null;
+        }
         await new Promise(r => setTimeout(r, SP_CAPTURE_POLL_MS));
     }
     return null;
@@ -1938,11 +1967,16 @@ function registerSaucepanRoutes(router) {
                 report('send', i);
                 let gen;
                 try {
-                    gen = await saucepanApi('POST', '/api/v1/core/generate-user-response', {
+                    // The site's own send: /api/v2/chat/generate starts a generation; the reply is
+                    // produced server-side, which is when Saucepan calls the provider.
+                    gen = await saucepanApi('POST', '/api/v2/chat/generate', {
+                        idempotency_key: randomUUID(),
                         chat_id: chatId,
                         content,
                         mode: 'user',
                         generation_config: { openaiprovider: { config_id: configId } },
+                        playbook_enabled: false,
+                        utc_offset_minutes: 0,
                     });
                 } catch (e) {
                     if (e.status === 403 || /vetted|provider|not allowed|policy/i.test(e.message)) {
@@ -1951,7 +1985,7 @@ function registerSaucepanRoutes(router) {
                     throw e;
                 }
                 const wait = Math.max(SP_CAPTURE_WAIT_MS, ((Number(gen?.estimated_wait_seconds) || 0) + 60) * 1000);
-                const list = await waitForCapture(base, captureId, readKey, seen, wait, cancelled);
+                const list = await waitForCapture(base, captureId, readKey, seen, wait, cancelled, gen?.generation_id);
                 if (!list) { step(`send ${i + 1}: nothing arrived within ${Math.round(wait / 1000)}s`); return null; }
                 const fresh = list.slice(seen);
                 seen = list.length;
