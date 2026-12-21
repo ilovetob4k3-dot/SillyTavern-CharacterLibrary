@@ -2007,7 +2007,9 @@ function registerSaucepanRoutes(router) {
             for (let i = 0; i < followUps.length; i++) await send(followUps[i], i + 1);
 
             report('separating');
-            const merged = mergeSaucepanCaptures(parsed, { sentContent: '.', hasGreeting: !!scenario });
+            // Saucepan opens every chat with the companion's default scenario even when none was chosen
+            // (its companion detail lists none), so the turn right before ours is always the greeting.
+            const merged = mergeSaucepanCaptures(parsed, { sentContent: '.', hasGreeting: true });
             const sectionExamples = exampleSectionText(merged);
             res.json({
                 ok: true,

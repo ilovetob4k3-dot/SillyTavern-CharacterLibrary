@@ -832,7 +832,11 @@ export function applySaucepanCapture(card, capture, { fillDefinition = false } =
     fill('description', captureSection(capture, 'Roleplay Card'));
     fill('system_prompt', captureSection(capture, 'Instructions'));
     fill('post_history_instructions', captureSection(capture, 'Writing Style'));
-    fill('mes_example', captureSection(capture, 'Example Dialogue', 'Example Dialogues', 'Example Messages', 'Examples', 'Dialogue Examples', 'Example Conversation', 'Example Conversations') || capture.exampleDialogue || '');
+    // Turn-based examples that only repeat a greeting are the greeting, not example dialogue.
+    const squashed = (t) => String(t || '').replace(/<START>|\{\{(?:char|user)\}\}:/g, '').replace(/\s+/g, ' ').trim();
+    const greetings = [d.first_mes, capture.greeting, ...(d.alternate_greetings || [])].map(squashed).filter(Boolean);
+    const turnExamples = greetings.includes(squashed(capture.exampleDialogue)) ? '' : (capture.exampleDialogue || '');
+    fill('mes_example', captureSection(capture, 'Example Dialogue', 'Example Dialogues', 'Example Messages', 'Examples', 'Dialogue Examples', 'Example Conversation', 'Example Conversations') || turnExamples);
     fill('scenario', captureSection(capture, 'Scenario'));
     if (!String(d.first_mes || '').trim() && capture.greeting) d.first_mes = capture.greeting;
 
