@@ -1917,7 +1917,16 @@ function registerSaucepanRoutes(router) {
             if (!configId) throw new Error('Saucepan did not return the new provider\'s id.');
             step(`provider ${configId}`);
 
-            const chat = await saucepanApi('POST', '/api/v1/core/create-chat', { companion_id: companionId, chat_name: 'Character Library capture' });
+            // Same body the site sends: metadata is required, and the first open starting scenario
+            // gives the chat its greeting (a locked scenario cannot be chosen).
+            const scenario = (Array.isArray(companion.starting_scenarios) ? companion.starting_scenarios : [])
+                .find(sc => sc && sc.id && !sc.is_locked);
+            const chat = await saucepanApi('POST', '/api/v1/core/create-chat', {
+                companion_id: companionId,
+                chat_name: 'Character Library capture',
+                metadata: { is_director: false },
+                scenario_id: scenario?.id || null,
+            });
             chatId = chat?.chat_id || chat?.id || null;
             if (!chatId) throw new Error('Saucepan did not return the new chat\'s id.');
             step(`chat ${chatId}`);
