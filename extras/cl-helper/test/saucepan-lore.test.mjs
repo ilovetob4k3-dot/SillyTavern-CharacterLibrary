@@ -46,3 +46,16 @@ test('retrieval queries', () => {
     assert.ok(q.slice(0, 2).every(x => x.length <= 1500));
     assert.deepEqual(P.buildRetrievalQueries('', [], 3), []);
 });
+
+test('a card\'s own spaced headings stay inside the Roleplay Card', () => {
+    const r = P.parseSaucepanPayload({ messages: [{ role: 'system', content: '.\n\n[ Roleplay Card ]\nIntro\n\n[ Personality ]\nKind\n\n[ Example Messages ]\n{{char}}: hi\n\n[ User Description ]\nName: x' }] });
+    assert.deepEqual(r.sections.map(s => s.label), ['Roleplay Card', 'Example Messages', 'User Description']);
+    assert.equal(r.sections[0].text, 'Intro\n\n[ Personality ]\nKind');
+    assert.equal(P.exampleSectionText(P.mergeSaucepanCaptures([r])), '{{char}}: hi');
+});
+
+test('turns ahead of the first send split into examples and the greeting', () => {
+    const turns = [{ role: 'user', text: 'a' }, { role: 'assistant', text: 'b' }, { role: 'assistant', text: 'Hello.' }, { role: 'user', text: '.' }];
+    assert.deepEqual(P.splitPriorTurns(turns, { sentContent: '.', hasGreeting: true }), { greeting: 'Hello.', examples: '<START>\n{{user}}: a\n{{char}}: b' });
+    assert.deepEqual(P.splitPriorTurns([{ role: 'user', text: '.' }], { sentContent: '.', hasGreeting: true }), { greeting: '', examples: '' });
+});

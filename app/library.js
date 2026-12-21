@@ -546,7 +546,6 @@ const DEFAULT_SETTINGS = {
     // Capture through the user's own endpoint (extras/cl-capture): link, when, how many sends.
     saucepanCaptureLink: '',
     saucepanCaptureOnImport: true,
-    saucepanCaptureMaxSends: 4,
     saucepanCaptureQueries: '',
     janitoraiToken: null,
     janitoraiRefreshToken: null,
@@ -4353,14 +4352,6 @@ function setupSettingsModal() {
     if (saucepanCaptureOnImportBox) {
         saucepanCaptureOnImportBox.checked = getSetting('saucepanCaptureOnImport') !== false;
         saucepanCaptureOnImportBox.onchange = () => setSetting('saucepanCaptureOnImport', saucepanCaptureOnImportBox.checked);
-    }
-    const saucepanCaptureMaxSendsInput = document.getElementById('saucepanCaptureMaxSendsInput');
-    if (saucepanCaptureMaxSendsInput) {
-        saucepanCaptureMaxSendsInput.value = getSetting('saucepanCaptureMaxSends') || 4;
-        saucepanCaptureMaxSendsInput.onchange = () => {
-            const n = parseInt(saucepanCaptureMaxSendsInput.value, 10);
-            setSetting('saucepanCaptureMaxSends', Number.isFinite(n) ? Math.max(1, Math.min(8, n)) : 4);
-        };
     }
     const saucepanCaptureQueriesInput = document.getElementById('saucepanCaptureQueriesInput');
     if (saucepanCaptureQueriesInput) {

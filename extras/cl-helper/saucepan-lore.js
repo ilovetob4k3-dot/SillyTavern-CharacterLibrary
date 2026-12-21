@@ -12,7 +12,15 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-const SECTION_RE = /^\[ ([^[\]\n]{1,60}?) \][ \t]*$/gm;
+// Only Saucepan's own section names split the prompt. A card is free to use "[ Personality ]"
+// style headings of its own, and those must stay inside the card rather than cut it short.
+const KNOWN_SECTIONS = [
+    'instructions', 'writing style', 'roleplay card', 'user description', 'lore', 'scenario',
+    'example dialogue', 'example dialogues', 'example messages', 'examples', 'dialogue examples',
+    'example conversation', 'example conversations',
+];
+const SECTION_RE = new RegExp(`^\\[ (${KNOWN_SECTIONS.map(n => n.replace(/ /g, '[ \\t]+')).join('|')}) \\][ \\t]*$`, 'gim');
+const EXAMPLE_LABELS = ['example dialogue', 'example dialogues', 'example messages', 'examples', 'dialogue examples', 'example conversation', 'example conversations'];
 const LORE_ENTRY_RE = /^\[([^[\]\n]{1,160})\]:[ \t]*$/gm;
 const LORE_PREAMBLE_RE = /^The Lore section contains retrieved reference entries[^\n]*$/gim;
 
@@ -47,10 +55,15 @@ export function parseSaucepanPayload(payload) {
     const messages = Array.isArray(payload?.messages) ? payload.messages : [];
     const text = (m) => (typeof m?.content === 'string' ? m.content
         : Array.isArray(m?.content) ? m.content.map(p => (typeof p?.text === 'string' ? p.text : '')).join('') : '');
-    const mainIdx = messages.findIndex(m => m?.role === 'system' && /^\[ [^[\]\n]{1,60} \][ \t]*$/m.test(text(m)));
-    const out = { preamble: '', sections: [], lore: [], userTurns: [], assistantTurns: [], trailingSystem: [], model: String(payload?.model || '') };
+    const hasSection = (t) => { SECTION_RE.lastIndex = 0; return SECTION_RE.test(t); };
+    const mainIdx = messages.findIndex(m => m?.role === 'system' && hasSection(text(m)));
+    const out = {
+        preamble: '', sections: [], lore: [], userTurns: [], assistantTurns: [], trailingSystem: [],
+        turns: [], system: '', model: String(payload?.model || ''),
+    };
     if (mainIdx >= 0) {
         const sys = text(messages[mainIdx]);
+        out.system = sys;
         SECTION_RE.lastIndex = 0;
         const first = SECTION_RE.exec(sys);
         out.preamble = first ? sys.slice(0, first.index).trim() : '';
@@ -66,6 +79,7 @@ export function parseSaucepanPayload(payload) {
     messages.forEach((m, i) => {
         if (i === mainIdx) return;
         const t = text(m);
+        out.turns.push({ role: String(m?.role || ''), text: t });
         if (m?.role === 'user') out.userTurns.push(t);
         else if (m?.role === 'assistant') out.assistantTurns.push(t);
         else if (m?.role === 'system' && i > mainIdx) out.trailingSystem.push(t);
@@ -92,7 +106,7 @@ export function mergeLoreChunks(lists) {
  * Merges parsed captures: every section label once (the first non-empty copy wins; later copies
  * that differ are kept as variants so nothing is hidden), lore deduplicated across them.
  */
-export function mergeSaucepanCaptures(parsedList) {
+export function mergeSaucepanCaptures(parsedList, opts = {}) {
     const sections = [];
     const byLabel = new Map();
     for (const p of parsedList) {
@@ -111,12 +125,57 @@ export function mergeSaucepanCaptures(parsedList) {
         }
     }
     const first = parsedList[0] || {};
+    const split = splitPriorTurns(first.turns || [], opts);
     return {
         preamble: first.preamble || '',
         sections,
         lore: mergeLoreChunks(parsedList.map(p => p.lore)),
-        greeting: (first.assistantTurns || []).find(t => t && t.trim() && t.trim() !== '(captured)') || '',
+        greeting: split.greeting,
+        exampleDialogue: split.examples,
+        // The first request exactly as it arrived, so anything the split missed is still there.
+        raw: { system: first.system || '', turns: (first.turns || []).filter(t => t.text !== '(captured)') },
     };
+}
+
+/**
+ * The messages Saucepan put ahead of our first send: the scenario's greeting (the last assistant
+ * turn, when the chat was opened with a scenario) and, before it, any example dialogue that came
+ * as user/assistant turns. Returned in ST's mes_example form.
+ */
+export function splitPriorTurns(turns, { sentContent = null, hasGreeting = true } = {}) {
+    let end = -1;
+    for (let i = turns.length - 1; i >= 0; i--) {
+        if (turns[i].role === 'user' && (sentContent == null || turns[i].text.trim() === String(sentContent).trim())) { end = i; break; }
+    }
+    if (end < 0) return { greeting: '', examples: '' };
+    const prior = turns.slice(0, end).filter(t => t.text && t.text.trim() && t.text.trim() !== '(captured)');
+    let greeting = '';
+    if (hasGreeting) {
+        const gi = prior.map(t => t.role).lastIndexOf('assistant');
+        if (gi >= 0 && gi === prior.length - 1) greeting = prior.splice(gi, 1)[0].text;
+    }
+    const blocks = [];
+    let cur = [];
+    let lastRole = '';
+    for (const t of prior) {
+        if (t.role === 'system') {
+            if (cur.length) { blocks.push(cur); cur = []; }
+            blocks.push([t.text.trim()]);
+            lastRole = '';
+            continue;
+        }
+        if (t.role === 'user' && lastRole === 'assistant' && cur.length) { blocks.push(cur); cur = []; }
+        cur.push(`${t.role === 'user' ? '{{user}}' : '{{char}}'}: ${t.text.trim()}`);
+        lastRole = t.role;
+    }
+    if (cur.length) blocks.push(cur);
+    const examples = blocks.map(b => `<START>\n${b.join('\n')}`).join('\n');
+    return { greeting, examples };
+}
+
+/** The example-dialogue section, whatever Saucepan calls it, or ''. */
+export function exampleSectionText(merged) {
+    return merged.sections.find(s => EXAMPLE_LABELS.includes(s.label.toLowerCase().replace(/\s+/g, ' ')))?.text || '';
 }
 
 /** The section whose label matches `names` (case-insensitive), or ''. */

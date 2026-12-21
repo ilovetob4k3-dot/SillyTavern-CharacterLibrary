@@ -421,7 +421,6 @@ class SaucepanProvider extends ProviderBase {
                 try {
                     const label = { setup: 'Setting up the capture...', send: 'Capturing what Saucepan sends...', separating: 'Separating the card and lore...' };
                     capture = await captureSaucepanCompanion(charId, captureLink, {
-                        maxSends: Math.max(1, Math.min(8, parseInt(CoreAPI.getSetting('saucepanCaptureMaxSends'), 10) || 4)),
                         queries: String(CoreAPI.getSetting('saucepanCaptureQueries') || '').split('\n').map(q => q.trim()).filter(Boolean),
                         onProgress: options.onProgress ? (phase, n) => options.onProgress(phase === 'send' ? `Capturing (message ${n + 1})...` : (label[phase] || 'Capturing...'), { phase }) : undefined,
                         signal: options.signal,
@@ -443,7 +442,7 @@ class SaucepanProvider extends ProviderBase {
             const characterCard = buildV2FromSaucepan(hit, extractResult);
             if (!characterCard?.data) throw new Error('Failed to build character card (empty definition)');
             if (capture) {
-                applySaucepanCapture(characterCard, capture, { fillDefinition: !!extractResult.partial });
+                applySaucepanCapture(characterCard, capture, { fillDefinition: !!(extractResult.partial || extractResult.defLocked) });
                 const chunks = capture.lore?.length || 0;
                 api?.showToast?.(`Captured ${extractResult.partial ? 'the locked definition and ' : ''}${chunks} lore chunk${chunks === 1 ? '' : 's'} over ${capture.sends} message${capture.sends === 1 ? '' : 's'}`, 'success', 6000);
             }

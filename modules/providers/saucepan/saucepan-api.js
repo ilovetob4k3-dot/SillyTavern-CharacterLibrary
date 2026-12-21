@@ -626,7 +626,7 @@ export async function submitSaucepanExtraction(companionUrl, { allowPartial = fa
             return { success: false, error: "This companion's definition is locked by its creator", locked: true };
         }
 
-        return { success: true, assembled, greetings, greetingsUnavailable, partial, profileDescription };
+        return { success: true, assembled, greetings, greetingsUnavailable, partial, defLocked, profileDescription };
     } catch (e) {
         console.error('[Saucepan] submitSaucepanExtraction failed:', e);
         return { success: false, error: e.message };
@@ -759,9 +759,9 @@ export function capturePolicyHint(companion) {
 
 /**
  * Runs a capture through cl-helper. `onProgress(phase, n)` polls the shared job progress.
- * @returns {Promise<{sections: Array<{label: string, text: string, variants: string[]}>, lore: Array<{title: string, content: string}>, greeting: string, sends: number, requests: number}>}
+ * @returns {Promise<{sections: Array<{label: string, text: string, variants: string[]}>, lore: Array<{title: string, content: string}>, greeting: string, exampleDialogue: string, raw: {system: string, turns: Array<{role: string, text: string}>}, sends: number, requests: number}>}
  */
-export async function captureSaucepanCompanion(companionId, link, { queries = [], maxSends = 4, onProgress, signal } = {}) {
+export async function captureSaucepanCompanion(companionId, link, { queries = [], onProgress, signal } = {}) {
     if (!_apiRequest) throw new Error('Saucepan: apiRequest not bound (cl-helper required)');
     if (!link) throw new Error('Add your capture endpoint link under Settings > Online > Saucepan.');
     await tryPushSavedToken().catch(() => {});
@@ -782,7 +782,7 @@ export async function captureSaucepanCompanion(companionId, link, { queries = []
     })();
     try {
         const resp = await _apiRequest(`${CL_HELPER_PLUGIN_BASE}/saucepan-capture`, 'POST', {
-            companionId, jobId, maxSends,
+            companionId, jobId,
             queries: queries.filter(Boolean),
             endpoint: link.endpoint, captureKey: link.captureKey, readKey: link.readKey,
         });
@@ -802,6 +802,11 @@ export async function captureSaucepanCompanion(companionId, link, { queries = []
     }
 }
 
+/** The prompt minus the "[ User Description ]" section, which is the chatter's persona, not the card. */
+function stripUserDescription(system) {
+    return String(system || '').replace(/^\[ User Description \][ \t]*\n[\s\S]*?(?=^\[ (?:Lore|Instructions|Writing Style|Roleplay Card|Scenario|Example[^\]\n]*) \][ \t]*$|(?![\s\S]))/m, '');
+}
+
 const captureSection = (capture, ...names) => {
     const wanted = names.map(n => n.toLowerCase());
     return capture?.sections?.find(s => wanted.includes(String(s.label).toLowerCase()))?.text || '';
@@ -816,13 +821,19 @@ const captureSection = (capture, ...names) => {
  */
 export function applySaucepanCapture(card, capture, { fillDefinition = false } = {}) {
     const d = card.data;
+    const squash = (t) => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
     const fill = (field, value) => {
-        if (value && (fillDefinition || !String(d[field] || '').trim())) d[field] = value;
+        if (!value) return;
+        const have = squash(d[field]);
+        // What the model received wins over a shorter copy of itself (a preview of a locked field).
+        const fuller = have && value.length > String(d[field]).length && squash(value).includes(have.slice(0, 400));
+        if (fillDefinition || !have || fuller) d[field] = value;
     };
     fill('description', captureSection(capture, 'Roleplay Card'));
     fill('system_prompt', captureSection(capture, 'Instructions'));
     fill('post_history_instructions', captureSection(capture, 'Writing Style'));
-    fill('mes_example', captureSection(capture, 'Example Dialogue', 'Example Dialogues', 'Examples'));
+    fill('mes_example', captureSection(capture, 'Example Dialogue', 'Example Dialogues', 'Example Messages', 'Examples', 'Dialogue Examples', 'Example Conversation', 'Example Conversations') || capture.exampleDialogue || '');
+    fill('scenario', captureSection(capture, 'Scenario'));
     if (!String(d.first_mes || '').trim() && capture.greeting) d.first_mes = capture.greeting;
 
     const lore = Array.isArray(capture.lore) ? capture.lore : [];
@@ -837,6 +848,9 @@ export function applySaucepanCapture(card, capture, { fillDefinition = false } =
                 .filter(s => !/^user description$/i.test(s.label))
                 .map(s => ({ label: s.label, text: s.text, ...(s.variants?.length ? { variants: s.variants } : {}) })),
             lore,
+            // The first request exactly as Saucepan sent it (minus your persona), for comparing
+            // against the card or reworking by hand.
+            ...(capture.raw?.system ? { raw: { system: stripUserDescription(capture.raw.system), turns: capture.raw.turns || [] } } : {}),
         },
     };
     if (lore.length) {

@@ -22,7 +22,7 @@ import {
     parseScriptRecord, restoreMacros, scanInjectedFields, separate, splitEntries, splitTrigger, stripJanitorCredit,
     withoutInjected,
 } from './janitor-lore.js';
-import { buildRetrievalQueries, mergeLoreChunks, mergeSaucepanCaptures, parseSaucepanPayload, sectionText } from './saucepan-lore.js';
+import { exampleSectionText, mergeLoreChunks, mergeSaucepanCaptures, parseSaucepanPayload } from './saucepan-lore.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -1887,9 +1887,10 @@ async function waitForCapture(base, id, readKey, seen, waitMs, cancelled, genera
 
 function registerSaucepanRoutes(router) {
     // Capture a companion through the user's endpoint: temporary provider, throwaway chat, a few
-    // sends, then everything deleted again. Returns the parsed sections and the merged lore.
+    // One send (plus any retrieval queries the user wrote), then everything deleted again.
+    // Returns the parsed sections, the merged lore, and the first request as it arrived.
     router.post('/saucepan-capture', async (req, res) => {
-        const { companionId, endpoint, captureKey, readKey, queries, maxSends, jobId } = req.body ?? {};
+        const { companionId, endpoint, captureKey, readKey, queries, jobId } = req.body ?? {};
         if (typeof companionId !== 'string' || !/^[a-f0-9-]{8,64}$/i.test(companionId)) {
             return res.status(400).json({ ok: false, error: 'companionId must be a Saucepan companion id' });
         }
@@ -1902,7 +1903,6 @@ function registerSaucepanRoutes(router) {
             return res.status(400).json({ ok: false, error: 'Invalid jobId' });
         }
         const extra = (Array.isArray(queries) ? queries : []).filter(q => typeof q === 'string').map(q => q.slice(0, SP_SEND_CHARS)).slice(0, SP_MAX_SENDS);
-        const sendBudget = Math.min(SP_MAX_SENDS, Math.max(1, Number.isInteger(maxSends) ? maxSends : 4));
         const report = (phase, n = 0) => setRecoverPhase(jobId, phase, n);
         const cancelled = () => isRecoverCancelled(jobId);
         if (jobId) _recoverInFlight.set(jobId, { characterId: companionId, at: Date.now() });
@@ -2001,12 +2001,14 @@ function registerSaucepanRoutes(router) {
 
             const first = await send('.', 0);
             if (!first) throw new Error('Nothing reached the capture endpoint. Check the endpoint link in Settings, and that the companion allows custom providers.');
-            const card = sectionText(mergeSaucepanCaptures(parsed), 'Roleplay Card');
-            const followUps = buildRetrievalQueries(card, extra, sendBudget - 1);
+            // The first request already carries the whole card; further sends only widen the lore,
+            // so they happen only for queries the user wrote.
+            const followUps = extra.slice(0, SP_MAX_SENDS - 1);
             for (let i = 0; i < followUps.length; i++) await send(followUps[i], i + 1);
 
             report('separating');
-            const merged = mergeSaucepanCaptures(parsed);
+            const merged = mergeSaucepanCaptures(parsed, { sentContent: '.', hasGreeting: !!scenario });
+            const sectionExamples = exampleSectionText(merged);
             res.json({
                 ok: true,
                 companionId,
@@ -2017,6 +2019,8 @@ function registerSaucepanRoutes(router) {
                 sections: merged.sections,
                 lore: merged.lore,
                 greeting: merged.greeting,
+                exampleDialogue: sectionExamples || merged.exampleDialogue,
+                raw: merged.raw,
                 steps,
             });
         } catch (err) {
