@@ -468,6 +468,38 @@ export async function fetchSaucepanCompanion(id) {
 }
 
 /**
+ * The companion's provider policy (providers_profile), for the "Custom providers allowed" filter.
+ * Rejects with { status } when Saucepan answers with an error, so a 429 can slow the lookups.
+ * @returns {Promise<string>}
+ */
+export async function fetchSaucepanCompanionPolicy(id) {
+    const r = await fetchCompanionResult(id);
+    if (!r.ok || !r.companion) {
+        const err = new Error(`Saucepan companion ${id}: HTTP ${r.status}`);
+        err.status = r.status;
+        throw err;
+    }
+    return String(r.companion.providers_profile || '');
+}
+
+let _saucepanMePromise = null;
+/** The signed-in user ({ id, handle }) via cl-helper, or null (no token, older cl-helper, error). Once per session. */
+export function fetchSaucepanMe() {
+    if (!_saucepanMePromise) {
+        _saucepanMePromise = (async () => {
+            try {
+                const resp = await _apiRequest(`${CL_HELPER_PLUGIN_BASE}/saucepan-me`);
+                if (!resp.ok) return null;
+                const data = await resp.json();
+                return data?.id ? { id: String(data.id), handle: String(data.handle || '') } : null;
+            } catch { return null; }
+        })();
+        _saucepanMePromise.then(me => { if (!me) _saucepanMePromise = null; });
+    }
+    return _saucepanMePromise;
+}
+
+/**
  * Fetch Saucepan's curated fandom (franchise/source-material) vocabulary.
  * Distinct from regular tags, passed to search as fandom_tags/excluded_fandom_tags.
  * @returns {Promise<Array<{id: string, name: string, description: string, searchTerms: string}>>}

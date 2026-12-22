@@ -13,3 +13,7 @@
 
 html.cl-mobile #saucepanCreatorSortSelect, html.cl-mobile [data-select-id="saucepanCreatorSortSelect"] { min-width: 0; flex: 1; font-size: var(--font-sm); }
 html.cl-mobile [data-select-id="saucepanCreatorSortSelect"] .custom-select-trigger { min-width: 0; }
+
+/* "Checking which companions allow custom providers…" above the grid */
+.browse-status-note { font-size: 0.85em; opacity: 0.75; padding: 4px 2px 8px; }
+.browse-status-note.hidden { display: none; }

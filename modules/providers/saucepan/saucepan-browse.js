@@ -10,6 +10,7 @@
 
 import { BrowseView } from '../browse-view.js';
 import { SAUCEPAN_SORT_OPTIONS, SAUCEPAN_FEATURE_KEYS, normalizeSaucepanState } from './saucepan-filter-state.js';
+import { createPolicyLookup } from './saucepan-policy.js';
 import CoreAPI from '../../core-api.js';
 import {
     IMG_PLACEHOLDER,
@@ -27,6 +28,8 @@ import {
     searchSaucepan,
     fetchSaucepanCompanionsOfUser,
     fetchSaucepanCompanion,
+    fetchSaucepanCompanionPolicy,
+    fetchSaucepanMe,
     fetchSaucepanFandoms,
     fetchSaucepanV2Card,
     hasSaucepanToken,
@@ -105,6 +108,74 @@ let saucepanFilterHideOwned = false;
 let saucepanFilterHidePossible = false;
 // Only companions whose creator allows custom (unvetted) providers; needs a detail lookup per card.
 let saucepanCustomProvidersOnly = false;
+
+// Policy answers persist per browser (a cache, not user data, so it stays out of settings.json).
+const POLICY_CACHE_KEY = 'clSaucepanPolicyCache';
+const policyLookup = createPolicyLookup({
+    fetchProfile: (id) => fetchSaucepanCompanionPolicy(id),
+    store: {
+        get: () => { try { return JSON.parse(localStorage.getItem(POLICY_CACHE_KEY) || 'null'); } catch { return null; } },
+        set: (v) => { try { localStorage.setItem(POLICY_CACHE_KEY, JSON.stringify(v)); } catch { /* full or private */ } },
+    },
+});
+let policyJob = null;
+let saucepanMe = null;
+
+const isOwnCompanion = (c) => !!saucepanMe?.id && String(c?.author_id || '') === saucepanMe.id;
+
+/** Hide cards whose creator doesn't allow custom providers; look up the ones still unknown. */
+function checkCustomProviderPolicies() {
+    policyJob?.cancel();
+    policyJob = null;
+    const note = document.getElementById('saucepanPolicyNote');
+    if (!saucepanCustomProvidersOnly) { note?.classList.add('hidden'); return; }
+    const grid = document.getElementById('saucepanGrid');
+    if (!grid) return;
+    const pending = [...grid.querySelectorAll('[data-saucepan-id]')]
+        .map(el => el.dataset.saucepanId)
+        .filter(id => id && policyLookup.known(id) === undefined);
+    if (!pending.length) { note?.classList.add('hidden'); maybeTopUpAfterPolicy(); return; }
+    note?.classList.remove('hidden');
+    // Who "you" are first, so your own companions are never hidden. Asked lazily: cl-helper's API
+    // binding isn't ready at module load.
+    if (!saucepanMe) {
+        const started = policyJob = { cancel() { this.cancelled = true; }, cancelled: false };
+        fetchSaucepanMe().then(me => {
+            saucepanMe = me || { id: '' };
+            if (policyJob === started && !started.cancelled) checkCustomProviderPolicies();
+        });
+        return;
+    }
+    const job = policyLookup.check(pending, (id, answer) => {
+        if (answer !== 'no') return;
+        const card = grid.querySelector(`[data-saucepan-id="${CSS.escape(id)}"]`);
+        const hit = saucepanCharacters.find(c => getCharId(c) === id);
+        if (card && !isOwnCompanion(hit)) {
+            card.remove();
+            // The next append slices the filtered list by this count, and this card is now filtered out.
+            saucepanGridRenderedCount = Math.max(0, saucepanGridRenderedCount - 1);
+        }
+    });
+    policyJob = job;
+    job.done.then(() => {
+        if (policyJob !== job) return;
+        policyJob = null;
+        note?.classList.add('hidden');
+        maybeTopUpAfterPolicy();
+    });
+}
+
+/** Lookups can thin a page after it rendered, so top up within the usual chained-fetch limit. */
+function maybeTopUpAfterPolicy() {
+    const grid = document.getElementById('saucepanGrid');
+    if (!grid || !saucepanCustomProvidersOnly || saucepanIsLoading || !saucepanHasMore) return;
+    if (grid.querySelectorAll('[data-saucepan-id]').length >= PAGE_SIZE || saucepanAutoTopUps >= 3) return;
+    saucepanAutoTopUps++;
+    view._setScrollIndicator?.('loading');
+    if (saucepanBrowseMode === 'creator') saucepanCurrentOffset += PAGE_SIZE;
+    else saucepanCurrentPage++;
+    loadCharacters(true);
+}
 
 // Tri-state fandom filtering (franchise / source-material, a Saucepan dimension
 // distinct from regular tags, fetched from /api/v1/fandoms).
@@ -596,6 +667,9 @@ function renderGrid(characters, append = false) {
     if (saucepanFilterHidePossible) {
         filtered = filtered.filter(c => !isCharPossibleMatchObj(c));
     }
+    if (saucepanCustomProvidersOnly) {
+        filtered = filtered.filter(c => isOwnCompanion(c) || policyLookup.known(getCharId(c)) !== 'no');
+    }
 
     // Client-side: persistent exclude tags from settings
     const persistentExclude = getProviderExcludeTags('saucepan');
@@ -614,6 +688,7 @@ function renderGrid(characters, append = false) {
 
     observeNewCards();
     updateLoadMore();
+    checkCustomProviderPolicies();
 }
 
 // ========================================
@@ -1810,6 +1885,16 @@ function initSaucepanView() {
     });
     updateNsfwToggle();
 
+    // Custom-provider filter (Features dropdown): client-side, needs a policy lookup per card
+    on('saucepanCustomProvidersOnly', 'change', (e) => {
+        saucepanCustomProvidersOnly = !!e.target.checked;
+        updateFiltersButtonState();
+        view.rememberFeatures();
+        if (saucepanCustomProvidersOnly) saucepanAutoTopUps = 0;
+        renderGrid(saucepanCharacters, false);
+    });
+    setChecked('saucepanCustomProvidersOnly', saucepanCustomProvidersOnly);
+
     // Locked-definition opt-in (Features dropdown); default browsing is open definitions only
     on('saucepanShowLocked', 'change', (e) => {
         saucepanShowLocked = !!e.target.checked;
@@ -2173,6 +2258,7 @@ class SaucepanBrowseView extends BrowseView {
                     <div class="dropdown-section-title">Content:</div>
                     <label class="filter-checkbox" title="Exclude gore, noncon, self-harm and other extreme-content tags (Saucepan's default content-warning list)"><input type="checkbox" id="saucepanHideExtreme"> <i class="fa-solid fa-triangle-exclamation" style="color: var(--cl-error-bright);"></i> Hide Extreme Content</label>
                     <label class="filter-checkbox" title="Also list characters whose definition is locked by the creator; these can only be imported as incomplete cards"><input type="checkbox" id="saucepanShowLocked"> <i class="fa-solid fa-lock"></i> Show Locked Definitions</label>
+                    <label class="filter-checkbox" title="Only companions whose creator allows custom (unvetted) providers, which Character Library can capture"><input type="checkbox" id="saucepanCustomProvidersOnly"> <i class="fa-solid fa-plug"></i> Custom providers allowed</label>
                 </div>
             </div>
 ${this.renderSavedSearchesControl()}
@@ -2232,6 +2318,7 @@ ${this.renderSavedSearchesControl()}
                     </div>
                 </div>
 
+                <div id="saucepanPolicyNote" class="browse-status-note hidden"><i class="fa-solid fa-spinner fa-spin"></i> Checking which companions allow custom providers…</div>
                 <!-- Results Grid -->
                 <div id="saucepanGrid" class="browse-grid"></div>
 

@@ -2106,6 +2106,23 @@ function registerSaucepanRoutes(router) {
         res.json({ ok: true });
     });
 
+    // The signed-in Saucepan user's id and handle (and nothing else from the account record), so
+    // CL can tell the user's own companions apart.
+    router.get('/saucepan-me', async (_req, res) => {
+        if (!saucepanToken) return res.status(401).json({ error: 'no token stored' });
+        try {
+            const response = await fetch(`${SAUCEPAN_BASE}/api/v1/users/me/edit`, { headers: saucepanHeaders(saucepanToken) });
+            const text = await readSaucepanBody(response).catch(() => '');
+            if (!response.ok) return res.status(response.status).json({ error: `HTTP ${response.status}` });
+            let data = null;
+            try { data = JSON.parse(text); } catch { /* not JSON */ }
+            if (!data?.id) return res.status(502).json({ error: 'Saucepan sent no user id' });
+            res.json({ id: String(data.id), handle: String(data.handle || '') });
+        } catch (err) {
+            res.status(502).json({ error: err.message });
+        }
+    });
+
     // Validate stored Saucepan token
     router.get('/saucepan-validate', async (_req, res) => {
         if (!saucepanToken) {
