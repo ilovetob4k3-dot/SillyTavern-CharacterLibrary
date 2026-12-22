@@ -68,10 +68,10 @@ test('store values are never mutated in place', () => {
 test('migrateCardexPresets is idempotent and never overwrites', () => {
     const presets = { x: { q: '1' }, y: { q: '2' } };
     const s = fakeStore({ cardexPresets: presets });
-    saveSearch(s, 'cardex', 'y', { q: 'newer' });
+    saveSearch(s, 'cardexzip', 'y', { q: 'newer' });
     assert.equal(migrateCardexPresets(s), 1);
-    assert.deepEqual(getSearch(s, 'cardex', 'x').state, { q: '1' });
-    assert.deepEqual(getSearch(s, 'cardex', 'y').state, { q: 'newer' });
+    assert.deepEqual(getSearch(s, 'cardexzip', 'x').state, { q: '1' });
+    assert.deepEqual(getSearch(s, 'cardexzip', 'y').state, { q: 'newer' });
     assert.equal(migrateCardexPresets(s), 0);
     assert.deepEqual(s.get('cardexPresets'), { x: { q: '1' }, y: { q: '2' } });
 });

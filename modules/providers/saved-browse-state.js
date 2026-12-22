@@ -69,11 +69,14 @@ export function deleteSearch(store, providerId, name) {
     return true;
 }
 
-/** Copies cardex's old presets in; never overwrites a shared entry, leaves cardexPresets as is. */
-export function migrateCardexPresets(store) {
+/**
+ * Copies cardex's old presets in under its provider id (cardex registers as 'cardexzip'); never
+ * overwrites a shared entry, leaves cardexPresets as is.
+ */
+export function migrateCardexPresets(store, providerId = 'cardexzip') {
     const old = store.get('cardexPresets');
     if (!isObj(old)) return 0;
-    const cur = readProvider(store, 'cardex');
+    const cur = readProvider(store, providerId);
     const searches = { ...cur.searches };
     let copied = 0;
     for (const [rawName, state] of Object.entries(old)) {
@@ -82,6 +85,6 @@ export function migrateCardexPresets(store) {
         searches[name] = { v: 1, savedAt: '', state };
         copied++;
     }
-    if (copied) writeProvider(store, 'cardex', { ...cur, searches });
+    if (copied) writeProvider(store, providerId, { ...cur, searches });
     return copied;
 }

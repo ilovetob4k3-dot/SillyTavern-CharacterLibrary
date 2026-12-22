@@ -26,7 +26,7 @@ export function renderSavedControl(pid) {
                 <button id="${id}SavedBtn" class="glass-btn" title="Saved searches">
                     <i class="fa-solid fa-bookmark"></i> <span>Saved</span>
                 </button>
-                <div id="${id}SavedDropdown" class="dropdown-menu browse-saved hidden">
+                <div id="${id}SavedDropdown" class="dropdown-menu browse-features-dropdown browse-saved hidden">
                     <div class="dropdown-section-title">Saved searches:</div>
                     <div id="${id}SavedList"></div>
                     <div class="browse-saved-save">

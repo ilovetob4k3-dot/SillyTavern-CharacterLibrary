@@ -85,8 +85,9 @@ function checkedSources(containerId) {
     return [...document.querySelectorAll(`#${containerId} input[type="checkbox"]:checked`)].map(el => el.value);
 }
 
-function readFormIntoSearch() {
-    cdxSearch = normalizeCardexSearch({
+/** The search as the panel shows it right now, applied or not. */
+function searchFromForm() {
+    return normalizeCardexSearch({
         q: val('cdxSearchInput').trim(),
         sort: val('cdxSortSelect') || cdxSearch.sort,
         tags: parseTagList(val('cdxTagsAll')),
@@ -101,6 +102,10 @@ function readFormIntoSearch() {
         excludeForks: !!document.getElementById('cdxExcludeForks')?.checked,
         author: val('cdxAuthor'),
     });
+}
+
+function readFormIntoSearch() {
+    cdxSearch = searchFromForm();
 }
 
 function setVal(id, value) {
@@ -602,7 +607,7 @@ let modalEventsAttached = false;
 function toggleDropdown(id, e) {
     e.stopPropagation();
     CoreAPI.closeAllTopbarDropdowns();
-    for (const other of ['cdxFiltersDropdown', 'cdxSavedDropdown']) {
+    for (const other of ['cdxFiltersDropdown', `${cardexBrowseView.provider?.id}SavedDropdown`]) {
         if (other !== id) document.getElementById(other)?.classList.add('hidden');
     }
     document.getElementById(id)?.classList.toggle('hidden');
@@ -760,9 +765,9 @@ class CardexBrowseView extends BrowseView {
     closePreview() { closePreviewModal(); }
 
     get mobileFilterIds() {
-        // The mobile sheet's chips are fixed: "Tags" opens the filters panel (the tag boxes live
-        // there) and "Features" opens the presets
-        return { sort: 'cdxSortSelect', tags: 'cdxFiltersBtn', filters: 'cdxSavedBtn', nsfw: null, refresh: 'cdxRefreshBtn' };
+        // "Tags" opens the filters panel (the tag boxes and toggles live there); saved searches get
+        // the sheet's own Saved chip, so there is no separate Features panel.
+        return { sort: 'cdxSortSelect', tags: 'cdxFiltersBtn', filters: null, nsfw: null, refresh: 'cdxRefreshBtn' };
     }
 
     renderFilterBar() {
@@ -914,7 +919,9 @@ ${this.renderSavedSearchesControl()}
     get supportsSavedSearches() { return true; }
 
     getFilterState() {
-        return { ...normalizeCardexSearch(cdxSearch), hideOwned: cdxHideOwned, hidePossible: cdxHidePossible };
+        // What is typed in the panel counts, applied or not (as the old Presets did)
+        const search = document.getElementById('cdxSearchInput') ? searchFromForm() : normalizeCardexSearch(cdxSearch);
+        return { ...search, hideOwned: cdxHideOwned, hidePossible: cdxHidePossible };
     }
 
     applyFilterState(state, { run = false } = {}) {
@@ -938,7 +945,7 @@ ${this.renderSavedSearchesControl()}
     getFeatureKeys() { return ['hideOwned', 'hidePossible', 'excludeForks']; }
 
     init() {
-        migrateCardexPresets({ get: (k) => CoreAPI.getSetting(k), set: (k, v) => CoreAPI.setSetting(k, v) });
+        migrateCardexPresets({ get: (k) => CoreAPI.getSetting(k), set: (k, v) => CoreAPI.setSetting(k, v) }, this.provider?.id);
         super.init();
         this.buildLocalLibraryLookup();
         initCardexView();

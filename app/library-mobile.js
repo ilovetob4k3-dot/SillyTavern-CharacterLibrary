@@ -1962,6 +1962,13 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             if (realBtn) { close(); setTimeout(() => realBtn.click(), 300); }
         });
 
+        const genericSavedChip = createChip('<i class="fa-solid fa-bookmark"></i> Saved');
+        genericSavedChip.addEventListener('click', () => {
+            const ids = window.ProviderRegistry?.getActiveMobileFilterIds?.();
+            const realBtn = ids?.saved ? document.getElementById(ids.saved) : null;
+            if (realBtn) { close(); setTimeout(() => realBtn.click(), 300); }
+        });
+
         const genericNsfwChip = createChip('<i class="fa-solid fa-shield-halved"></i> SFW Only');
         function syncGenericNsfwState() {
             const ids = window.ProviderRegistry?.getActiveMobileFilterIds?.();
@@ -1982,6 +1989,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         genericFilterRow.appendChild(genericTagsChip);
         genericFilterRow.appendChild(genericFandomsChip);
         genericFilterRow.appendChild(genericFeaturesChip);
+        genericFilterRow.appendChild(genericSavedChip);
         genericFilterRow.appendChild(genericNsfwChip);
         genericFilterSection.appendChild(genericFilterRow);
         genericSection.appendChild(genericFilterSection);
@@ -2094,6 +2102,8 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                     genericSortChip._syncLabel();
                     syncGenericNsfwState();
                     genericFandomsChip.style.display = ids?.fandoms ? '' : 'none';
+                    genericFeaturesChip.style.display = ids?.filters ? '' : 'none';
+                    genericSavedChip.style.display = ids?.saved ? '' : 'none';
                 }
 
                 if (hasModeToggle) {
