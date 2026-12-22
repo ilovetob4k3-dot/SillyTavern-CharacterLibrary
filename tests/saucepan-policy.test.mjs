@@ -122,3 +122,42 @@ test('expired and capped', async () => {
     const L2 = createPolicyLookup({ fetchProfile: f.fn, store, now: () => t, max: 3 });
     assert.equal(L2.known('d'), 'no');
 });
+
+import { filterPolicyHits, isOwnHit } from '../modules/providers/saucepan/saucepan-policy.js';
+
+test('own companions are recognised by the normalized creator_id', () => {
+    assert.equal(isOwnHit({ creator_id: 'u1' }, { id: 'u1' }), true);
+    assert.equal(isOwnHit({ author_id: 'u1' }, { id: 'u1' }), true);
+    assert.equal(isOwnHit({ creator_id: '' }, { id: '' }), false);
+    assert.equal(isOwnHit({ creator_id: 'u2' }, { id: 'u1' }), false);
+});
+
+test('nothing is hidden until we know who the user is; then own companions always pass', () => {
+    const hits = [{ id: 'a', creator_id: 'me' }, { id: 'b', creator_id: 'x' }, { id: 'c', creator_id: 'x' }];
+    const known = (id) => ({ a: 'no', b: 'no', c: 'yes' })[id];
+    assert.deepEqual(filterPolicyHits(hits, { known, me: undefined }).map(h => h.id), ['a', 'b', 'c']);
+    assert.deepEqual(filterPolicyHits(hits, { known, me: { id: 'me' } }).map(h => h.id), ['a', 'c']);
+    assert.deepEqual(filterPolicyHits(hits, { known, me: null }).map(h => h.id), ['c']);
+});
+
+test('a failed lookup is not retried for a while', async () => {
+    let t = 0;
+    const f = fakeFetch({ a: new Error('boom') });
+    const L = createPolicyLookup({ fetchProfile: f.fn, store: memStore(), now: () => t });
+    const c = collect();
+    await L.check(['a'], c.on).done;
+    await L.check(['a'], c.on).done;
+    assert.equal(f.stats.calls.length, 1);
+    assert.equal(L.pending(['a']).length, 0);
+    t += 6 * 60 * 1000;
+    assert.deepEqual(L.pending(['a']), ['a']);
+});
+
+test('the cache is written once per check, not once per answer', async () => {
+    const ids = Array.from({ length: 6 }, (_, i) => `w${i}`);
+    let writes = 0;
+    const store = { get: () => null, set: () => { writes++; } };
+    const f = fakeFetch(Object.fromEntries(ids.map(id => [id, 'vetted_only'])));
+    await createPolicyLookup({ fetchProfile: f.fn, store }).check(ids, () => {}).done;
+    assert.equal(writes, 1);
+});

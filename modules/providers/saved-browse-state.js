@@ -16,6 +16,7 @@ function readAll(store) {
 function readProvider(store, providerId) {
     const p = readAll(store)[providerId];
     return {
+        ...(isObj(p) ? p : {}),
         features: isObj(p?.features) ? p.features : {},
         searches: isObj(p?.searches) ? p.searches : {},
     };
@@ -77,6 +78,8 @@ export function migrateCardexPresets(store, providerId = 'cardexzip') {
     const old = store.get('cardexPresets');
     if (!isObj(old)) return 0;
     const cur = readProvider(store, providerId);
+    // Once only: a preset the user deletes afterwards must not come back
+    if (cur.migratedPresets) return 0;
     const searches = { ...cur.searches };
     let copied = 0;
     for (const [rawName, state] of Object.entries(old)) {
@@ -85,6 +88,6 @@ export function migrateCardexPresets(store, providerId = 'cardexzip') {
         searches[name] = { v: 1, savedAt: '', state };
         copied++;
     }
-    if (copied) writeProvider(store, providerId, { ...cur, searches });
+    writeProvider(store, providerId, { ...cur, searches, migratedPresets: true });
     return copied;
 }

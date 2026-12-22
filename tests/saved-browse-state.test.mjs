@@ -75,3 +75,11 @@ test('migrateCardexPresets is idempotent and never overwrites', () => {
     assert.equal(migrateCardexPresets(s), 0);
     assert.deepEqual(s.get('cardexPresets'), { x: { q: '1' }, y: { q: '2' } });
 });
+
+test('a migrated preset that is deleted stays deleted', () => {
+    const s = fakeStore({ cardexPresets: { x: { q: '1' } } });
+    assert.equal(migrateCardexPresets(s), 1);
+    assert.equal(deleteSearch(s, 'cardexzip', 'x'), true);
+    assert.equal(migrateCardexPresets(s), 0);
+    assert.equal(getSearch(s, 'cardexzip', 'x'), null);
+});

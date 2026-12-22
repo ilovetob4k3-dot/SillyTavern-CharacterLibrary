@@ -18,9 +18,11 @@ export function installBrowseEnv(settings = {}) {
         addEventListener() {}, removeEventListener() {}, body: fakeEl(), documentElement: fakeEl(), head: fakeEl(),
     };
     globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+    globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
     globalThis.getSetting = (k) => store.get(k);
     globalThis.setSetting = (k, v) => store.set(k, v);
     globalThis.showToast = () => {};
+    globalThis.escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     return { store, elements, fakeEl };
 }
 

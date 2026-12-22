@@ -10,7 +10,7 @@
 
 import { BrowseView } from '../browse-view.js';
 import { SAUCEPAN_SORT_OPTIONS, SAUCEPAN_FEATURE_KEYS, normalizeSaucepanState } from './saucepan-filter-state.js';
-import { createPolicyLookup } from './saucepan-policy.js';
+import { createPolicyLookup, filterPolicyHits, isOwnHit } from './saucepan-policy.js';
 import CoreAPI from '../../core-api.js';
 import {
     IMG_PLACEHOLDER,
@@ -119,38 +119,43 @@ const policyLookup = createPolicyLookup({
     },
 });
 let policyJob = null;
-let saucepanMe = null;
+// The signed-in user: undefined until asked (nothing is hidden before then), null when unknown.
+let saucepanMe = undefined;
 
-const isOwnCompanion = (c) => !!saucepanMe?.id && String(c?.author_id || '') === saucepanMe.id;
+function cancelPolicyChecks() {
+    policyJob?.cancel();
+    policyJob = null;
+    document.getElementById('saucepanPolicyNote')?.classList.add('hidden');
+}
 
 /** Hide cards whose creator doesn't allow custom providers; look up the ones still unknown. */
 function checkCustomProviderPolicies() {
-    policyJob?.cancel();
-    policyJob = null;
+    cancelPolicyChecks();
     const note = document.getElementById('saucepanPolicyNote');
-    if (!saucepanCustomProvidersOnly) { note?.classList.add('hidden'); return; }
+    if (!saucepanCustomProvidersOnly) return;
     const grid = document.getElementById('saucepanGrid');
     if (!grid) return;
-    const pending = [...grid.querySelectorAll('[data-saucepan-id]')]
-        .map(el => el.dataset.saucepanId)
-        .filter(id => id && policyLookup.known(id) === undefined);
-    if (!pending.length) { note?.classList.add('hidden'); maybeTopUpAfterPolicy(); return; }
-    note?.classList.remove('hidden');
-    // Who "you" are first, so your own companions are never hidden. Asked lazily: cl-helper's API
-    // binding isn't ready at module load.
-    if (!saucepanMe) {
-        const started = policyJob = { cancel() { this.cancelled = true; }, cancelled: false };
+    // Who "you" are first, so your own companions never drop out. Asked lazily (cl-helper's API
+    // binding isn't ready at module load); the full re-render then applies cached answers too.
+    if (saucepanMe === undefined) {
+        note?.classList.remove('hidden');
+        const started = policyJob = { cancelled: false, cancel() { this.cancelled = true; } };
         fetchSaucepanMe().then(me => {
-            saucepanMe = me || { id: '' };
-            if (policyJob === started && !started.cancelled) checkCustomProviderPolicies();
+            if (started.cancelled || policyJob !== started) return;
+            policyJob = null;
+            saucepanMe = me || null;
+            renderGrid(saucepanCharacters, false);
         });
         return;
     }
+    const pending = policyLookup.pending([...grid.querySelectorAll('[data-saucepan-id]')].map(el => el.dataset.saucepanId));
+    if (!pending.length) { maybeTopUpAfterPolicy(); return; }
+    note?.classList.remove('hidden');
     const job = policyLookup.check(pending, (id, answer) => {
         if (answer !== 'no') return;
         const card = grid.querySelector(`[data-saucepan-id="${CSS.escape(id)}"]`);
         const hit = saucepanCharacters.find(c => getCharId(c) === id);
-        if (card && !isOwnCompanion(hit)) {
+        if (card && !isOwnHit(hit, saucepanMe)) {
             card.remove();
             // The next append slices the filtered list by this count, and this card is now filtered out.
             saucepanGridRenderedCount = Math.max(0, saucepanGridRenderedCount - 1);
@@ -668,7 +673,7 @@ function renderGrid(characters, append = false) {
         filtered = filtered.filter(c => !isCharPossibleMatchObj(c));
     }
     if (saucepanCustomProvidersOnly) {
-        filtered = filtered.filter(c => isOwnCompanion(c) || policyLookup.known(getCharId(c)) !== 'no');
+        filtered = filterPolicyHits(filtered, { known: (id) => policyLookup.known(id), me: saucepanMe });
     }
 
     // Client-side: persistent exclude tags from settings
@@ -699,8 +704,8 @@ async function loadCharacters(append = false) {
     if (append && saucepanIsLoading) return;
     const thisToken = ++saucepanLoadToken;
     saucepanIsLoading = true;
-    // A user-initiated load starts a fresh top-up budget.
-    if (!append) { saucepanAutoTopUps = 0; saucepanTopUpVisible = 0; }
+    // A user-initiated load starts a fresh top-up budget, and the old page's lookups stop.
+    if (!append) { saucepanAutoTopUps = 0; saucepanTopUpVisible = 0; cancelPolicyChecks(); }
     let visibleNew = Infinity; // error paths must never trigger the top-up chain
 
     const grid = document.getElementById('saucepanGrid');
@@ -2527,6 +2532,7 @@ ${this.renderSavedSearchesControl()}
 
     deactivate() {
         saucepanDetailFetchToken++;
+        cancelPolicyChecks();
         delegatesInitialized = false;
         super.deactivate();
         this.disconnectImageObserver();
