@@ -1,7 +1,6 @@
 /* cardex: the filter and preset panels, and a few preview touches. Prefix: .cdx- */
 
-.cdx-filters,
-.cdx-presets {
+.cdx-filters {
     min-width: 320px;
     max-width: min(420px, 92vw);
     max-height: min(75vh, 720px);
@@ -19,8 +18,7 @@
 
 .cdx-field > span { opacity: 0.85; }
 
-.cdx-field input,
-.cdx-preset-save input { width: 100%; box-sizing: border-box; }
+.cdx-field input { width: 100%; box-sizing: border-box; }
 
 .cdx-hint {
     font-size: 0.8em;
@@ -46,8 +44,7 @@
     padding: 4px 0 4px 4px;
 }
 
-.cdx-filter-actions,
-.cdx-preset-save {
+.cdx-filter-actions {
     display: flex;
     gap: 8px;
     justify-content: flex-end;
@@ -55,31 +52,7 @@
     margin-top: 10px;
 }
 
-.cdx-preset-save input { flex: 1; }
-
 .cdx-primary { font-weight: 600; }
-
-.cdx-preset-row {
-    display: flex;
-    gap: 6px;
-    align-items: center;
-    margin: 4px 0;
-}
-
-.cdx-preset-load,
-.cdx-preset-delete {
-    background: transparent;
-    border: 1px solid var(--glass-border, rgba(127, 127, 127, 0.3));
-    border-radius: 6px;
-    color: inherit;
-    padding: 5px 8px;
-    cursor: pointer;
-}
-
-.cdx-preset-load { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cdx-preset-load:hover { background: rgba(127, 127, 127, 0.15); }
-.cdx-preset-delete:hover { color: #e5534b; }
-.cdx-preset-empty { font-size: 0.85em; opacity: 0.7; padding: 4px 0; }
 
 .cdx-notice {
     margin: 0 0 10px;

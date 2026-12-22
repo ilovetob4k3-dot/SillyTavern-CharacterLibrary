@@ -5,6 +5,7 @@
 // last search live in CL's settings (ST extension settings), so they follow the ST account.
 
 import { BrowseView } from '../browse-view.js';
+import { migrateCardexPresets } from '../saved-browse-state.js';
 import CoreAPI from '../../core-api.js';
 import { IMG_PLACEHOLDER, formatNumber, skeletonLines, deferCall, finishBrowseImport, renderBrowseError } from '../provider-utils.js';
 import {
@@ -14,7 +15,6 @@ import {
 } from './cardex-api.js';
 
 const PROVIDER_ID = 'cardexzip';
-const SETTING_PRESETS = 'cardexPresets';
 const SETTING_LAST = 'cardexLastSearch';
 const SETTING_RESTORE = 'cardexRestoreLast';
 
@@ -61,11 +61,6 @@ let view; // module-scoped BrowseView instance reference (set once in constructo
 // PRESETS AND THE LAST SEARCH
 // ========================================
 
-function readPresets() {
-    const raw = getSetting(SETTING_PRESETS);
-    return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
-}
-
 function restoreLastEnabled() {
     return getSetting(SETTING_RESTORE) !== false;
 }
@@ -78,60 +73,6 @@ function startingSearch() {
     const last = restoreLastEnabled() ? getSetting(SETTING_LAST) : null;
     cdxRestored = !!(last && typeof last === 'object');
     return cdxRestored ? normalizeCardexSearch(last) : emptyCardexSearch();
-}
-
-function renderPresetList() {
-    const list = document.getElementById('cdxPresetList');
-    if (!list) return;
-    const names = Object.keys(readPresets()).sort((a, b) => a.localeCompare(b));
-    list.innerHTML = names.length
-        ? names.map(n => `
-            <div class="cdx-preset-row">
-                <button type="button" class="cdx-preset-load" data-preset="${escapeHtml(n)}" title="Run this search">
-                    <i class="fa-solid fa-play"></i> ${escapeHtml(n)}
-                </button>
-                <button type="button" class="cdx-preset-delete" data-preset="${escapeHtml(n)}" title="Delete this preset">
-                    <i class="fa-solid fa-trash"></i>
-                </button>
-            </div>`).join('')
-        : '<div class="cdx-preset-empty">No presets yet. Set up a search, name it below and save it.</div>';
-}
-
-function savePreset() {
-    const input = document.getElementById('cdxPresetName');
-    const name = String(input?.value ?? '').trim().slice(0, 60);
-    if (!name) {
-        showToast('Name the preset first', 'warning');
-        input?.focus();
-        return;
-    }
-    // What is typed in the panel counts, applied or not
-    readFormIntoSearch();
-    const presets = readPresets();
-    const replacing = Object.prototype.hasOwnProperty.call(presets, name);
-    presets[name] = normalizeCardexSearch(cdxSearch);
-    setSetting(SETTING_PRESETS, presets);
-    if (input) input.value = '';
-    renderPresetList();
-    showToast(`${replacing ? 'Updated' : 'Saved'} preset "${name}"`, 'success');
-}
-
-function loadPreset(name) {
-    const preset = readPresets()[name];
-    if (!preset) return;
-    cdxSearch = normalizeCardexSearch(preset);
-    writeSearchIntoForm();
-    document.getElementById('cdxPresetsDropdown')?.classList.add('hidden');
-    runSearch();
-}
-
-function deletePreset(name) {
-    const presets = readPresets();
-    if (!Object.prototype.hasOwnProperty.call(presets, name)) return;
-    delete presets[name];
-    setSetting(SETTING_PRESETS, presets);
-    renderPresetList();
-    showToast(`Deleted preset "${name}"`, 'info');
 }
 
 // ========================================
@@ -207,6 +148,7 @@ function runSearch() {
     readFormIntoSearch();
     writeSearchIntoForm();
     rememberLast();
+    cardexBrowseView?.rememberFeatures();
     cdxPage = 1;
     loadCharacters(false);
 }
@@ -660,7 +602,7 @@ let modalEventsAttached = false;
 function toggleDropdown(id, e) {
     e.stopPropagation();
     CoreAPI.closeAllTopbarDropdowns();
-    for (const other of ['cdxFiltersDropdown', 'cdxPresetsDropdown']) {
+    for (const other of ['cdxFiltersDropdown', 'cdxSavedDropdown']) {
         if (other !== id) document.getElementById(other)?.classList.add('hidden');
     }
     document.getElementById(id)?.classList.toggle('hidden');
@@ -677,7 +619,6 @@ function initCardexView() {
     const sortEl = document.getElementById('cdxSortSelect');
     if (sortEl) CoreAPI.initCustomSelect?.(sortEl);
     writeSearchIntoForm();
-    renderPresetList();
 
     document.getElementById('cdxGrid')?.addEventListener('click', (e) => {
         const authorLink = e.target.closest('.browse-card-creator-link');
@@ -733,39 +674,24 @@ function initCardexView() {
     on('cdxFilterHideOwned', 'change', (e) => {
         cdxHideOwned = !!e.target.checked;
         updateFiltersButton();
+        cardexBrowseView.rememberFeatures();
         cdxPage = 1;
         loadCharacters(false);
     });
     on('cdxFilterHidePossible', 'change', (e) => {
         cdxHidePossible = !!e.target.checked;
         updateFiltersButton();
+        cardexBrowseView.rememberFeatures();
         cdxPage = 1;
         loadCharacters(false);
     });
 
-    on('cdxPresetsBtn', 'click', (e) => {
-        renderPresetList();
-        const restore = document.getElementById('cdxRestoreLast');
-        if (restore) restore.checked = restoreLastEnabled();
-        toggleDropdown('cdxPresetsDropdown', e);
-    });
-    const presets = document.getElementById('cdxPresetsDropdown');
-    presets?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const load = e.target.closest('.cdx-preset-load');
-        if (load) return loadPreset(load.dataset.preset);
-        const del = e.target.closest('.cdx-preset-delete');
-        if (del) return deletePreset(del.dataset.preset);
-    });
-    on('cdxPresetSave', 'click', () => savePreset());
-    on('cdxPresetName', 'keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); savePreset(); }
-    });
+    const restoreLast = document.getElementById('cdxRestoreLast');
+    if (restoreLast) restoreLast.checked = restoreLastEnabled();
     on('cdxRestoreLast', 'change', (e) => setSetting(SETTING_RESTORE, !!e.target.checked));
 
     cardexBrowseView._registerDropdownDismiss([
         { dropdownId: 'cdxFiltersDropdown', buttonId: 'cdxFiltersBtn' },
-        { dropdownId: 'cdxPresetsDropdown', buttonId: 'cdxPresetsBtn' },
     ]);
 
     if (!modalEventsAttached) {
@@ -836,7 +762,7 @@ class CardexBrowseView extends BrowseView {
     get mobileFilterIds() {
         // The mobile sheet's chips are fixed: "Tags" opens the filters panel (the tag boxes live
         // there) and "Features" opens the presets
-        return { sort: 'cdxSortSelect', tags: 'cdxFiltersBtn', filters: 'cdxPresetsBtn', nsfw: null, refresh: 'cdxRefreshBtn' };
+        return { sort: 'cdxSortSelect', tags: 'cdxFiltersBtn', filters: 'cdxSavedBtn', nsfw: null, refresh: 'cdxRefreshBtn' };
     }
 
     renderFilterBar() {
@@ -883,29 +809,14 @@ class CardexBrowseView extends BrowseView {
                     <label class="filter-checkbox"><input type="checkbox" id="cdxFilterHidePossible"> <i class="fa-solid fa-check" style="color: #f0a500;"></i> Hide Possible Matches</label>
 
                     <div class="cdx-filter-actions">
+                        <label class="filter-checkbox" style="margin-right:auto"><input type="checkbox" id="cdxRestoreLast"> Come back to my last search</label>
                         <button type="button" id="cdxClearFilters" class="glass-btn">Clear</button>
                         <button type="button" id="cdxApplyFilters" class="glass-btn cdx-primary"><i class="fa-solid fa-check"></i> Apply</button>
                     </div>
                 </div>
             </div>
 
-            <div class="browse-more-filters" style="position: relative;">
-                <button id="cdxPresetsBtn" class="glass-btn" title="Saved searches">
-                    <i class="fa-solid fa-bookmark"></i> <span>Presets</span>
-                </button>
-                <div id="cdxPresetsDropdown" class="dropdown-menu cdx-presets hidden">
-                    <div class="dropdown-section-title"><i class="fa-solid fa-bookmark"></i> Saved searches</div>
-                    <div id="cdxPresetList"></div>
-                    <hr style="margin: 8px 0; border-color: var(--glass-border);">
-                    <div class="cdx-preset-save">
-                        <input type="text" id="cdxPresetName" class="glass-input-small" placeholder="Name this search" maxlength="60" autocomplete="off">
-                        <button type="button" id="cdxPresetSave" class="glass-btn cdx-primary"><i class="fa-solid fa-floppy-disk"></i> Save</button>
-                    </div>
-                    <div class="cdx-hint">Saves the text, the sort and every filter. Saving under an existing name replaces it.</div>
-                    <hr style="margin: 8px 0; border-color: var(--glass-border);">
-                    <label class="filter-checkbox"><input type="checkbox" id="cdxRestoreLast"> Come back to my last search</label>
-                </div>
-            </div>
+${this.renderSavedSearchesControl()}
 
             <a id="cdxOpenSearchOnSite" class="glass-btn icon-only" href="https://cardex.zip/search" target="_blank" rel="noopener" title="Open this search on cardex.zip">
                 <i class="fa-solid fa-arrow-up-right-from-square"></i>
@@ -998,7 +909,36 @@ class CardexBrowseView extends BrowseView {
         loadCharacters(true);
     }
 
+    // -- Saved searches contract --
+
+    get supportsSavedSearches() { return true; }
+
+    getFilterState() {
+        return { ...normalizeCardexSearch(cdxSearch), hideOwned: cdxHideOwned, hidePossible: cdxHidePossible };
+    }
+
+    applyFilterState(state, { run = false } = {}) {
+        const st = state && typeof state === 'object' ? state : {};
+        cdxSearch = normalizeCardexSearch(st);
+        if ('hideOwned' in st) cdxHideOwned = !!st.hideOwned;
+        if ('hidePossible' in st) cdxHidePossible = !!st.hidePossible;
+        const owned = document.getElementById('cdxFilterHideOwned');
+        if (owned) owned.checked = cdxHideOwned;
+        const possible = document.getElementById('cdxFilterHidePossible');
+        if (possible) possible.checked = cdxHidePossible;
+        writeSearchIntoForm();
+        if (run) {
+            rememberLast();
+            cdxPage = 1;
+            loadCharacters(false);
+        }
+        return [];
+    }
+
+    getFeatureKeys() { return ['hideOwned', 'hidePossible', 'excludeForks']; }
+
     init() {
+        migrateCardexPresets({ get: (k) => CoreAPI.getSetting(k), set: (k, v) => CoreAPI.setSetting(k, v) });
         super.init();
         this.buildLocalLibraryLookup();
         initCardexView();
