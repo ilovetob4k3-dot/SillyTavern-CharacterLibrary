@@ -9,6 +9,7 @@
 // definition extraction (anonymous search 403s).
 
 import { BrowseView } from '../browse-view.js';
+import { SAUCEPAN_SORT_OPTIONS, SAUCEPAN_FEATURE_KEYS, normalizeSaucepanState } from './saucepan-filter-state.js';
 import CoreAPI from '../../core-api.js';
 import {
     IMG_PLACEHOLDER,
@@ -455,11 +456,6 @@ function renderSaucepanFandomsList(filter = '') {
 // SORT OPTIONS
 // ========================================
 
-const SAUCEPAN_SORT_OPTIONS = [
-    { value: 'saucepan_new', label: '🆕 New' },
-    { value: 'saucepan_trending', label: '🔥 Trending' },
-    { value: 'saucepan_popular', label: '👑 Popular' },
-];
 
 const CREATOR_SORT_OPTIONS = [
     { value: 'chat_count', label: '💬 Most Messages' },
