@@ -1,6 +1,10 @@
 // BrowseView - base class for provider browse views in the Online tab
 
 import CoreAPI from '../core-api.js';
+import { readFeatures, writeFeatures, listSearches, getSearch, saveSearch, deleteSearch } from './saved-browse-state.js';
+import { renderSavedControl, renderSavedList } from './saved-searches-view.js';
+
+const savedStore = { get: (k) => CoreAPI.getSetting(k), set: (k, v) => CoreAPI.setSetting(k, v) };
 import { normalizeBrowseName, isMobileMode, scrollBrowseListTop, fetchWithProxy, slugify } from './provider-utils.js';
 import { CHUB_API_BASE, getChubHeaders, extractNodes } from './chub/chub-api.js';
 import { BOTBOORU_BASE, fetchBotbooruUser } from './botbooru/botbooru-api.js';
@@ -680,6 +684,9 @@ export class BrowseView {
         if (this.supportsFollowingManager) {
             this._initFollowingManager();
         }
+        if (this.supportsSavedSearches) {
+            this._initSavedSearches();
+        }
     }
 
     /**
@@ -701,6 +708,11 @@ export class BrowseView {
         // Apply saved defaults on first activation with DOM rebuild
         if (options.domRecreated && options.defaults) {
             this.applyDefaults(options.defaults);
+        }
+        // Sticky Features win over the settings-modal defaults, and land before the first load
+        if (options.domRecreated && this.supportsSavedSearches) {
+            const features = readFeatures(savedStore, this.provider.id);
+            if (Object.keys(features).length) this.applyFilterState({ ...this.getFilterState(), ...features }, { run: false });
         }
         // Re-register dropdown dismiss after deactivate removed it
         if (this._dropdownDismissPairs && !this._dropdownCloseHandler) {
@@ -724,6 +736,114 @@ export class BrowseView {
      */
     applyDefaults(defaults) {
         // Base implementation - no-op. Subclasses override.
+    }
+
+    // ── Saved searches and sticky Features (opt-in per source) ──
+
+    /** Sources set this once they implement getFilterState / applyFilterState / getFeatureKeys. */
+    get supportsSavedSearches() { return false; }
+
+    /** @returns {object} plain JSON describing the current search */
+    getFilterState() { return {}; }
+
+    /**
+     * Set this source's filters from a saved state; run one search when run is true.
+     * @returns {string[]} keys that could not be applied
+     */
+    applyFilterState(state, { run = false } = {}) { return []; }
+
+    /** @returns {string[]} keys of getFilterState() that are Features toggles (these persist) */
+    getFeatureKeys() { return []; }
+
+    /** Markup for the Saved button + dropdown; put it next to the Features button in renderFilterBar(). */
+    renderSavedSearchesControl() {
+        return this.supportsSavedSearches ? renderSavedControl(this.provider.id) : '';
+    }
+
+    /** Save the Features toggles as they are now. Call from every Features toggle's change handler. */
+    rememberFeatures() {
+        if (!this.supportsSavedSearches) return;
+        const state = this.getFilterState();
+        const features = {};
+        for (const k of this.getFeatureKeys()) if (k in state) features[k] = state[k];
+        writeFeatures(savedStore, this.provider.id, features);
+    }
+
+    runSavedSearch(name) {
+        const entry = getSearch(savedStore, this.provider.id, name);
+        if (!entry) return;
+        document.getElementById(`${this.provider.id}SavedDropdown`)?.classList.add('hidden');
+        const notApplied = this.applyFilterState(entry.state, { run: true }) || [];
+        this.rememberFeatures();
+        if (notApplied.length) CoreAPI.showToast(`Couldn't apply: ${notApplied.join(', ')}`, 'warning', 5000);
+    }
+
+    _savedEl(suffix) { return document.getElementById(`${this.provider.id}Saved${suffix}`); }
+
+    _renderSavedList() {
+        const list = this._savedEl('List');
+        if (list) list.innerHTML = renderSavedList(listSearches(savedStore, this.provider.id), this.provider.id);
+    }
+
+    _saveCurrentSearch(confirmed = false) {
+        const input = this._savedEl('Name');
+        const replaceRow = this._savedEl('Replace');
+        const name = String(input?.value ?? '').trim().slice(0, 60);
+        if (!name) {
+            CoreAPI.showToast('Name the search first', 'warning');
+            input?.focus();
+            return;
+        }
+        if (!confirmed && getSearch(savedStore, this.provider.id, name)) {
+            if (replaceRow) {
+                replaceRow.querySelector('.browse-saved-replace-text').textContent = `Replace "${name}"?`;
+                replaceRow.classList.remove('hidden');
+            }
+            return;
+        }
+        replaceRow?.classList.add('hidden');
+        const r = saveSearch(savedStore, this.provider.id, name, this.getFilterState());
+        if (!r.ok) return;
+        if (input) input.value = '';
+        this._renderSavedList();
+        CoreAPI.showToast(`${r.replaced ? 'Updated' : 'Saved'} "${r.name}"`, 'success');
+    }
+
+    _initSavedSearches() {
+        const btn = this._savedEl('Btn');
+        const dropdown = this._savedEl('Dropdown');
+        if (!btn || !dropdown) return;
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const opening = dropdown.classList.contains('hidden');
+            CoreAPI.closeAllTopbarDropdowns?.();
+            this.closeDropdowns();
+            if (opening) {
+                this._renderSavedList();
+                this._savedEl('Replace')?.classList.add('hidden');
+                dropdown.classList.remove('hidden');
+            }
+        });
+        dropdown.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const run = e.target.closest('.browse-saved-run');
+            if (run) return this.runSavedSearch(run.dataset.saved);
+            const del = e.target.closest('.browse-saved-delete');
+            if (del) {
+                if (deleteSearch(savedStore, this.provider.id, del.dataset.saved)) {
+                    this._renderSavedList();
+                    CoreAPI.showToast(`Deleted "${del.dataset.saved}"`, 'info');
+                }
+                return;
+            }
+            if (e.target.closest('.browse-saved-replace-yes')) return this._saveCurrentSearch(true);
+            if (e.target.closest('.browse-saved-replace-no')) return this._savedEl('Replace')?.classList.add('hidden');
+        });
+        this._savedEl('Save')?.addEventListener('click', () => this._saveCurrentSearch());
+        this._savedEl('Name')?.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); this._saveCurrentSearch(); }
+        });
+        if (this._dropdownDismissPairs) this._registerDropdownDismiss(this._dropdownDismissPairs);
     }
 
     // ── Search contract (mobile FAB overlay) ──
@@ -1412,6 +1532,11 @@ export class BrowseView {
      */
     _registerDropdownDismiss(pairs) {
         this._removeDropdownDismiss();
+        // The shared Saved dropdown rides along with whatever pairs the source registers
+        if (this.supportsSavedSearches) {
+            const saved = { dropdownId: `${this.provider.id}SavedDropdown`, buttonId: `${this.provider.id}SavedBtn` };
+            pairs = [...pairs.filter(p => p.dropdownId !== saved.dropdownId), saved];
+        }
         this._dropdownDismissPairs = pairs;
         this._dropdownCloseHandler = (e) => {
             for (const { dropdownId, buttonId } of pairs) {

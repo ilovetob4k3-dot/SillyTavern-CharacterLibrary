@@ -1,0 +1,45 @@
+/* Shared Saved dropdown (saved searches, per source). Prefix: .browse-saved */
+
+.browse-saved {
+    min-width: 280px;
+    max-width: min(420px, 92vw);
+    max-height: min(75vh, 720px);
+    overflow-y: auto;
+    padding: 10px 12px;
+}
+
+.browse-saved-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin: 4px 0;
+}
+
+.browse-saved-run,
+.browse-saved-delete {
+    background: transparent;
+    border: 1px solid var(--glass-border, rgba(127, 127, 127, 0.3));
+    border-radius: 6px;
+    color: inherit;
+    padding: 5px 8px;
+    cursor: pointer;
+}
+
+.browse-saved-run { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browse-saved-run:hover { background: rgba(127, 127, 127, 0.15); }
+.browse-saved-delete:hover { color: #e5534b; }
+.browse-saved-empty { font-size: 0.85em; opacity: 0.7; padding: 4px 0; }
+
+.browse-saved-save,
+.browse-saved-replace {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+    align-items: center;
+    margin-top: 10px;
+}
+
+.browse-saved-save input { flex: 1; min-width: 0; box-sizing: border-box; }
+.browse-saved-replace-text { flex: 1; font-size: 0.85em; }
+.browse-saved-replace.hidden { display: none; }
+.browse-saved-primary { font-weight: 600; }
