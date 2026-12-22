@@ -103,6 +103,8 @@ let saucepanNsfwEnabled = false;
 let saucepanHideExtreme = false;
 let saucepanFilterHideOwned = false;
 let saucepanFilterHidePossible = false;
+// Only companions whose creator allows custom (unvetted) providers; needs a detail lookup per card.
+let saucepanCustomProvidersOnly = false;
 
 // Tri-state fandom filtering (franchise / source-material, a Saucepan dimension
 // distinct from regular tags, fetched from /api/v1/fandoms).
@@ -827,6 +829,75 @@ function clearCreatorFilter() {
 }
 
 // ========================================
+// SAVED SEARCHES / STICKY FEATURES
+// ========================================
+
+function getSaucepanFilterState() {
+    return normalizeSaucepanState({
+        sort: saucepanSortMode,
+        query: saucepanSearchQuery,
+        tags: [...saucepanActiveTags],
+        excludedTags: [...saucepanExcludedTags],
+        fandoms: [...saucepanActiveFandoms],
+        excludedFandoms: [...saucepanExcludedFandoms],
+        nsfw: saucepanNsfwEnabled,
+        hideExtreme: saucepanHideExtreme,
+        hideOwned: saucepanFilterHideOwned,
+        hidePossible: saucepanFilterHidePossible,
+        showLocked: saucepanShowLocked,
+        customProvidersOnly: saucepanCustomProvidersOnly,
+    }).state;
+}
+
+function setChecked(id, value) {
+    const el = document.getElementById(id);
+    if (el) el.checked = !!value;
+}
+
+/** @returns {string[]} what could not be applied */
+function applySaucepanFilterState(raw, { run = false } = {}) {
+    const { state, dropped } = normalizeSaucepanState(raw);
+    saucepanSortMode = state.sort;
+    saucepanSearchQuery = state.query;
+    saucepanActiveTags = new Set(state.tags);
+    saucepanExcludedTags = new Set(state.excludedTags);
+    saucepanActiveFandoms = new Set(state.fandoms);
+    saucepanExcludedFandoms = new Set(state.excludedFandoms);
+    if (saucepanNsfwEnabled !== state.nsfw) { saucepanNsfwEnabled = state.nsfw; setSetting('saucepanNsfw', state.nsfw); }
+    if (saucepanHideExtreme !== state.hideExtreme) { saucepanHideExtreme = state.hideExtreme; setSetting('saucepanHideExtreme', state.hideExtreme); }
+    saucepanFilterHideOwned = state.hideOwned;
+    saucepanFilterHidePossible = state.hidePossible;
+    saucepanShowLocked = state.showLocked;
+    saucepanCustomProvidersOnly = state.customProvidersOnly;
+
+    const sortEl = document.getElementById('saucepanSortSelect');
+    if (sortEl) { sortEl.value = state.sort; sortEl._customSelect?.refresh?.(); }
+    const input = document.getElementById('saucepanSearchInput');
+    if (input) input.value = state.query;
+    document.getElementById('saucepanClearSearchBtn')?.classList.toggle('hidden', !state.query);
+    setChecked('saucepanFilterHideOwned', state.hideOwned);
+    setChecked('saucepanFilterHidePossible', state.hidePossible);
+    setChecked('saucepanHideExtreme', state.hideExtreme);
+    setChecked('saucepanCustomProvidersOnly', state.customProvidersOnly);
+    updateShowLockedToggle();
+    updateNsfwToggle();
+    updateTagsButton();
+    updateFandomsButton();
+    updateFiltersButtonState();
+
+    if (run) {
+        if (saucepanBrowseMode === 'creator') {
+            // clearCreatorFilter loads the page itself
+            clearCreatorFilter();
+        } else {
+            saucepanCurrentPage = 1;
+            loadCharacters(false);
+        }
+    }
+    return dropped;
+}
+
+// ========================================
 // SEARCH
 // ========================================
 
@@ -933,7 +1004,7 @@ function updateShowLockedToggle() {
 function updateFiltersButtonState() {
     const btn = document.getElementById('saucepanFiltersBtn');
     if (!btn) return;
-    const count = [saucepanFilterHideOwned, saucepanFilterHidePossible, saucepanShowLocked].filter(Boolean).length;
+    const count = [saucepanFilterHideOwned, saucepanFilterHidePossible, saucepanShowLocked, saucepanCustomProvidersOnly].filter(Boolean).length;
     btn.classList.toggle('has-filters', count > 0);
     btn.innerHTML = count > 0
         ? `<i class="fa-solid fa-sliders"></i> Features (${count})`
@@ -1743,6 +1814,7 @@ function initSaucepanView() {
     on('saucepanShowLocked', 'change', (e) => {
         saucepanShowLocked = !!e.target.checked;
         updateFiltersButtonState();
+        view.rememberFeatures();
         saucepanCurrentPage = 1;
         if (saucepanBrowseMode !== 'creator') loadCharacters(false);
     });
@@ -1782,6 +1854,7 @@ function initSaucepanView() {
         document.getElementById(id)?.addEventListener('change', (e) => {
             setter(e.target.checked);
             updateFiltersButtonState();
+            view.rememberFeatures();
             renderGrid(saucepanCharacters, false);
         });
     });
@@ -1962,6 +2035,13 @@ class SaucepanBrowseView extends BrowseView {
         view = this;
     }
 
+    // -- Saved searches contract --
+
+    get supportsSavedSearches() { return true; }
+    getFilterState() { return getSaucepanFilterState(); }
+    applyFilterState(state, opts) { return applySaucepanFilterState(state, opts); }
+    getFeatureKeys() { return [...SAUCEPAN_FEATURE_KEYS]; }
+
     // -- Library lookup contract --
 
     _extractProviderIds(char, idSet) {
@@ -2095,6 +2175,7 @@ class SaucepanBrowseView extends BrowseView {
                     <label class="filter-checkbox" title="Also list characters whose definition is locked by the creator; these can only be imported as incomplete cards"><input type="checkbox" id="saucepanShowLocked"> <i class="fa-solid fa-lock"></i> Show Locked Definitions</label>
                 </div>
             </div>
+${this.renderSavedSearchesControl()}
 
             <!-- NSFW toggle -->
             <button id="saucepanNsfwToggle" class="glass-btn nsfw-toggle" title="Toggle NSFW content">
