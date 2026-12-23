@@ -880,6 +880,7 @@ class CardexBrowseView extends BrowseView {
     canLoadMore() { return cdxHasMore && !cdxIsLoading; }
 
     loadMore() {
+        if (cdxIsLoading) return;
         // more of another search would land under this one's chips: start this one from page 1
         loadCharacters(!rowsAreStale());
     }

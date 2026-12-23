@@ -268,6 +268,20 @@ test('I4: coming back while the search is still on its way lets it land, without
     assert.equal(searches().length, 1);
 });
 
+test('I4: Load more while a new search is still on its way asks nothing more', async (t) => {
+    answering(t, { search: paging({ busy: [page('busy1'), page('busy2')] }) });
+    await run({ q: 'calm' });
+    requests.length = 0;
+    const release = hold(u => u.includes('q=busy'));
+    view.applyFilterState({ ...fresh(), q: 'busy' }, { run: true });
+    await tick();
+    view.loadMore(); // the scroll reaches the bottom of the old rows meanwhile
+    release();
+    await tick();
+    assert.deepEqual(searches().map(pageOf), [1]);
+    assert.equal(painted().length, 24);
+});
+
 test('M10: rows from consecutive pages of one top-up are shown once each', async (t) => {
     // Settings > Online exclude "gore": page 1 keeps 4 cards, so pages 2 and 3 top it up. A card
     // ingested meanwhile shifts the newest list by one: page 2 starts with page 1's last card.
