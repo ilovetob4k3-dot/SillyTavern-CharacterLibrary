@@ -382,7 +382,9 @@ const sameWord = (a, b) => !!a && !!b && cardexTagSlug(a) === cardexTagSlug(b);
 /**
  * Enter in the tag box: a word that is a listed tag's name adds that tag (cardex's slug for "elf" is
  * "\uFE0F-elf", so the typed word alone would add a second, different tag); a word that reaches a tag
- * through an alias adds that tag.
+ * through an alias adds that tag. A "split" match is not an alias: cardex lists each part of a
+ * compound word ("elfgirl" gives "girl" and "elf"), so the typed word is sent as typed and cardex
+ * resolves it (elfgirl is a tag of its own).
  */
 function aliasEnter(view, action) {
     const typed = String(action.value ?? '').trim();
@@ -393,7 +395,7 @@ function aliasEnter(view, action) {
     const named = rows.find(r => String(r.label ?? '').trim().toLowerCase() === word.toLowerCase());
     if (named) return { ...action, value: `${minus ? '-' : ''}${named.slug}` };
     const first = rows[0];
-    if (!first?.matched || !sameWord(q, word) || !sameWord(first.matched, word)) return action;
+    if (!first?.matched || first.matchKind === 'split' || !sameWord(q, word) || !sameWord(first.matched, word)) return action;
     return { ...action, value: `${minus ? '-' : ''}${first.slug}` };
 }
 

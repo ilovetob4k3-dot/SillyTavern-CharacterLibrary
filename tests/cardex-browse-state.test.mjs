@@ -215,6 +215,28 @@ test('Enter uses the tag an alias leads to, and the typed word otherwise', async
     assert.deepEqual(spec.reduce(base, { type: 'enter', key: 'tags', value: 'sapph' }).tags, ['sapph']);
 });
 
+test('Enter on a compound word cardex only split into parts keeps the typed word (the real elfgirl reply)', async () => {
+    const spec = view.getSheetSpec();
+    // GET /api/v1/tags?q=elfgirl&limit=50, as cardex answered it: two "split" rows, each one half of the word
+    const elfgirl = {
+        q: 'elfgirl', page: 1, pages: 1, total: 2, next: null,
+        tags: [
+            { slug: 'girl', label: 'girl', card_count: 37569, via_alias: true, match_kind: 'split', matched_label: 'elfgirl' },
+            { slug: '\uFE0F-elf', label: 'elf', card_count: 30310, via_alias: true, match_kind: 'split', matched_label: 'elfgirl' },
+        ],
+    };
+    replies.tags = (u) => u.includes('q=elfgirl&') ? elfgirl : { tags: [], next: null };
+    spec.onLookup('tags', 'elfgirl');
+    await tick();
+    const base = withUi(fresh(), { text: { tags: 'elfgirl' } });
+    const next = spec.reduce(base, { type: 'enter', key: 'tags', value: 'elfgirl' });
+    assert.deepEqual(next.tags, ['elfgirl'], 'not "girl", 32,561 cards where elfgirl has 39');
+    assert.deepEqual(spec.reduce(base, { type: 'enter', key: 'tags', value: '-elfgirl' }).notTags, ['elfgirl']);
+    view._applyFromTop(noUi(next));
+    await tick();
+    assert.match(lastSearch(), /[?&]tags=elfgirl(&|$)/);
+});
+
 test('author lookups: an older reply never replaces a newer one, and chosen authors keep their names', async () => {
     const spec = view.getSheetSpec();
     replies.authors = (u) => u.includes('q=ann&')

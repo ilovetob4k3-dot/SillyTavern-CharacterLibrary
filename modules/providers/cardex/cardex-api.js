@@ -236,8 +236,9 @@ function lookupQuery(q, cursor) {
 
 /**
  * Tags matching `q`, or without it the most-used tags. Pass `next` back as `cursor` for more.
- * `matched` is the alias that matched, when the tag was found through one.
- * @returns {Promise<{tags: {slug: string, label: string, count: number, matched: string|null}[], next: string|number|null}>}
+ * `matched` is the alias that matched, when the tag was found through one; `matchKind` is how cardex
+ * matched it ('direct', 'alternative', or 'split' for one part of a compound word such as "elfgirl").
+ * @returns {Promise<{tags: {slug: string, label: string, count: number, matched: string|null, matchKind: string|null}[], next: string|number|null}>}
  */
 export async function fetchCardexTags({ q = '', cursor = null, signal = null } = {}) {
     const text = String(q ?? '').trim();
@@ -249,6 +250,7 @@ export async function fetchCardexTags({ q = '', cursor = null, signal = null } =
         label: String(t.label ?? t.slug),
         count: Number(t.card_count) || 0,
         matched: t.via_alias && t.matched_label ? String(t.matched_label) : null,
+        matchKind: typeof t.match_kind === 'string' ? t.match_kind : null,
     }));
     let next = body?.next ?? null;
     if (!text) next = body?.page < body?.pages ? body.page + 1 : null;
