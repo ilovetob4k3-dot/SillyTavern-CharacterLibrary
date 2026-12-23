@@ -1692,6 +1692,7 @@ async function checkClHelperPlugin(...pairs) {
     let runningVersion = null;
     let linkedInstall = false;
     let isAdmin = false;
+    let incomplete = null;
     try {
         const resp = await apiRequest('/plugins/cl-helper/health');
         if (resp.ok) {
@@ -1701,6 +1702,10 @@ async function checkClHelperPlugin(...pairs) {
             runningVersion = data?.version || null;
             linkedInstall = data?.linked === true;
             isAdmin = data?.admin === true;
+            // Some of its files are missing (an older helper's Update copied only part of them).
+            if (data?.incomplete === true) {
+                incomplete = { missing: Array.isArray(data.missing) ? data.missing.map(String) : [] };
+            }
             debugLog('[cl-helper] health:', JSON.stringify(data), '| thumbnails:', _galleryThumbsAvailable);
         } else {
             debugLog('[cl-helper] health check failed:', resp.status);
@@ -1712,7 +1717,7 @@ async function checkClHelperPlugin(...pairs) {
     _clHelperRunningVersion = available ? runningVersion : null;
     _clHelperProbed = true;
 
-    refreshClHelperUpdateBanner(available, runningVersion, linkedInstall, isAdmin);
+    refreshClHelperUpdateBanner(available, runningVersion, linkedInstall, isAdmin, incomplete);
 
     for (let i = 0; i < pairs.length; i += 2) {
         const banner = pairs[i];
@@ -1749,7 +1754,11 @@ async function _fetchBundledClHelperVersion() {
     return v;
 }
 
-async function refreshClHelperUpdateBanner(available, runningVersion, linkedInstall, isAdmin) {
+/**
+ * @param {{missing: string[]}|null} [incomplete] - set when /health says files are missing: that
+ *   needs an Update even at the bundled version
+ */
+async function refreshClHelperUpdateBanner(available, runningVersion, linkedInstall, isAdmin, incomplete = null) {
     const statusGroup = document.getElementById('clHelperStatusGroup');
     const banner = document.getElementById('clHelperUpdateBanner');
     if (!statusGroup || !banner) return;
@@ -1765,7 +1774,7 @@ async function refreshClHelperUpdateBanner(available, runningVersion, linkedInst
     }
 
     const bundled = await _fetchBundledClHelperVersion();
-    const upToDate = !bundled || bundled === runningVersion;
+    const upToDate = !incomplete && (!bundled || bundled === runningVersion);
 
     if (upToDate) {
         if (statusMissing) statusMissing.classList.add('cl-hidden');
@@ -1781,12 +1790,19 @@ async function refreshClHelperUpdateBanner(available, runningVersion, linkedInst
     const titleEl = document.getElementById('clHelperUpdateTitle');
     const bodyEl = document.getElementById('clHelperUpdateBody');
     const actionsEl = document.getElementById('clHelperUpdateActions');
-    if (titleEl) titleEl.textContent = `cl-helper update available (running ${runningVersion}, bundled ${bundled})`;
+    if (titleEl) {
+        const missing = incomplete?.missing?.length ? `, missing ${incomplete.missing.join(', ')}` : '';
+        titleEl.textContent = incomplete
+            ? `cl-helper is incomplete (running ${runningVersion}${missing})`
+            : `cl-helper update available (running ${runningVersion}, bundled ${bundled})`;
+    }
     if (bodyEl) {
         if (linkedInstall) {
             bodyEl.textContent = 'Symlinked to the extension. Restart SillyTavern to load.';
         } else if (!isAdmin) {
             bodyEl.textContent = 'Ask your SillyTavern administrator to update the cl-helper plugin.';
+        } else if (incomplete) {
+            bodyEl.textContent = 'An earlier update copied only some of its files. Press Update to copy the rest, then restart SillyTavern.';
         } else {
             bodyEl.textContent = 'Update the plugin files, then restart SillyTavern.';
         }
@@ -1795,30 +1811,58 @@ async function refreshClHelperUpdateBanner(available, runningVersion, linkedInst
     banner.classList.remove('cl-hidden');
 }
 
+/**
+ * What a helper older than 1.14.0 copies on Update: a fixed list in its own code (it has no
+ * /self-update-plan to ask). Files it leaves out make the new helper report itself incomplete.
+ */
+function clHelperFallbackUpdateFiles(runningVersion) {
+    return compareVersions(runningVersion, '1.13.0') >= 0 && /^\d/.test(String(runningVersion || ''))
+        ? ['package.json', 'index.js', 'jiuguan-webview.js', 'janitor-lore.js', 'saucepan-lore.js']
+        : ['package.json', 'index.js'];
+}
+
 async function performClHelperSelfUpdate(btn) {
     if (!btn) return;
     const origHtml = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Preparing...';
-    let files;
+    // [{ name, bytes }]: what the running helper will copy. It does the copying, so its answer is the list.
+    let plan = null;
+    let planFromHelper = false;
     let installPath = 'SillyTavern/plugins/cl-helper/';
     let runningVersion = 'unknown';
     let bundledVersion = 'unknown';
     try {
-        files = {};
-        for (const name of ['package.json', 'index.js']) {
-            const r = await fetch(`../extras/cl-helper/${name}`, { cache: 'no-cache' });
-            if (!r.ok) throw new Error(`could not read bundled ${name} (${r.status})`);
-            files[name] = await r.text();
-        }
         const healthResp = await apiRequest('/plugins/cl-helper/health');
         const health = healthResp.ok ? await healthResp.json().catch(() => null) : null;
         if (health?.installPath) installPath = String(health.installPath);
         if (health?.version) runningVersion = String(health.version);
-        try {
-            const parsed = JSON.parse(files['package.json']);
-            if (parsed?.version) bundledVersion = String(parsed.version);
-        } catch {}
+
+        const planResp = await apiRequest('/plugins/cl-helper/self-update-plan');
+        if (planResp.ok) {
+            const p = await planResp.json().catch(() => null);
+            if (p?.ok && Array.isArray(p.files)) {
+                plan = p.files.map(f => ({ name: String(f?.name || ''), bytes: Number(f?.bytes) || 0 })).filter(f => f.name);
+                if (p.version) bundledVersion = String(p.version);
+                planFromHelper = true;
+            }
+        } else if (planResp.status !== 404) {
+            // The route exists and refused (no bundle found, several bundles, ...): say why now.
+            const p = await planResp.json().catch(() => null);
+            throw new Error(p?.error || `HTTP ${planResp.status}`);
+        }
+        if (!plan) {
+            plan = [];
+            for (const name of clHelperFallbackUpdateFiles(runningVersion)) {
+                const r = await fetch(`../extras/cl-helper/${name}`, { cache: 'no-cache' });
+                if (!r.ok) throw new Error(`could not read bundled ${name} (${r.status})`);
+                const text = await r.text();
+                plan.push({ name, bytes: new Blob([text]).size });
+                if (name === 'package.json') {
+                    try { const parsed = JSON.parse(text); if (parsed?.version) bundledVersion = String(parsed.version); } catch {}
+                }
+            }
+        }
     } catch (e) {
         btn.disabled = false;
         btn.innerHTML = origHtml;
@@ -1828,33 +1872,32 @@ async function performClHelperSelfUpdate(btn) {
     btn.disabled = false;
     btn.innerHTML = origHtml;
 
-    const fmtSize = (s) => {
-        const bytes = new Blob([s]).size;
-        return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
-    };
+    const fmtSize = (bytes) => (bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`);
+    const content = [
+        { type: 'kv', items: [
+            { key: 'Source:', value: `extras/cl-helper/ (v${bundledVersion})`, mono: true },
+            { key: 'Destination:', value: `${installPath} (currently v${runningVersion})`, mono: true },
+        ] },
+        { type: 'list', items: plan.map(f => ({ text: `${f.name} (${fmtSize(f.bytes)})`, mono: true })) },
+        { type: 'note', text: 'The current files are saved as .bak next to the originals. After the update, restart SillyTavern to load the new version.' },
+    ];
+    if (!planFromHelper) {
+        content.push({ type: 'note', text: `This cl-helper (v${runningVersion}) copies only the files listed. If Character Library then says cl-helper is incomplete, press Update once more after the restart to copy the rest.` });
+    }
     const confirmed = await showConfirm({
         title: 'Update cl-helper plugin?',
         icon: 'fa-solid fa-arrows-rotate',
         confirmLabel: 'Update plugin files',
         cancelLabel: 'Cancel',
-        content: [
-            { type: 'kv', items: [
-                { key: 'Source:', value: `extras/cl-helper/ (v${bundledVersion})`, mono: true },
-                { key: 'Destination:', value: `${installPath} (currently v${runningVersion})`, mono: true },
-            ] },
-            { type: 'list', items: [
-                { text: `package.json (${fmtSize(files['package.json'])})`, mono: true },
-                { text: `index.js (${fmtSize(files['index.js'])})`, mono: true },
-            ] },
-            { type: 'note', text: 'The current files are saved as .bak next to the originals. After the update, restart SillyTavern to load the new version.' },
-        ],
+        content,
     });
     if (!confirmed) return;
 
     btn.disabled = true;
     btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Updating...';
     try {
-        const resp = await apiRequest('/plugins/cl-helper/self-update', 'POST', { files });
+        // The helper reads the bundle from disk itself; the body is ignored.
+        const resp = await apiRequest('/plugins/cl-helper/self-update', 'POST', {});
         const data = await resp.json().catch(() => null);
         if (!resp.ok || !data?.ok) {
             throw new Error(data?.error || `HTTP ${resp.status}`);

@@ -14,17 +14,87 @@ import { stat, lstat, readFile, writeFile, rename, unlink, readdir, open } from 
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as zlib from 'node:zlib';
 import { promisify } from 'node:util';
-import { JIUGUAN_ENDPOINT, JiuguanCdpClient, jiuguanAvailable, jiuguanReset } from './jiuguan-webview.js';
-import {
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+// ----------------------------------------------------------------------------- sibling modules
+//
+// Loaded here rather than imported statically: an Update run by an older helper copies only the
+// files that helper knew about, and one missing static import stops SillyTavern loading the whole
+// plugin, Update button included. A missing (or outdated) sibling leaves the rest working, the
+// features that need it answer "incomplete", and /health tells CL to offer Update again.
+
+const _missingFiles = [];
+
+class HelperIncompleteError extends Error {
+    constructor(files) {
+        super(`cl-helper is incomplete: ${files.join(', ')} ${files.length === 1 ? 'is' : 'are'} missing. `
+            + 'An earlier update copied only some of its files. In Character Library, open Settings > Info, '
+            + 'press Update again, then restart SillyTavern.');
+        this.incomplete = true;
+        this.missing = files;
+    }
+}
+
+async function loadSibling(name, needs) {
+    try {
+        const mod = await import(new URL(`./${name}`, import.meta.url).href);
+        const absent = needs.filter(n => !(n in mod));
+        if (!absent.length) return mod;
+        console.warn(`[cl-helper] ${name} is outdated (no ${absent.join(', ')}); press Update in Character Library.`);
+    } catch (e) {
+        console.warn(`[cl-helper] ${name} could not be loaded (${e.code || e.message}); press Update in Character Library.`);
+    }
+    _missingFiles.push(name);
+    return null;
+}
+
+/** Stands in for a module that did not load: every export throws the "incomplete" error. */
+function missingModule(name) {
+    const fail = () => { throw new HelperIncompleteError([name]); };
+    return new Proxy({}, { get: () => fail });
+}
+
+/** Answers 503 "incomplete" when a route needs a sibling that did not load; true when it did. */
+function refuseIfIncomplete(res, ...names) {
+    const missing = names.filter(n => _missingFiles.includes(n));
+    if (!missing.length) return false;
+    const err = new HelperIncompleteError(missing);
+    res.status(503).json({ ok: false, incomplete: true, missing, error: err.message });
+    return true;
+}
+
+const JIUGUAN_FILE = 'jiuguan-webview.js';
+const JANITOR_LORE_FILE = 'janitor-lore.js';
+const SAUCEPAN_LORE_FILE = 'saucepan-lore.js';
+
+const _jiuguan = await loadSibling(JIUGUAN_FILE, ['JIUGUAN_ENDPOINT', 'JiuguanCdpClient', 'jiuguanAvailable', 'jiuguanReset']);
+const JIUGUAN_ENDPOINT = _jiuguan?.JIUGUAN_ENDPOINT ?? 'jiuguan:webview';
+// Without the module the phone is still recognised, so JanitorAI there says "incomplete" instead
+// of hunting for a desktop Chrome.
+const jiuguanAvailable = _jiuguan?.jiuguanAvailable ?? (() => !!process.env.JIUGUAN_WEBVIEW_CONTROL);
+const JiuguanCdpClient = _jiuguan?.JiuguanCdpClient ?? missingModule(JIUGUAN_FILE);
+const jiuguanReset = _jiuguan?.jiuguanReset ?? (async () => { throw new HelperIncompleteError([JIUGUAN_FILE]); });
+
+const LORE_EXPORTS = [
+    'allowsProxy', 'buildCatalogContext', 'catalogGreetings', 'definitionPublic', 'extractCard', 'extractCharName',
+    'extractExample', 'extractFirstMessage', 'extractScenario', 'fieldsFromMeta', 'fieldsFromPayload', 'getSystemContent',
+    'htmlToText', 'loadLoreBudget', 'LORE_TOKEN_CAP', 'mergeLorebookTexts', 'normalizeExtractedGreetings', 'parsePublishedContent',
+    'parseScriptRecord', 'restoreMacros', 'scanInjectedFields', 'separate', 'splitEntries', 'splitTrigger', 'stripJanitorCredit',
+    'withoutInjected',
+];
+const {
     allowsProxy, buildCatalogContext, catalogGreetings, definitionPublic, extractCard, extractCharName,
     extractExample, extractFirstMessage, extractScenario, fieldsFromMeta, fieldsFromPayload, getSystemContent,
     htmlToText, loadLoreBudget, LORE_TOKEN_CAP, mergeLorebookTexts, normalizeExtractedGreetings, parsePublishedContent,
     parseScriptRecord, restoreMacros, scanInjectedFields, separate, splitEntries, splitTrigger, stripJanitorCredit,
     withoutInjected,
-} from './janitor-lore.js';
-import { exampleSectionText, mergeLoreChunks, mergeSaucepanCaptures, parseSaucepanPayload } from './saucepan-lore.js';
+} = (await loadSibling(JANITOR_LORE_FILE, LORE_EXPORTS)) ?? missingModule(JANITOR_LORE_FILE);
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
+const {
+    exampleSectionText, mergeLoreChunks, mergeSaucepanCaptures, parseSaucepanPayload,
+} = (await loadSibling(SAUCEPAN_LORE_FILE, ['exampleSectionText', 'mergeLoreChunks', 'mergeSaucepanCaptures', 'parseSaucepanPayload']))
+    ?? missingModule(SAUCEPAN_LORE_FILE);
 
 export const info = {
     id: 'cl-helper',
@@ -1890,6 +1960,7 @@ function registerSaucepanRoutes(router) {
     // One send (plus any retrieval queries the user wrote), then everything deleted again.
     // Returns the parsed sections, the merged lore, and the first request as it arrived.
     router.post('/saucepan-capture', async (req, res) => {
+        if (refuseIfIncomplete(res, SAUCEPAN_LORE_FILE)) return;
         const { companionId, endpoint, captureKey, readKey, queries, jobId } = req.body ?? {};
         if (typeof companionId !== 'string' || !/^[a-f0-9-]{8,64}$/i.test(companionId)) {
             return res.status(400).json({ ok: false, error: 'companionId must be a Saucepan companion id' });
@@ -3649,6 +3720,7 @@ function registerJanitoraiBrowserRoutes(router) {
     // response; withheld ones are reconstructed from the prompt JanitorAI itself builds when a
     // chat message is sent, captured off the wire. Account settings are snapshotted and put back.
     router.post('/janitorai-extract', async (req, res) => {
+        if (refuseIfIncomplete(res, JANITOR_LORE_FILE)) return;
         const { characterId, token: clientToken, refreshToken } = req.body ?? {};
         if (typeof characterId !== 'string' || !JANITORAI_UUID_RE.test(characterId)) {
             return res.status(400).json({ error: 'characterId must be a JanitorAI character uuid' });
@@ -3700,6 +3772,7 @@ function registerJanitoraiBrowserRoutes(router) {
     // card. The lore comes back as raw text; Character Library rebuilds it into entries with the
     // user's own LLM connection. Long-running: progress and cancel share the recover job plumbing.
     router.post('/janitorai-lore-capture', async (req, res) => {
+        if (refuseIfIncomplete(res, JANITOR_LORE_FILE)) return;
         const { characterId, token: clientToken, refreshToken, jobId, trigger } = req.body ?? {};
         if (typeof characterId !== 'string' || !JANITORAI_UUID_RE.test(characterId)) {
             return res.status(400).json({ error: 'characterId must be a JanitorAI character uuid' });
@@ -4485,8 +4558,10 @@ async function extractHiddenDefinition(page, token, detail) {
 /**
  * @param {import('express').Router} router
  */
-// Files installed by /self-update. Add here if the bundle grows; nothing else lands on disk.
-const _SELF_UPDATE_FILES = ['package.json', 'index.js', 'jiuguan-webview.js', 'janitor-lore.js', 'saucepan-lore.js'];
+// What /self-update installs: package.json and every top-level .js file of the bundled folder, so a
+// module added later can never be left behind by a fixed list in the code doing the copying.
+// test/, docs and anything that is not a plain file stay where they are.
+const _SELF_UPDATE_JS_RE = /^[A-Za-z0-9][\w.-]*\.js$/;
 const _SELF_UPDATE_MAX_BYTES = 2 * 1024 * 1024;
 const _SELF_UPDATE_VERSION_RE = /^[\w.\-+]{1,32}$/;
 let _selfUpdateInFlight = false;
@@ -4509,6 +4584,53 @@ async function findBundledClHelperDirs(userExtDir) {
         } catch {}
     }
     return matches;
+}
+
+/** The plugin's files in `dir`, as /self-update copies them; sorted. */
+async function selfUpdateFileNames(dir) {
+    const entries = await readdir(dir, { withFileTypes: true });
+    // isFile() is false for a symlink entry, so a planted link in the bundle is never followed.
+    return entries.filter(e => e.isFile() && (e.name === 'package.json' || _SELF_UPDATE_JS_RE.test(e.name)))
+        .map(e => e.name).sort();
+}
+
+/**
+ * Finds and reads the bundled cl-helper for the requesting user, checked the way /self-update needs it.
+ * @returns {Promise<{status: number, error: string} | {source: string, version: string, files: Object<string,string>}>}
+ */
+async function readSelfUpdateBundle(req) {
+    const userExtDir = req.user?.directories?.extensions;
+    if (!userExtDir) return { status: 500, error: 'no user extensions directory in request context' };
+    const matches = await findBundledClHelperDirs(userExtDir);
+    if (matches.length === 0) return { status: 404, error: `no cl-helper bundle found under ${userExtDir}; fall back to manual copy` };
+    if (matches.length > 1) {
+        return { status: 400, error: `multiple cl-helper bundles found (${matches.map(m => m.path).join(' | ')}); resolve before retrying` };
+    }
+    const source = matches[0];
+    let names;
+    try { names = await selfUpdateFileNames(source.path); }
+    catch (e) { return { status: 500, error: `failed to list ${source.path}: ${e.message}` }; }
+    for (const required of ['package.json', 'index.js']) {
+        if (!names.includes(required)) return { status: 400, error: `the bundle has no ${required}` };
+    }
+    const files = {};
+    for (const name of names) {
+        let content;
+        try { content = await readFile(join(source.path, name), 'utf-8'); }
+        catch (e) { return { status: 500, error: `failed to read source ${name}: ${e.message}` }; }
+        if (Buffer.byteLength(content, 'utf-8') > _SELF_UPDATE_MAX_BYTES) return { status: 400, error: `source ${name}: exceeds size cap` };
+        if (content.indexOf('\0') !== -1) return { status: 400, error: `source ${name}: contains null bytes` };
+        files[name] = content;
+    }
+    // Sanity-check the bundled package.json (defense-in-depth: even if extras/ was tampered, refuse the obviously-wrong shapes).
+    let parsedPkg;
+    try { parsedPkg = JSON.parse(files['package.json']); }
+    catch { return { status: 400, error: 'source package.json is not valid JSON' }; }
+    if (parsedPkg?.name !== 'cl-helper') return { status: 400, error: `source package.json name must be 'cl-helper'` };
+    if (typeof parsedPkg?.version !== 'string' || !_SELF_UPDATE_VERSION_RE.test(parsedPkg.version)) {
+        return { status: 400, error: 'source package.json version missing or malformed' };
+    }
+    return { source: source.path, version: parsedPkg.version, files };
 }
 
 // Backstop, not the ending: cutting a live stream loses the content and leaves janitorai
@@ -4986,6 +5108,29 @@ export async function init(router) {
             installPath: __dirname,
             admin: !!req.user?.profile?.admin,
             basicAuth: typeof auth === 'string' && auth.startsWith('Basic '),
+            // CL offers Update when this is true, whatever the versions say.
+            incomplete: _missingFiles.length > 0,
+            missing: [..._missingFiles],
+        });
+    });
+
+    // What an Update would copy, for the confirm dialog: the helper doing the copy decides, so CL
+    // asks it rather than guessing. Reads only; admin-only like the update itself.
+    router.get('/self-update-plan', async (req, res) => {
+        if (!req.user?.profile?.admin) {
+            return res.status(403).json({ ok: false, error: 'admin privilege required to update cl-helper' });
+        }
+        if (_isLinkedInstall) {
+            return res.status(400).json({ ok: false, error: 'plugin folder is symlinked; restart SillyTavern to load changes' });
+        }
+        const bundle = await readSelfUpdateBundle(req);
+        if (bundle.error) return res.status(bundle.status).json({ ok: false, error: bundle.error });
+        res.json({
+            ok: true,
+            source: bundle.source,
+            version: bundle.version,
+            installPath: __dirname,
+            files: Object.keys(bundle.files).map(name => ({ name, bytes: Buffer.byteLength(bundle.files[name], 'utf-8') })),
         });
     });
 
@@ -5002,43 +5147,9 @@ export async function init(router) {
         }
         _selfUpdateInFlight = true;
         try {
-            const userExtDir = req.user?.directories?.extensions;
-            if (!userExtDir) {
-                return res.status(500).json({ ok: false, error: 'no user extensions directory in request context' });
-            }
-            const matches = await findBundledClHelperDirs(userExtDir);
-            if (matches.length === 0) {
-                return res.status(404).json({ ok: false, error: `no cl-helper bundle found under ${userExtDir}; fall back to manual copy` });
-            }
-            if (matches.length > 1) {
-                return res.status(400).json({ ok: false, error: `multiple cl-helper bundles found (${matches.map(m => m.path).join(' | ')}); resolve before retrying` });
-            }
-            const source = matches[0];
-            const sourceFiles = {};
-            for (const name of _SELF_UPDATE_FILES) {
-                let content;
-                try { content = await readFile(join(source.path, name), 'utf-8'); }
-                catch (e) {
-                    return res.status(500).json({ ok: false, error: `failed to read source ${name}: ${e.message}` });
-                }
-                if (Buffer.byteLength(content, 'utf-8') > _SELF_UPDATE_MAX_BYTES) {
-                    return res.status(400).json({ ok: false, error: `source ${name}: exceeds size cap` });
-                }
-                if (content.indexOf('\0') !== -1) {
-                    return res.status(400).json({ ok: false, error: `source ${name}: contains null bytes` });
-                }
-                sourceFiles[name] = content;
-            }
-            // Sanity-check the bundled package.json (defense-in-depth: even if extras/ was tampered, refuse the obviously-wrong shapes).
-            let parsedPkg;
-            try { parsedPkg = JSON.parse(sourceFiles['package.json']); }
-            catch { return res.status(400).json({ ok: false, error: 'source package.json is not valid JSON' }); }
-            if (parsedPkg?.name !== 'cl-helper') {
-                return res.status(400).json({ ok: false, error: `source package.json name must be 'cl-helper'` });
-            }
-            if (typeof parsedPkg?.version !== 'string' || !_SELF_UPDATE_VERSION_RE.test(parsedPkg.version)) {
-                return res.status(400).json({ ok: false, error: 'source package.json version missing or malformed' });
-            }
+            const bundle = await readSelfUpdateBundle(req);
+            if (bundle.error) return res.status(bundle.status).json({ ok: false, error: bundle.error });
+            const names = Object.keys(bundle.files);
             // Refuse pre-planted symlinks: write to a random .tmp via wx (no symlink-follow on create), then atomic-rename; old contents go to .bak.
             const tmpSuffix = `.cl-tmp-${randomUUID()}`;
             const tmpPaths = [];
@@ -5046,7 +5157,7 @@ export async function init(router) {
                 for (const t of tmpPaths) { try { await unlink(t); } catch {} }
             };
             try {
-                for (const name of _SELF_UPDATE_FILES) {
+                for (const name of names) {
                     const finalPath = join(__dirname, name);
                     try {
                         if ((await lstat(finalPath)).isSymbolicLink()) {
@@ -5057,19 +5168,22 @@ export async function init(router) {
                         if (e.code !== 'ENOENT') throw e;
                     }
                     const tmpPath = finalPath + tmpSuffix;
-                    await writeFile(tmpPath, sourceFiles[name], { encoding: 'utf-8', flag: 'wx' });
+                    await writeFile(tmpPath, bundle.files[name], { encoding: 'utf-8', flag: 'wx' });
                     tmpPaths.push(tmpPath);
                 }
-                for (let i = 0; i < _SELF_UPDATE_FILES.length; i++) {
-                    const finalPath = join(__dirname, _SELF_UPDATE_FILES[i]);
+                // index.js last: until it lands, a restart still loads the old one, which never
+                // imports a module the new files add.
+                const order = [...names.filter(n => n !== 'index.js'), 'index.js'];
+                for (const name of order) {
+                    const finalPath = join(__dirname, name);
                     try {
                         const old = await readFile(finalPath, 'utf-8');
                         try { await writeFile(finalPath + '.bak', old, 'utf-8'); } catch {}
                     } catch {}
-                    await rename(tmpPaths[i], finalPath);
+                    await rename(finalPath + tmpSuffix, finalPath);
                 }
-                console.log(`[cl-helper] /self-update installed ${parsedPkg.version} from ${source.path} (was v${_runningVersion})`);
-                res.json({ ok: true, written: [..._SELF_UPDATE_FILES], source: source.path, version: parsedPkg.version });
+                console.log(`[cl-helper] /self-update installed ${bundle.version} from ${bundle.source} (was v${_runningVersion}): ${names.join(', ')}`);
+                res.json({ ok: true, written: names, source: bundle.source, version: bundle.version });
             } catch (e) {
                 await cleanup();
                 console.warn(`[cl-helper] /self-update failed: ${e.message}`);

@@ -40,8 +40,3 @@ test('saucepan-me passes the upstream status on failure', async () => {
     assert.equal(r.status, 401);
     assert.ok(r.body.error);
 });
-
-test('package version is 1.13.1', async () => {
-    const pkg = JSON.parse(await (await import('node:fs/promises')).readFile(new URL('../package.json', import.meta.url), 'utf8'));
-    assert.equal(pkg.version, '1.13.1');
-});
