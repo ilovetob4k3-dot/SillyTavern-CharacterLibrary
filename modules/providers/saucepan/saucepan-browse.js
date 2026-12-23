@@ -279,6 +279,20 @@ function formatSaucepanTag(slug) {
 }
 
 let _saucepanFandomFetch = null; // in-flight promise, coalesces concurrent calls
+let _saucepanFandomsAsked = false; // the sheet asks at most once per opening (reset by openFilterSheet)
+
+/**
+ * The sheet's ask for the fandom list while it has none: once per opening, so an empty or failed
+ * answer (cl-helper down, a 403, no enabled fandoms) is not asked for again on every redraw.
+ * The sheet is redrawn only when a list arrived.
+ */
+function askForFandomsOnce() {
+    if (_saucepanFandomsAsked) return;
+    _saucepanFandomsAsked = true;
+    ensureSaucepanFandomsLoaded().then(() => {
+        if (_saucepanFandomList) view?.refreshFilterSheet();
+    });
+}
 
 async function ensureSaucepanFandomsLoaded() {
     if (Array.isArray(_saucepanFandomList) && _saucepanFandomList.length > 0) return;
@@ -1612,7 +1626,7 @@ function initSaucepanView() {
     });
 
     // Eager-load the fandom vocabulary so the sheet's Fandoms open populated.
-    ensureSaucepanFandomsLoaded().then(() => view.refreshFilterSheet());
+    ensureSaucepanFandomsLoaded().then(() => { if (_saucepanFandomList) view.refreshFilterSheet(); });
 
     ensureModalEventsAttached();
     debugLog('Saucepan view initialized');
@@ -1704,13 +1718,14 @@ class SaucepanBrowseView extends BrowseView {
             signedIn,
             discoveredTags: () => saucepanDiscoveredTags,
             fandoms: () => _saucepanFandomList,
-            loadFandoms: () => { ensureSaucepanFandomsLoaded().then(() => this.refreshFilterSheet()); },
+            loadFandoms: askForFandomsOnce,
         });
     }
 
     openFilterSheet() {
         // who is signed in decides whether Creators shows; the sheet refreshes when the answer lands
         ensureSaucepanMe();
+        _saucepanFandomsAsked = false;
         super.openFilterSheet();
     }
 

@@ -13,12 +13,13 @@ const replies = {
     fandoms: () => [],
 };
 const rec = { calls: [] }; // the bodies POSTed to /api/v1/search
+let fandomAsks = 0; // GET /api/v1/fandoms
 api.setApiRequest(async (url, method = 'GET', body) => {
     const u = String(url);
     let data = {};
     if (u.includes('/api/v1/search')) { rec.calls.push(body); data = replies.search(body); }
     else if (u.includes('saucepan-me')) data = replies.me();
-    else if (u.includes('/api/v1/fandoms')) data = replies.fandoms();
+    else if (u.includes('/api/v1/fandoms')) { fandomAsks++; data = replies.fandoms(); }
     return { ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) };
 });
 
@@ -32,6 +33,13 @@ const fresh = () => normalizeSaucepanState({}).state;
 const withUi = (state, ui = {}) => ({ ...state, _ui: ui });
 /** Every section, groups opened up, in screen order. */
 const flat = (sections) => sections.flatMap(s => s.type === 'group' ? [s, ...flat(s.sections)] : [s]);
+/** The view's part of opening the sheet (the shared FilterSheet needs a real DOM). */
+function openSheet() {
+    const base = Object.getPrototypeOf(Object.getPrototypeOf(view));
+    const { openFilterSheet } = base;
+    base.openFilterSheet = () => {};
+    try { view.openFilterSheet(); } finally { base.openFilterSheet = openFilterSheet; }
+}
 const sectionKeys = (sections) => flat(sections).flatMap(s => s.items ? s.items.map(i => i.key) : [s.key]).filter(Boolean);
 
 test('activate applies saved features before the first load', async () => {
@@ -200,6 +208,54 @@ test('or-with targets and chips use the site’s tag names', () => {
     assert.equal(spec.chips({ ...fresh(), tags: ['not_a_listed_tag'] }).find(c => c.id === 'tag:not_a_listed_tag').label, '+ not a listed tag');
 });
 
+test('an empty or failed fandom list is asked for once per sheet open, and redraws nothing', async () => {
+    replies.fandoms = () => [];
+    const spec = view.getSheetSpec();
+    const base = Object.getPrototypeOf(Object.getPrototypeOf(view));
+    const { openFilterSheet } = base;
+    const { refreshFilterSheet } = view;
+    let redraws = 0;
+    // an open sheet: every redraw asks for its lookups again
+    view.refreshFilterSheet = () => { redraws++; spec.lookups(withUi(fresh())); };
+    base.openFilterSheet = () => {}; // no DOM here; the view's own part still runs
+    try {
+        view.openFilterSheet();
+        fandomAsks = 0;
+        for (let i = 0; i < 5; i++) spec.lookups(withUi(fresh()));
+        await tick();
+        await tick();
+        assert.equal(fandomAsks, 1);
+        assert.equal(redraws, 0);
+        assert.deepEqual(spec.lookups(withUi(fresh())).fandoms, []);
+        // the next opening asks again
+        view.openFilterSheet();
+        spec.lookups(withUi(fresh()));
+        await tick();
+        assert.equal(fandomAsks, 2);
+        assert.equal(redraws, 0);
+        // a list that arrives redraws once
+        replies.fandoms = () => [
+            { id: 'bg3', display_name: "Baldur's Gate 3" },
+            { id: 'ow', display_name: 'Overwatch', search_terms: 'blizzard' },
+            { id: 'hk', display_name: 'Hollow Knight' },
+        ];
+        view.openFilterSheet();
+        spec.lookups(withUi(fresh()));
+        await tick();
+        assert.equal(fandomAsks, 3);
+        assert.equal(redraws, 1);
+        assert.deepEqual(spec.lookups(withUi(fresh())).fandoms.map(r => r.value), ['bg3', 'hk', 'ow']);
+        // a list in hand: no more asking
+        view.openFilterSheet();
+        spec.lookups(withUi(fresh()));
+        await tick();
+        assert.equal(fandomAsks, 3);
+    } finally {
+        base.openFilterSheet = openFilterSheet;
+        view.refreshFilterSheet = refreshFilterSheet;
+    }
+});
+
 test('fandoms: rows from Saucepan’s list, filtered; a chip ✕ removes; chips show names', async () => {
     replies.fandoms = () => [
         { id: 'bg3', display_name: "Baldur's Gate 3" },
@@ -208,6 +264,7 @@ test('fandoms: rows from Saucepan’s list, filtered; a chip ✕ removes; chips 
     ];
     const spec = view.getSheetSpec();
     const st = { ...fresh(), fandoms: ['bg3'], excludedFandoms: ['ow'] };
+    openSheet(); // the list is asked for once per opening
     spec.lookups(withUi(st)); // asks for the list if it isn't here yet
     await tick();
     const all = spec.lookups(withUi(st));
