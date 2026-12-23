@@ -104,3 +104,11 @@ test('other state keys work, and missing lists count as empty', () => {
     const { state } = applyTagOp({}, sp, { op: 'minus', tag: 'x' });
     assert.deepEqual(state, { tags: [], excludedTags: ['x'], anyTags: [] });
 });
+
+test('dropGroup removes that whole group and nothing else', () => {
+    const s = { ...empty(), tags: ['mage'], anyTags: [['a', 'b'], ['c', 'd']] };
+    const out = next(s, 'dropGroup', undefined, { group: 0 });
+    assert.deepEqual(out.anyTags, [['c', 'd']]);
+    assert.deepEqual(out.tags, ['mage']);
+    for (const target of [{ group: 5 }, undefined]) assert.equal(run(structuredClone(s), 'dropGroup', undefined, target).state.anyTags.length, 2);
+});

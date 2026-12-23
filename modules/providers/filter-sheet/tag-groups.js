@@ -32,12 +32,17 @@ function collapse({ inc, exc, groups }) {
 /**
  * @param {object} state
  * @param {TagKeys} keys
- * @param {{op: 'plus'|'minus'|'or'|'orWith'|'ungroup', tag: string, target?: {group: number}|{tag: string}}} action
+ * @param {{op: 'plus'|'minus'|'or'|'orWith'|'ungroup'|'dropGroup', tag?: string, target?: {group: number}|{tag: string}}} action
+ *   dropGroup takes no tag: it removes the whole target group
  * @param {{max?: number}} [opts] most tags allowed across all three places
  * @returns {{state: object, error?: 'max'}} the input state itself when nothing changes
  */
 export function applyTagOp(state, keys, { op, tag, target }, { max = 20 } = {}) {
     const before = read(state, keys);
+    if (op === 'dropGroup') {
+        if (!before.groups[target?.group]) return { state };
+        return { state: { ...state, [keys.groups]: before.groups.filter((_, i) => i !== target.group) } };
+    }
     const place = tagPlace(state, keys, tag);
     // The tag taken out of everywhere. Groups keep their positions until collapse().
     const next = {

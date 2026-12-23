@@ -140,7 +140,7 @@ export function countCardexFilters(search) {
 }
 
 // cardex's own query-string writer: keys sorted, lists joined by ",", any-of groups by "|"
-function encodeValue(v) {
+export function encodeValue(v) {
     return encodeURIComponent(v).replace(/%2C/gi, ',').replace(/%7C/gi, '|');
 }
 
