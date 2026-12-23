@@ -87,7 +87,6 @@ function sections(state) {
             type: 'group', title: 'Cards',
             sections: [{
                 type: 'switches', items: [
-                    { key: 'excludeForks', label: 'Hide forks', hint: 'Copies of a card already listed' },
                     { key: 'hasCover', label: 'Only cards with a cover', hint: 'On by default on cardex' },
                     { key: 'deletedAll', label: 'Deleted from all sources', hint: 'Only cards gone everywhere' },
                     { key: 'deletedSome', label: 'Deleted from a source', hint: 'Gone from at least one site' },
@@ -98,6 +97,7 @@ function sections(state) {
             type: 'group', title: 'Character Library', note: 'stay as you leave them',
             sections: [{
                 type: 'switches', items: [
+                    { key: 'excludeForks', label: 'Hide forks', hint: 'Copies of a card already listed' },
                     { key: 'hideOwned', label: 'Hide owned', hint: 'Already in your library' },
                     { key: 'hidePossible', label: 'Hide possible matches', hint: 'Probably in your library' },
                     { key: 'restoreLast', label: 'Come back to my last search', hint: 'cardex opens on the search you left' },

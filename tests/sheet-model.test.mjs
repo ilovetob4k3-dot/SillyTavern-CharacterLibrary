@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    realChipCount, showClearAll, renderChipStrip, savedTapAction, renderSavedRow, sameState,
+    realChipCount, showClearAll, renderChipStrip, savedTapAction, renderSavedRow, sameState, markSticky,
 } from '../modules/providers/filter-sheet/sheet-model.js';
 
 const chip = (id, tone = 'neutral', label = id) => ({ id, label, tone, patch: {} });
@@ -17,6 +17,25 @@ test('chips carry tone, id and a labelled remove button', () => {
     assert.match(html, /<span class="fs-chip fs-chip--exclude" data-chip="tag:elf">/);
     assert.match(html, /<button type="button" class="fs-chip-x" data-chip-x="tag:elf" aria-label="Remove Elf">/);
     assert.doesNotMatch(html, /fs-default-line/);
+});
+
+test('Clear all leaves sticky chips out: it would not clear them', () => {
+    const sticky = (id) => ({ ...chip(id), sticky: true });
+    const set = [sticky('nsfw'), sticky('hideOwned')];
+    assert.equal(realChipCount(set), 2, 'they still count as filters set');
+    assert.equal(showClearAll(set), false);
+    assert.doesNotMatch(renderChipStrip(set, { defaultLine: 'd' }), /fs-clear-all/);
+    assert.equal(showClearAll([...set, chip('q')]), false);
+    assert.equal(showClearAll([...set, chip('q'), chip('sort')]), true);
+});
+
+test('markSticky flags the chips whose patch only touches the given keys', () => {
+    const c = (id, patch) => ({ id, label: id, tone: 'neutral', patch });
+    const chips = [c('hideOwned', { hideOwned: false }), c('q', { q: '' }), c('mixed', { hideOwned: false, q: '' }), c('none', {})];
+    const marked = markSticky(chips, ['hideOwned', 'nsfw']);
+    assert.deepEqual(marked.map(x => !!x.sticky), [true, false, false, false]);
+    assert.equal(chips[0].sticky, undefined, 'the input is left alone');
+    assert.deepEqual(markSticky(chips, []).map(x => !!x.sticky), [false, false, false, false]);
 });
 
 test('Clear all needs two chips that are not defaults', () => {

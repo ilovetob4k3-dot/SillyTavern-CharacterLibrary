@@ -5,7 +5,7 @@ import { readFeatures, writeFeatures, listSearches, getSearch, saveSearch, delet
 import { renderSavedControl, renderSavedList } from './saved-searches-view.js';
 import { FilterSheet } from './filter-sheet/filter-sheet.js';
 import { showUndoToast, openSaveNew, openSavedMenu, closeSavedMenu } from './filter-sheet/saved-menu.js';
-import { esc, renderChipStrip, renderSavedRow, savedTapAction, sameState, realChipCount } from './filter-sheet/sheet-model.js';
+import { esc, renderChipStrip, renderSavedRow, savedTapAction, sameState, realChipCount, markSticky } from './filter-sheet/sheet-model.js';
 
 const savedStore = { get: (k) => CoreAPI.getSetting(k), set: (k, v) => CoreAPI.setSetting(k, v) };
 const LONG_PRESS_MS = 480;
@@ -963,7 +963,8 @@ export class BrowseView {
     _sheetTopContent() {
         const spec = this.getSheetSpec();
         const state = this.getFilterState();
-        const chips = spec.chips(state);
+        // Features chips are sticky: Clear all keeps them, so they do not make it show
+        const chips = markSticky(spec.chips(state), this.getFeatureKeys());
         const count = realChipCount(chips);
         return {
             saved: renderSavedRow(listSearches(savedStore, this.provider.id), this._activeSaved),

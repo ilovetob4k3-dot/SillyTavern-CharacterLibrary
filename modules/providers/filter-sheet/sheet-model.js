@@ -1,8 +1,9 @@
 // Chips strip, saved-search row and state decisions for the shared filter sheet.
 // Pure (node-testable); wiring lives in the sheet controller.
 
-/** @typedef {{ id: string, label: string, tone: 'include'|'exclude'|'neutral'|'default', patch: object }} Chip
- *  `patch` is merged into the state when the chip's ✕ is tapped. */
+/** @typedef {{ id: string, label: string, tone: 'include'|'exclude'|'neutral'|'default', patch: object, sticky?: boolean }} Chip
+ *  `patch` is merged into the state when the chip's ✕ is tapped. A sticky chip is a Features toggle:
+ *  it stays as the user leaves it, so Clear all does not clear it. */
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -11,9 +12,21 @@ export function realChipCount(chips) {
     return chips.filter(c => c.tone !== 'default').length;
 }
 
-/** @param {Chip[]} chips */
+/** Two or more chips that Clear all would clear: neither defaults nor sticky. @param {Chip[]} chips */
 export function showClearAll(chips) {
-    return realChipCount(chips) >= 2;
+    return chips.filter(c => c.tone !== 'default' && !c.sticky).length >= 2;
+}
+
+/**
+ * Copies of `chips`, those whose patch touches only `keys` (a source's Features keys) marked sticky.
+ * @param {Chip[]} chips @param {string[]} keys @returns {Chip[]}
+ */
+export function markSticky(chips, keys) {
+    const sticky = new Set(keys || []);
+    return chips.map((c) => {
+        const touched = Object.keys(c.patch || {});
+        return touched.length && touched.every(k => sticky.has(k)) ? { ...c, sticky: true } : c;
+    });
 }
 
 /** @param {Chip[]} chips @param {{defaultLine?: string, editedName?: string}} opts */

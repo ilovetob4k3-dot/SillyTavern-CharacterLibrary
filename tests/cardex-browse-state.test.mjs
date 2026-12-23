@@ -436,3 +436,11 @@ test('Enter on a word that is a listed tag\'s name adds that tag, so it cannot b
     const plussed = spec.reduce(base, { type: 'tag', op: 'plus', tag: ELF });
     assert.deepEqual(spec.reduce(plussed, { type: 'enter', key: 'tags', value: 'elf' }).tags, [ELF]);
 });
+
+test('Hide forks sits with the Character Library switches that stay as you leave them', () => {
+    const groups = view.getSheetSpec().sections(fresh()).filter(s => s.type === 'group');
+    const keysOf = (title) => flat(groups.find(g => g.title === title).sections).flatMap(s => (s.items || []).map(i => i.key));
+    assert.ok(!keysOf('Cards').includes('excludeForks'));
+    assert.deepEqual(keysOf('Character Library'), ['excludeForks', 'hideOwned', 'hidePossible', 'restoreLast']);
+    assert.ok(view.getFeatureKeys().includes('excludeForks'));
+});

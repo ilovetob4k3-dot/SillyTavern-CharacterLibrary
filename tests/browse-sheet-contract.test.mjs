@@ -106,6 +106,29 @@ test('chip ✕ merges its patch; Clear all and Reset keep the Features keys', ()
     assert.equal(view._activeSaved, null);
 });
 
+test('no Clear all when the only chips set are Features it would keep', () => {
+    view.getFeatureKeys = () => ['hideOwned', 'spicy'];
+    const spec = view.getSheetSpec();
+    view.getSheetSpec = () => ({
+        ...spec,
+        chips: (s) => [
+            ...(s.q ? [{ id: 'q', label: s.q, tone: 'neutral', patch: { q: '' } }] : []),
+            ...(s.sort ? [{ id: 'sort', label: s.sort, tone: 'neutral', patch: { sort: '' } }] : []),
+            ...(s.hideOwned ? [{ id: 'hideOwned', label: 'Hide owned', tone: 'neutral', patch: { hideOwned: false } }] : []),
+            ...(s.spicy ? [{ id: 'spicy', label: 'Spicy', tone: 'neutral', patch: { spicy: false } }] : []),
+        ],
+    });
+    view.state = { q: '', hideOwned: true, spicy: true };
+    const html = view.renderSheetTopArea();
+    assert.match(html, /Hide owned/);
+    assert.doesNotMatch(html, /fs-clear-all/);
+    assert.match(html, /Filters · 2/, 'the pill still counts them');
+    view.state = { q: 'x', hideOwned: true, spicy: true };
+    assert.doesNotMatch(view.renderSheetTopArea(), /fs-clear-all/);
+    view.state = { q: 'x', sort: 'top', hideOwned: true, spicy: true };
+    assert.match(view.renderSheetTopArea(), /fs-clear-all/);
+});
+
 test('Undo after Delete does not overwrite a newer search of the same name', () => {
     let undo;
     view._showUndoToast = (message, fn) => { undo = fn; };
