@@ -11,7 +11,7 @@
 
 import { BrowseView } from '../browse-view.js';
 import {
-    SAUCEPAN_SORT_OPTIONS, SAUCEPAN_SORTS, SAUCEPAN_FEATURE_KEYS, SAUCEPAN_DEFAULT_STATE, SAUCEPAN_LEGACY_SORTS,
+    SAUCEPAN_SORT_OPTIONS, SAUCEPAN_SORTS, SAUCEPAN_FEATURE_KEYS, SAUCEPAN_LEGACY_SORTS,
     normalizeSaucepanState, saucepanSearchBody, saucepanChips,
 } from './saucepan-filter-state.js';
 import { saucepanSheetSpec } from './saucepan-sheet.js';
@@ -751,20 +751,39 @@ function runChanged(prev, next) {
     }
 }
 
+// Bumped by every apply, so a wait for the sign-in lookup that a later apply replaced does nothing.
+let creatorsGate = 0;
+
+/** Settles once CL knows whether someone is signed in (asking again after a failed lookup). */
+function whenSignInKnown() {
+    ensureSaucepanMe();
+    return saucepanMePending || Promise.resolve();
+}
+
 /** @returns {string[]} what could not be applied */
 function applySaucepanFilterState(raw, { run = false } = {}) {
     const { state, dropped } = normalizeSaucepanState(raw);
-    if (!signedIn() && state.creators !== 'all') {
-        // followed / not followed needs a Saucepan session: never kept or sent without one
-        state.creators = 'all';
-        const order = Object.keys(SAUCEPAN_DEFAULT_STATE);
-        dropped.push('creators');
-        dropped.sort((a, b) => order.indexOf(a) - order.indexOf(b));
-    }
     const prev = saucepanState;
     saucepanState = state;
     storeContentSettings(state);
     syncToolbar();
+    const gate = ++creatorsGate;
+    if (state.creators !== 'all' && !signedIn()) {
+        // Followed / not followed needs a Saucepan session, but a saved search can run before the
+        // sign-in lookup has answered (or after one failed). Keep the filter, search once it is
+        // known, and drop it (saying so) only if there really is no session.
+        whenSignInKnown().then(() => {
+            if (gate !== creatorsGate) return;
+            if (!signedIn() && saucepanState.creators !== 'all') {
+                saucepanState = { ...saucepanState, creators: 'all' };
+                syncToolbar();
+                view?.refreshSheetTop?.();
+                showToast("Couldn't apply: creators (sign in to Saucepan to filter by followed creators)", 'warning', 5000);
+            }
+            if (run) runChanged(prev, saucepanState);
+        });
+        return dropped;
+    }
     if (run) runChanged(prev, state);
     return dropped;
 }
