@@ -370,9 +370,12 @@ async function loadCharacters(append = false) {
     }
 }
 
+/** Whether cardex named the author's account (source and handle), which is what it filters by. */
+const hasAuthorAccount = (row) => !!(row?.authorSource && row.authorHandle);
+
 /** A card's or the preview's creator: that one account (source/handle) on cardex. */
 function filterByAuthor(row) {
-    if (!row?.authorSource || !row.authorHandle) return;
+    if (!hasAuthorAccount(row)) return;
     rememberAuthorNames(view, [row]);
     cdxSearch = normalizeCardexState({ ...cdxSearch, authors: [`${row.authorSource}/${row.authorHandle}`], authorMode: 'any' }).state;
     runSearch();
@@ -671,10 +674,13 @@ function initCardexView() {
     document.getElementById('cdxGrid')?.addEventListener('click', (e) => {
         const authorLink = e.target.closest('.browse-card-creator-link');
         if (authorLink) {
-            e.stopPropagation();
             const row = cdxRows.find(r => r.slug === authorLink.closest('.browse-card')?.dataset.cdxSlug);
-            if (row) filterByAuthor(row);
-            return;
+            // an author cardex gave no account (handle) for cannot be listed: the tap opens the card
+            if (row && hasAuthorAccount(row)) {
+                e.stopPropagation();
+                filterByAuthor(row);
+                return;
+            }
         }
         const card = e.target.closest('.browse-card');
         if (!card) return;
@@ -717,7 +723,11 @@ function initCardexView() {
         on('cdxCharCreator', 'click', (e) => {
             e.preventDefault();
             const row = cdxSelected;
-            if (!row?.authorSource || !row.authorHandle) return;
+            if (!row) return;
+            if (!hasAuthorAccount(row)) {
+                showToast(`cardex gives no account for ${row.author || 'this author'}, so their other cards can't be listed here`, 'info');
+                return;
+            }
             closePreviewModal();
             filterByAuthor(row);
         });

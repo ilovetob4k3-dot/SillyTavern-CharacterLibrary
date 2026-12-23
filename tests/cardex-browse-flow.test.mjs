@@ -315,3 +315,45 @@ test('M3: a last search that lost parts on the way back says so, once', async (t
     assert.equal(view.getFilterState().q, 'dragon');
     assert.deepEqual(view.getFilterState().tags, ['scaly']);
 });
+
+// ── M8: an author name without a cardex account still answers a tap ──
+
+/** A tap on a card's author name, with the attributes the grid wrote on it. */
+async function tapAuthorOnCard(slug) {
+    const html = $('cdxGrid').innerHTML;
+    const at = html.indexOf(`data-cdx-slug="${slug}"`);
+    const chunk = html.slice(at, html.indexOf('browse-card-footer', at));
+    const id = /class="browse-card-creator-link"[^>]*data-author-id="([^"]+)"/.exec(chunk)?.[1];
+    assert.match(chunk, /class="browse-card-creator-link"/, 'the card shows its author');
+    const card = { dataset: { cdxSlug: slug } };
+    const link = { dataset: id ? { authorId: id } : {}, closest: (sel) => sel === '.browse-card' ? card : null };
+    const target = { closest: (sel) => sel === '.browse-card-creator-link' ? link : sel === '.browse-card' ? card : null };
+    await Promise.all($('cdxGrid').listeners.click.map(fn => fn({ target, stopPropagation() {} })));
+}
+
+test('M8: tapping an author name cardex gave no handle for opens the card rather than nothing', async (t) => {
+    answering(t, { search: () => ({ items: [item('nameless-1', { creator: { name: 'Someone', source: 'chub' } })], has_more: false }) });
+    await run({ q: 'nameless' });
+    $('cdxCharModal').classList.add('hidden');
+    $('cdxCharName').textContent = '';
+    const before = view.getFilterState();
+    await tapAuthorOnCard('nameless-1');
+    await tick();
+    assert.equal($('cdxCharModal').classList.contains('hidden'), false, 'the preview opens');
+    assert.equal($('cdxCharName').textContent, 'nameless-1');
+    assert.deepEqual(view.getFilterState(), before, 'no author filter was set');
+
+    // in the preview, the name says why it lists nothing
+    toasts.length = 0;
+    await fire('cdxCharCreator');
+    assert.ok(toasts.some(x => /Someone/.test(x.message) && /account|handle/i.test(x.message)), JSON.stringify(toasts));
+    assert.equal($('cdxCharModal').classList.contains('hidden'), false);
+});
+
+test('M8: an author name with a handle still filters by that author', async (t) => {
+    answering(t, { search: (u) => ({ items: [item('named-1', { creator: { name: 'Maker', source: 'chub', handle: 'maker' } })], has_more: false }) });
+    await run({ q: 'named' });
+    await tapAuthorOnCard('named-1');
+    await tick();
+    assert.deepEqual(view.getFilterState().authors, ['chub/maker']);
+});
