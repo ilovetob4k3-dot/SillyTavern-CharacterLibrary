@@ -124,9 +124,19 @@ function response({ status = 200, body, bytes }) {
         json: async () => JSON.parse(text), text: async () => text, arrayBuffer: async () => bytes ?? new ArrayBuffer(0),
     };
 }
+// How the network behaves: 'up', or 'down' (every request off the phone fails as fetch fails).
+// SillyTavern's /proxy/ answers 404 when its CORS proxy is off, as ST does.
+let network = 'up';
+let corsProxy = 'off';
 globalThis.fetch = async (url, opts = {}) => {
     const u = String(url);
     requests.push(u);
+    if (u.startsWith('/proxy/')) {
+        if (corsProxy === 'off') return { ok: false, status: 404, text: async () => 'CORS proxy is disabled. Enable it in config.yaml or use the --corsProxy flag.' };
+        if (network === 'down') return response({ status: 500, body: {} });
+        return globalThis.fetch(decodeURIComponent(u.slice('/proxy/'.length)), opts);
+    }
+    if (network === 'down' && /^https?:/.test(u)) throw new TypeError('Failed to fetch');
     if (u === '/api/characters/import') return response(json({ file_name: 'cardex_red-hood' }));
     for (const [match, reply] of routes) if (match(u)) return response(await reply(u));
     return response(notFound());
@@ -211,4 +221,37 @@ test('I1: a card downloaded from cardex.zip is linked through the origin id its 
     assert.equal(out.providerInfo.charId, SLUG);
     assert.equal(card.data.extensions.cardexzip.origin, API_ORIGIN);
     assert.ok(!cardexRequests().some(u => u.includes('/origins/chub/characters/')));
+});
+
+// ── M4: a network failure is called a network failure ──
+
+function offline(t, onLine) {
+    network = 'down';
+    const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { value: { onLine }, configurable: true, writable: true });
+    t.after(() => {
+        network = 'up';
+        Object.defineProperty(globalThis, 'navigator', before);
+    });
+}
+
+test('M4: with the phone offline, a search says the network failed and does not send the user to config.yaml', async (t) => {
+    reset();
+    offline(t, false);
+    await assert.rejects(cardexApi.searchCardex({ q: 'elf' }, 1), (err) => {
+        assert.match(err.message, /network|connection/i);
+        assert.doesNotMatch(err.message, /config\.yaml|CORS proxy|enableCorsProxy/i);
+        return true;
+    });
+    assert.ok(!requests.some(u => u.startsWith('/proxy/')), 'no proxy try while offline');
+});
+
+test('M4: a failed request with the proxy off leads with the network, not with editing the config', async (t) => {
+    reset();
+    offline(t, true); // the phone thinks it is online (wifi without internet)
+    await assert.rejects(cardexApi.fetchCardexCard(SLUG), (err) => {
+        assert.match(err.message, /^Could not reach cardex\.zip/);
+        assert.match(err.message, /network/i);
+        return true;
+    });
 });

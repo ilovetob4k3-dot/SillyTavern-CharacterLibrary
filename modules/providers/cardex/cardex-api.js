@@ -168,8 +168,18 @@ function statusError(status, text) {
     return err;
 }
 
+const NETWORK_DOWN = 'No network connection: cardex.zip could not be reached. Check the phone\'s connection and try again';
+
+function networkError(message) {
+    const err = new Error(message);
+    err.network = true;
+    return err;
+}
+
 // One request, straight to cardex; if the browser blocks it (network or CORS), this one request goes
-// through SillyTavern's CORS proxy instead. Nothing is remembered between requests.
+// through SillyTavern's CORS proxy instead. Nothing is remembered between requests. cardex's API
+// answers any origin, so a request that fails outright is most often the network: offline, it is
+// said so, and no proxy is tried.
 async function fetchOnce(url, signal) {
     const opts = signal ? { signal } : {};
     let resp;
@@ -177,14 +187,19 @@ async function fetchOnce(url, signal) {
         resp = await fetch(url, opts);
     } catch (e) {
         if (e?.name === 'AbortError') throw e;
+        if (globalThis.navigator?.onLine === false) throw networkError(NETWORK_DOWN);
         try {
             resp = await fetch(`/proxy/${proxyEncode(url)}`, opts);
         } catch (e2) {
             if (e2?.name === 'AbortError') throw e2;
-            throw new Error('Could not reach cardex.zip (network problem, or SillyTavern is not running)');
+            throw networkError('Could not reach cardex.zip: check the network connection (or SillyTavern is not running)');
         }
         if (resp.status === 404 || resp.status === 403) {
-            throw new Error('The browser could not reach cardex.zip directly, and SillyTavern\'s CORS proxy is off (enableCorsProxy in config.yaml)');
+            throw networkError('Could not reach cardex.zip: check the network connection and try again. If the network works, '
+                + 'something blocks cardex.zip in the browser; turning on SillyTavern\'s CORS proxy (enableCorsProxy in config.yaml) lets CL go through SillyTavern');
+        }
+        if (resp.status >= 500) {
+            throw networkError('Could not reach cardex.zip, directly or through SillyTavern: check the network connection and try again');
         }
     }
     if (!resp.ok) throw statusError(resp.status, await resp.text().catch(() => ''));
