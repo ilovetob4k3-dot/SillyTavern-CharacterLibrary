@@ -261,3 +261,21 @@ test('I3: a fresh account\'s seeded profile name is put back by the next run aft
     assert.deepEqual(site.profile, { name: '', profile: 'short' });
     assert.deepEqual(site.settings, ORIGINAL);
 });
+
+test('re-review Minor 7: a public card that writes its name literally keeps its lines out of the lorebook', async () => {
+    const persona = 'Name: Aria\nAge: 25\nAria is a tall woman who loves the sea and old songs.\nLikes: cats';
+    const own = (lore, user) => JSON.stringify({ messages: [
+        { role: 'system', content: `[System note]\n<Aria's Persona>\n${persona}\n</Aria's Persona>\n${lore}` },
+        { role: 'assistant', content: 'Hello there.' }, { role: 'user', content: user }] });
+    reset({ promptFor: (t) => (t === '.' ? own(ALWAYS, t) : own(`${ALWAYS}\n\n${TRIGGERED}`, t)) });
+    site.detail = { ...detail, showdefinition: true, personality: persona };
+    try {
+        const r = await lore({ trigger: { extra: 'Frostfang' } });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        assert.deepEqual(r.body.lorebook.injected, []);
+        assert.doesNotMatch(r.body.lorebook.text, /Name:|Likes: cats|tall woman/);
+        assert.match(r.body.lorebook.text, /Frostfang/);
+    } finally {
+        site.detail = detail;
+    }
+});

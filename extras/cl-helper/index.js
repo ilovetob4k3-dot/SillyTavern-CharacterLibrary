@@ -4972,7 +4972,9 @@ async function captureJanitoraiPrompt(page, token, detail, { lore = false, trigg
             capture: main ? fieldsFromPayload(main, macro) : probeFields,
             extraCaptures: extraPasses.map(p => fieldsFromPayload(p.payload, macro)),
             probe: main ? probeFields : null,
-            clean: isPublic ? fieldsFromMeta(detail) : null,
+            // Restored like the captured side, or a card that writes its name literally has every
+            // such line read as injected lore.
+            clean: isPublic ? fieldsFromMeta(detail, macro) : null,
             publicContents,
             existing: separated,
         }) : [];

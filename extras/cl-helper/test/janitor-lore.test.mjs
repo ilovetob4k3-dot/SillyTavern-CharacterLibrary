@@ -191,3 +191,22 @@ test('short injected lore is kept and flagged, and never taken out of the card (
     assert.deepEqual(s2, [{ field: 'persona', text: 'She hums.', short: true }]);
     assert.equal(L.withoutInjected(persona, 'persona', s2), persona);
 });
+
+test('restoreMacros finds names in scripts without word breaks (re-review Minor 8)', () => {
+    assert.equal(L.restoreMacros('佐藤美咲は図書館で働いている。美咲の友達。', { charNames: ['佐藤美咲'] }), '{{char}}は図書館で働いている。美咲の友達。');
+    assert.equal(L.restoreMacros('김민수는 웃었다. 김민수의 집.', { charNames: ['김민수'] }), '{{char}}는 웃었다. {{char}}의 집.');
+    // Names that carry regex and set syntax are matched literally.
+    assert.equal(L.restoreMacros('Jean-Luc nods. Dr. [Who] (x) waves.', { charNames: ['Jean-Luc', 'Dr. [Who] (x)'] }), '{{char}} nods. {{char}} waves.');
+    assert.equal(L.restoreMacros('สมชายยิ้ม', { charNames: ['สมชาย'] }), '{{char}}ยิ้ม');
+    // A Latin name inside Japanese text, and Latin words around it, still go by word.
+    assert.equal(L.restoreMacros('これはAnnです。The Annual Harvest.', { charNames: ['Ann'] }), 'これは{{char}}です。The Annual Harvest.');
+    assert.equal(L.restoreMacros('Mira smiles. Annual.', { charNames: ['Mira'] }), '{{char}} smiles. Annual.');
+});
+
+test('catalog fields can be macro-restored like the captured ones, so card lines are never lore (re-review Minor 7)', () => {
+    const meta = { name: 'Mira', personality: 'Name: Mira\nAge: 25\nMira is a tall woman who loves the sea and old songs.\nLikes: cats', scenario: '', first_message: 'Hi.' };
+    const macro = (t) => L.restoreMacros(t, { charNames: ['Mira'], userName: 'ZZZZZZ' });
+    const probe = { persona: macro(meta.personality), scenario: '', example: '', firstMessage: 'Hi.' };
+    assert.equal(L.fieldsFromMeta(meta, macro).persona, probe.persona);
+    assert.deepEqual(L.scanInjectedFields({ capture: probe, probe: null, clean: L.fieldsFromMeta(meta, macro) }), []);
+});

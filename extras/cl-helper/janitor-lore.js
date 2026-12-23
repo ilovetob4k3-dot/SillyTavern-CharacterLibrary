@@ -210,11 +210,24 @@ export function extractFirstMessage(payload) {
     return '';
 }
 
-/** A regex matching `name` only where it is not part of a longer word (any script). */
+// Scripts written without spaces between words (and Korean, whose particles attach to the name):
+// a word boundary means nothing there, so a name in them is matched as a plain substring.
+const UNSPACED = String.raw`\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}`;
+const UNSPACED_RE = new RegExp(`[${UNSPACED}]`, 'u');
+// A character that continues a word in a spaced script (Latin, Cyrillic, Greek, ...).
+const SPACED_WORD = String.raw`[[\p{L}\p{M}\p{N}_]--[${UNSPACED}]]`;
+
+/**
+ * A regex matching `name` only where it is not part of a longer word. Each edge of the name is
+ * checked only when that edge is in a spaced script, and only against spaced-script letters, so
+ * "Ann" leaves "Annual" alone but is found in "これはAnnです", and "佐藤美咲" is found in "佐藤美咲は".
+ */
 function wholeName(name) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, (m) => `\\${m}`);
-    const word = '[\\p{L}\\p{M}\\p{N}_]';
-    return new RegExp(`(?<!${word})${escaped}(?!${word})`, 'gu');
+    const escaped = name.replace(/[.*+?^${}()|[\]\\/]/g, (m) => `\\${m}`);
+    const chars = [...name];
+    const left = UNSPACED_RE.test(chars[0]) ? '' : `(?<!${SPACED_WORD})`;
+    const right = UNSPACED_RE.test(chars.at(-1)) ? '' : `(?!${SPACED_WORD})`;
+    return new RegExp(`${left}${escaped}${right}`, 'gv');
 }
 
 /**
@@ -298,10 +311,14 @@ export function fieldsFromPayload(payload, restore = (s) => s) {
     };
 }
 
-/** The clean catalog fields; only meaningful for a public definition. */
-export function fieldsFromMeta(meta) {
+/**
+ * The clean catalog fields; only meaningful for a public definition. `restore` is the same macro
+ * restore the captured fields went through, so a card that writes its name literally compares
+ * line for line instead of every such line reading as injected lore.
+ */
+export function fieldsFromMeta(meta, restore = (s) => s) {
     if (!meta) return null;
-    const str = (v) => (v ?? '').toString();
+    const str = (v) => restore((v ?? '').toString());
     const greetings = [str(meta.first_message), ...(Array.isArray(meta.first_messages) ? meta.first_messages.filter(g => typeof g === 'string') : [])]
         .filter(g => g.trim()).join('\n');
     return {
