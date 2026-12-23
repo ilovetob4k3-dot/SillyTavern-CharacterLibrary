@@ -1918,6 +1918,70 @@ async function performClHelperSelfUpdate(btn) {
 }
 
 /**
+ * The notice under the JanitorAI browser status for accounts an earlier capture left changed
+ * (cl-helper's pendingRestore): what is still changed, that cl-helper puts it back by itself, and
+ * the steps to do it by hand now. Added after `anchor` once, hidden when nothing is pending.
+ * @param {HTMLElement} anchor - the browser status row
+ * @param {Array<{characterId: string, at: number, manual: string[], willRetry?: boolean}>} pending
+ */
+function renderJanitoraiPendingRestore(anchor, pending) {
+    if (!anchor) return;
+    let row = document.getElementById('janitoraiPendingRestoreRow');
+    const list = Array.isArray(pending) ? pending.filter(p => p && Array.isArray(p.manual)) : [];
+    if (!list.length) {
+        row?.classList.add('cl-hidden');
+        return;
+    }
+    if (!row) {
+        row = document.createElement('div');
+        row.id = 'janitoraiPendingRestoreRow';
+        row.className = 'settings-row';
+        anchor.after(row);
+    }
+    const steps = list.flatMap(p => p.manual).filter(Boolean);
+    const when = list.map(p => { try { return new Date(p.at).toLocaleString(); } catch { return ''; } }).filter(Boolean).join(', ');
+    row.innerHTML = '<div class="settings-hint"><i class="fa-solid fa-triangle-exclamation"></i> '
+        + `<strong>An earlier JanitorAI capture left your account changed</strong>${when ? ` (${escapeHtml(when)})` : ''}. `
+        + 'cl-helper puts it back by itself at the next JanitorAI capture or extraction, or after a restart while the browser is signed in to that account. '
+        + 'To put it back by hand now:'
+        + `<ul>${steps.map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ul></div>`;
+    row.classList.remove('cl-hidden');
+}
+
+/** Toast text and type for what /janitorai-managed/stop answered. */
+function janitoraiStopMessage(d) {
+    const n = Number(d?.stopped) || 0;
+    if (!n) return { type: 'success', text: 'Browser stopped.' };
+    const runs = `${n} running extraction${n === 1 ? '' : 's'}`;
+    return d?.cleanupFinished
+        ? { type: 'success', text: `Stopped ${runs} after ${n === 1 ? 'it' : 'they'} put your JanitorAI account back, then the browser.` }
+        : { type: 'warning', text: `Stopped the browser, but ${runs} did not finish putting your JanitorAI account back in time. cl-helper finishes that at its next JanitorAI run; Settings shows what is still changed.` };
+}
+
+/**
+ * The browser's Stop button. Stop waits for running extractions to clean up (up to 90 s), so the
+ * button says it is working, then what it stopped; `after` refreshes the status.
+ */
+async function stopJanitoraiManagedBrowser(btn, after) {
+    const original = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Stopping...';
+    try {
+        const resp = await apiRequest('/plugins/cl-helper/janitorai-managed/stop', 'POST', {});
+        const d = await resp.json().catch(() => null);
+        if (!resp.ok || !d?.ok) throw new Error(d?.error || `HTTP ${resp.status}`);
+        const m = janitoraiStopMessage(d);
+        showToast(m.text, m.type, m.type === 'warning' ? 12000 : 4000);
+    } catch (err) {
+        showToast(`Could not stop the browser: ${err.message}`, 'error');
+    } finally {
+        btn.innerHTML = original;
+        btn.disabled = false;
+        after?.();
+    }
+}
+
+/**
  * Open the Settings modal to a specific nav section. Always routes through the settings BUTTON:
  * its click handler repopulates every credential input from saved settings, and doSaveSettings
  * persists raw input values, so a modal shown any other way risks Save wiping stored tokens.
@@ -4819,11 +4883,14 @@ function setupSettingsModal() {
 
     async function refreshJanitoraiManagedStatus() {
         if (!janitoraiManagedStatusEl) return;
-        if (janitoraiBrowserMode() !== 'managed') return;
+        const managed = janitoraiBrowserMode() === 'managed';
         try {
             const resp = await apiRequest('/plugins/cl-helper/janitorai-managed/status', 'GET');
             const d = await resp.json().catch(() => null);
             if (!d) throw new Error('no answer');
+            // Shown in either browser mode: the account is changed whichever browser did it.
+            renderJanitoraiPendingRestore(janitoraiManagedStatusRow, d.pendingRestore);
+            if (!managed) return;
             const running = !!d.running;
             janitoraiManagedStatusEl.className = `settings-status-badge ${running ? 'active' : 'inactive'}`;
             const label = running
@@ -4834,6 +4901,7 @@ function setupSettingsModal() {
             janitoraiManagedStatusEl.innerHTML = `<i class="fa-solid fa-circle"></i> ${escapeHtml(label)}`;
             if (janitoraiManagedStopBtn) janitoraiManagedStopBtn.disabled = !running;
         } catch {
+            if (!managed) return;
             janitoraiManagedStatusEl.className = 'settings-status-badge inactive';
             janitoraiManagedStatusEl.innerHTML = '<i class="fa-solid fa-circle"></i> cl-helper did not answer';
         }
@@ -4881,7 +4949,7 @@ function setupSettingsModal() {
         setJanitoraiLoginEnabled(ready, ready
             ? ''
             : "Needs a browser endpoint above (JanitorAI's login captcha only runs on their own page).");
-        if (managed) refreshJanitoraiManagedStatus();
+        refreshJanitoraiManagedStatus();
     }
 
     if (janitoraiModeSelect) {
@@ -4917,12 +4985,7 @@ function setupSettingsModal() {
     }
 
     if (janitoraiManagedStopBtn) {
-        janitoraiManagedStopBtn.onclick = async () => {
-            try {
-                await apiRequest('/plugins/cl-helper/janitorai-managed/stop', 'POST', {});
-            } catch { /* status refresh below reports the truth either way */ }
-            refreshJanitoraiManagedStatus();
-        };
+        janitoraiManagedStopBtn.onclick = () => stopJanitoraiManagedBrowser(janitoraiManagedStopBtn, refreshJanitoraiManagedStatus);
     }
 
     if (janitoraiEndpointInput) {
