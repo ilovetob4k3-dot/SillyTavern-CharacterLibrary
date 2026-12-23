@@ -1,6 +1,7 @@
 // cardex's filter sheet: its sections (the approved cardex screen, in order), the tag and author
 // lookups, and the live count. The state logic is cardex-filters.js; the browse view does the wiring.
 
+import CoreAPI from '../../core-api.js';
 import {
     CARDEX_SORTS, CARDEX_SOURCES, CARDEX_KINDS, CARDEX_NSFW, cardexTagSlug,
     fetchCardexTags, fetchCardexAuthors, fetchCardexCount,
@@ -8,11 +9,14 @@ import {
 import { normalizeCardexState, cardexChips, cardexTagName, reduceCardex } from './cardex-filters.js';
 import { tagPlace, orTargets } from '../filter-sheet/tag-groups.js';
 
-/** Debounce for typing into a lookup box, and for the footer's count. Tests set these to 0. */
-export const cardexSheetTiming = { lookupMs: 250, countMs: 250 };
+/** Debounce for typing into a lookup box, for the footer's count and for naming chosen tags. Tests set these to 0. */
+export const cardexSheetTiming = { lookupMs: 250, countMs: 250, namesMs: 300 };
 
 const TAG_KEYS = { inc: 'tags', exc: 'notTags', groups: 'anyTags' };
 const COUNT_CACHE = 50;
+const NAMES_SETTING = 'cardexTagNames'; // [slug, label] pairs, oldest first
+const NAMES_KEPT = 500;
+const NAMES_AT_ONCE = 3;
 
 const FIELDS = [
     { value: 'name', label: 'Name' },
@@ -145,13 +149,93 @@ export function rememberAuthorNames(view, rows, chosen = []) {
     return learnt;
 }
 
-/** A tag's name: cardex's label once a lookup has listed it, else the slug made readable. */
+// ── Names for chosen tags ──
+// A chip shows a slug made readable until cardex names the tag. A chosen slug that neither a lookup
+// this session nor the setting has named is looked up by its readable text (each slug once a session,
+// a few at a time, never holding up a search), and the names of chosen tags are kept in a setting, so
+// a saved or restored search reads well in a later session too.
+
+const naming = { asked: new Set(), queue: [], running: 0, timer: null };
+let kept = { raw: undefined, map: new Map() };
+
+/** The kept names. A list of pairs, not an object, whose number-like keys would not keep their order. */
+function keptNames() {
+    const raw = CoreAPI.getSetting(NAMES_SETTING);
+    if (raw !== kept.raw) {
+        const pairs = Array.isArray(raw) ? raw.filter(p => Array.isArray(p) && typeof p[0] === 'string' && typeof p[1] === 'string') : [];
+        kept = { raw, map: new Map(pairs) };
+    }
+    return kept.map;
+}
+
+/** Adds or refreshes names in the setting, the newest last; the oldest go past NAMES_KEPT. */
+function keepNames(pairs) {
+    const map = new Map(keptNames());
+    let changed = false;
+    for (const [slug, label] of pairs) {
+        if (map.get(slug) === label) continue;
+        map.delete(slug);
+        map.set(slug, label);
+        changed = true;
+    }
+    if (changed) CoreAPI.setSetting(NAMES_SETTING, [...map].slice(-NAMES_KEPT));
+}
+
+async function nameTag(view, slug) {
+    const q = cardexTagName(slug).replace(/-/g, ' ').trim();
+    if (!q) return;
+    try {
+        const { tags } = await fetchCardexTags({ q });
+        const { tagNames } = storeOf(view);
+        for (const t of tags) if (t.label) tagNames.set(t.slug, t.label);
+        const label = tags.find(t => t.slug === slug)?.label;
+        if (!label) return;
+        keepNames([[slug, label]]);
+        view.refreshSheetTop?.(); // the strip, the saved row and an open sheet
+    } catch (err) {
+        console.warn('[cardexSheet] tag name lookup failed:', err);
+    }
+}
+
+function nameQueued(view) {
+    while (naming.running < NAMES_AT_ONCE && naming.queue.length) {
+        naming.running++;
+        nameTag(view, naming.queue.shift()).finally(() => {
+            naming.running--;
+            nameQueued(view);
+        });
+    }
+}
+
+/** Keeps the names of the chosen tags that are known, and looks up the others. */
+function nameChosenTags(view, state) {
+    const s = normalize(state);
+    const { tagNames } = storeOf(view);
+    const known = keptNames();
+    const learnt = [];
+    for (const slug of [...s.tags, ...s.notTags, ...s.anyTags.flat()]) {
+        const label = tagNames.get(slug);
+        if (label) {
+            if (known.get(slug) !== label) learnt.push([slug, label]);
+        } else if (!known.has(slug) && !naming.asked.has(slug)) {
+            naming.asked.add(slug);
+            naming.queue.push(slug);
+        }
+    }
+    if (learnt.length) keepNames(learnt);
+    if (!naming.queue.length) return;
+    clearTimeout(naming.timer);
+    naming.timer = setTimeout(() => nameQueued(view), cardexSheetTiming.namesMs);
+}
+
+/** A tag's name: cardex's label once a lookup or the setting has it, else the slug made readable. */
 function tagLabel(view, slug) {
-    return storeOf(view).tagNames.get(slug) || cardexTagName(slug);
+    return storeOf(view).tagNames.get(slug) || keptNames().get(slug) || cardexTagName(slug);
 }
 
 /** cardex's chips, tags and authors named as cardex lists them rather than by slug or handle. */
 function chips(view, state) {
+    nameChosenTags(view, state);
     const { names } = storeOf(view);
     return cardexChips(state, { tagLabel: (slug) => tagLabel(view, slug) }).map((c) => {
         const name = c.id.startsWith('author:') && names.get(c.id.slice('author:'.length))?.name;
@@ -211,6 +295,7 @@ function scheduleLookup(view, kind, text) {
 
 function lookups(view, state) {
     const L = storeOf(view);
+    nameChosenTags(view, state);
     // the first time the sheet shows them, the most-used tags and authors
     for (const kind of ['tags', 'authors']) {
         if (!L[kind].requested) runLookup(view, kind, lookupText(kind, state._ui?.text?.[kind]));

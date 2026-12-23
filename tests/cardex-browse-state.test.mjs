@@ -54,6 +54,7 @@ const store = { get: (k) => env.store.get(k), set: (k, v) => env.store.set(k, v)
 const tick = () => new Promise(r => setTimeout(r, 30));
 cardexSheetTiming.lookupMs = 0;
 cardexSheetTiming.countMs = 0;
+cardexSheetTiming.namesMs = 0;
 
 const searches = () => requests.filter(u => /\/api\/v1\/search(\?|$)/.test(u));
 const lastSearch = () => searches().at(-1);
@@ -443,4 +444,79 @@ test('Hide forks sits with the Character Library switches that stay as you leave
     assert.ok(!keysOf('Cards').includes('excludeForks'));
     assert.deepEqual(keysOf('Character Library'), ['excludeForks', 'hideOwned', 'hidePossible', 'restoreLast']);
     assert.ok(view.getFeatureKeys().includes('excludeForks'));
+});
+
+const tagChipLabels = (chips) => chips.filter(c => /^(tag|group|notTag):/.test(c.id)).map(c => c.label);
+// name lookups only (a most-used list a previous test left scheduled may land meanwhile)
+const tagRequests = () => requests.filter(u => u.includes('/api/v1/tags?q='));
+
+test('a restored search\'s tags get cardex\'s names, each asked once, and the names are kept in a setting', async () => {
+    const spec = view.getSheetSpec();
+    const WOOD = '\uFE0F-wood-elf';
+    replies.tags = (u) => u.includes('q=wood%20elf&')
+        ? { tags: [{ slug: 'wood', label: 'wood', card_count: 1 }, { slug: WOOD, label: 'Wood Elf', card_count: 7 }], next: null }
+        : { tags: [{ slug: 'something-else', label: 'something else', card_count: 1 }], next: null };
+    const refreshSheetTop = view.refreshSheetTop;
+    let refreshed = 0;
+    view.refreshSheetTop = function () { refreshed++; return refreshSheetTop.call(this); };
+    try {
+        saveSearch(store, CARDEX_ID, 'woodland', { ...fresh(), tags: [WOOD], notTags: ['never-named'] });
+        env.store.set('cardexTagNames', []); // earlier tests' chosen tags were named in their lookups
+        requests.length = 0;
+        view.runSavedSearch('woodland');
+        // the search itself does not wait for the names
+        assert.equal(searches().length, 1);
+        assert.match(view._sheetTopContent().strip, /\+ wood-elf/);
+        refreshed = 0;
+        await tick();
+        assert.deepEqual(tagRequests().sort(), [
+            'https://cardex.zip/api/v1/tags?q=never%20named&limit=50',
+            'https://cardex.zip/api/v1/tags?q=wood%20elf&limit=50',
+        ]);
+        assert.ok(refreshed > 0, 'the strip and an open sheet are redrawn');
+        assert.match(view._sheetTopContent().strip, /\+ Wood Elf/);
+        assert.deepEqual(tagChipLabels(spec.chips(view.getFilterState())), ['+ Wood Elf', '− never-named']);
+        assert.equal(spec.lookups(withUi(view.getFilterState())).tagLabel(WOOD), 'Wood Elf');
+        // only the chosen slug's own row is kept, and a slug cardex did not list is not asked again
+        assert.deepEqual(env.store.get('cardexTagNames'), [[WOOD, 'Wood Elf']]);
+        await tick();
+        assert.equal(tagRequests().length, 2);
+    } finally {
+        view.refreshSheetTop = refreshSheetTop;
+    }
+});
+
+test('a tag named in the setting (an earlier session) shows that name without asking cardex', async () => {
+    const spec = view.getSheetSpec();
+    env.store.set('cardexTagNames', [['\uFE0F-sea-elf', 'Sea Elf']]);
+    requests.length = 0;
+    assert.deepEqual(tagChipLabels(spec.chips({ ...fresh(), anyTags: [['\uFE0F-sea-elf', 'merfolk-names-x']] })), ['Any of Sea Elf or merfolk-names-x']);
+    await tick();
+    assert.deepEqual(tagRequests(), ['https://cardex.zip/api/v1/tags?q=merfolk%20names%20x&limit=50']);
+});
+
+test('tag names: at most 3 asked at a time, and the setting keeps the newest 500', async () => {
+    const spec = view.getSheetSpec();
+    const slugs = ['cap-a', 'cap-b', 'cap-c', 'cap-d', 'cap-e'];
+    replies.tags = (u) => {
+        const slug = slugs.find(s => u.includes(`q=${s.replace('-', '%20')}&`));
+        return { tags: slug ? [{ slug, label: slug.toUpperCase(), card_count: 1 }] : [], next: null };
+    };
+    env.store.set('cardexTagNames', Array.from({ length: 500 }, (_, i) => [`old-${i}`, `Old ${i}`]));
+    const releases = slugs.map(s => hold(u => u.includes(`q=${s.replace('-', '%20')}&`)));
+    requests.length = 0;
+    spec.chips({ ...fresh(), tags: slugs });
+    await tick();
+    assert.equal(tagRequests().length, 3);
+    releases[0]();
+    await tick();
+    assert.equal(tagRequests().length, 4);
+    releases.slice(1).forEach(r => r());
+    await tick();
+    assert.equal(tagRequests().length, 5);
+    const kept = env.store.get('cardexTagNames');
+    assert.equal(kept.length, 500);
+    assert.deepEqual(kept.slice(-5).map(([s]) => s).sort(), slugs);
+    assert.deepEqual(kept[0], ['old-5', 'Old 5'], 'the oldest go first');
+    assert.deepEqual(tagChipLabels(spec.chips({ ...fresh(), tags: slugs })), slugs.map(s => `+ ${s.toUpperCase()}`));
 });
