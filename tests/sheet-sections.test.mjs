@@ -282,3 +282,49 @@ test('every label and value is escaped', () => {
 test('an unknown section type is an error', () => {
     assert.throws(() => one({ type: 'nope' }), /nope/);
 });
+
+test('dotted keys read by path, and data-key keeps the dots', () => {
+    const state = { must: { music: true, q: 'deep', sort: 'b', fields: ['name'], mode: 'x', inc: ['chub'], exc: ['risuai'], when: { preset: 'custom', from: '2026-01-02', to: '' }, who: ['chub/ann'], whoMode: 'exclude', tags: ['elf'] } };
+    const o = [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }];
+    const sw = one({ type: 'switches', items: [{ key: 'must.music', label: 'Music' }] }, state);
+    assert.match(tagOf(sw, 'data-key="must.music"'), /aria-checked="true"/);
+    assert.match(tagOf(one({ type: 'chipToggles', items: [{ key: 'must.music', label: 'Music' }] }, state), 'data-key="must.music"'), /aria-pressed="true"/);
+    assert.match(tagOf(one({ type: 'search', key: 'must.q', placeholder: '' }, state), '<input'), /data-key="must.q" value="deep"/);
+    assert.match(tagOf(one({ type: 'segmented', key: 'must.sort', options: o }, state), 'data-value="b"'), /aria-pressed="true"/);
+    assert.match(tagOf(one({ type: 'select', key: 'must.sort', label: 'S', options: o }, state), 'value="b"'), / selected/);
+    assert.match(tagOf(one({ type: 'checkChips', key: 'must.fields', options: [{ value: 'name', label: 'Name' }] }, state), 'data-value="name"'), /aria-pressed="true"/);
+    const inc = one({ ...sources, key: 'must.inc', notKey: 'must.exc', extra: [{ key: 'must.music', label: 'M', enabled: () => true }] }, state);
+    assert.match(tagOf(inc, 'data-value="chub"'), /aria-checked="true"/);
+    assert.match(tagOf(inc, 'data-value="risuai"'), /fs-check--other/);
+    assert.match(tagOf(inc, 'data-key="must.music"'), /aria-checked="true"/);
+    assert.match(tagOf(one({ ...dates, key: 'must.when' }, state), 'data-part="from"'), /value="2026-01-02"/);
+    const author = one({ type: 'authorPicker', key: 'must.who', modeKey: 'must.whoMode' }, state);
+    assert.match(text(author), /Not by 1 author/);
+    assert.match(text(one({ type: 'tagPicker', inc: 'must.tags', exc: 'must.none', groups: 'must.none' }, state)), /\+ elf/);
+    // a missing branch is just empty
+    assert.match(tagOf(one({ type: 'switches', items: [{ key: 'no.such', label: 'N' }] }), 'data-key="no.such"'), /aria-checked="false"/);
+});
+
+test('select: shown() overrides which value is selected', () => {
+    const section = { type: 'select', key: 'sort', label: 'Sort by', options: [{ value: 'name', label: 'Name' }, { value: 'relevance', label: 'Relevance' }], shown: s => s.mode === 'semantic' ? 'relevance' : s.sort };
+    const html = one(section, { sort: 'name', mode: 'semantic' });
+    assert.match(tagOf(html, 'value="relevance"'), / selected/);
+    assert.doesNotMatch(tagOf(html, 'value="name"'), / selected/);
+    assert.match(tagOf(one(section, { sort: 'name' }), 'value="name"'), / selected/);
+});
+
+test('includeExclude: collapsible shows its body only when open', () => {
+    const section = { ...sources, collapsible: true };
+    const shut = one(section, {});
+    assert.match(tagOf(shut, 'data-fs-action="uiToggle"'), /data-key="source".*aria-expanded="false"/);
+    assert.match(text(shut), /All sources/);
+    assert.doesNotMatch(shut, /data-fs-action="source"|Include: cards/);
+    const open = one(section, { source: ['chub', 'wyvern'], notSource: ['risuai'], _ui: { open: { source: true } } });
+    assert.match(tagOf(open, 'data-fs-action="uiToggle"'), /aria-expanded="true"/);
+    assert.match(text(open), /Sources · 2 included, 1 excluded/);
+    assert.equal(tags(open, 'data-op="toggle"').length, 3);
+    assert.match(text(one(section, { notSource: ['risuai'] })), /Sources · 1 excluded/);
+    assert.match(text(one(section, { source: ['chub'] })), /Sources · 1 included(?!,)/);
+    // not collapsible: no header button, body always there
+    assert.doesNotMatch(one(sources, {}), /uiToggle/);
+});

@@ -1,6 +1,7 @@
 // Section markup for the shared filter sheet. Pure (node-testable): state and lookups in, HTML out.
 // The sheet controller turns each control's data-fs-* attributes into an action.
-// state._ui holds what is on screen only (never saved): orOpen, mode[key], text[key].
+// A state key may be a dotted path ('must.playbooks').
+// state._ui holds what is on screen only (never saved): orOpen, open[key], mode[key], text[key].
 
 import { esc } from './sheet-model.js';
 
@@ -9,6 +10,7 @@ const SOURCES_HELP = 'The sites a card is listed on. Include: cards on any of th
 const SOURCES_NOTE = 'Chub’s verified and recommended marks work when Chub is the only site included.';
 const XMARK = '<i class="fa-solid fa-xmark"></i>';
 
+const getPath = (state, key) => String(key).split('.').reduce((at, part) => at?.[part], state);
 const uiText = (state, key) => state._ui?.text?.[key] ?? '';
 const uiMode = (state, key, fallback) => state._ui?.mode?.[key] ?? fallback;
 const count = (n) => n == null ? '' : Number(n).toLocaleString('en-US');
@@ -37,7 +39,7 @@ const removable = (cls, label, removeLabel, attrs) =>
     `<span class="${cls}">${label}${button('fs-chip-x', attrs, XMARK, ` aria-label="${esc(removeLabel)}"`)}</span>`;
 
 function search({ key, placeholder }, state) {
-    const value = state[key] ?? '';
+    const value = getPath(state, key) ?? '';
     return section('search',
         `<label class="fs-label" for="fs-search-${esc(key)}">Search</label><div class="fs-search-box">`
         + `<input type="text" id="fs-search-${esc(key)}" class="fs-input"${data({ fsAction: 'set', key })} value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off">`
@@ -47,7 +49,7 @@ function search({ key, placeholder }, state) {
 
 function segmented({ key, options, help }, state) {
     return section('segmented', '<div class="fs-segmented">' + options.map(o =>
-        button('fs-segment', { fsAction: 'set', key, value: o.value }, esc(o.label), ` aria-pressed="${String(state[key]) === String(o.value)}"`),
+        button('fs-segment', { fsAction: 'set', key, value: o.value }, esc(o.label), ` aria-pressed="${String(getPath(state, key)) === String(o.value)}"`),
     ).join('') + '</div>' + line('fs-help', help?.(state)));
 }
 
@@ -57,14 +59,14 @@ const selectBox = (label, attrs, options, value, disabled) =>
     + options.map(o => `<option value="${esc(o.value)}"${String(o.value) === String(value) ? ' selected' : ''}>${esc(o.label)}</option>`).join('')
     + '</select></label>';
 
-function select({ key, label, options, help, disabled, note }, state) {
-    return section('select', selectBox(label, { fsAction: 'set', key }, options, state[key], disabled?.(state))
+function select({ key, label, options, help, disabled, note, shown }, state) {
+    return section('select', selectBox(label, { fsAction: 'set', key }, options, shown ? shown(state) : getPath(state, key), disabled?.(state))
         + line('fs-help', help?.(state)) + line('fs-note', note?.(state)));
 }
 
 function switches({ items }, state) {
     return section('switches', items.map(({ key, label, hint }) =>
-        `<button type="button" class="fs-switch" role="switch" aria-checked="${!!state[key]}"${data({ fsAction: 'toggle', key })}>`
+        `<button type="button" class="fs-switch" role="switch" aria-checked="${!!getPath(state, key)}"${data({ fsAction: 'toggle', key })}>`
         + `<span class="fs-switch-text"><span class="fs-switch-label">${esc(label)}</span>`
         + (hint ? ` <span class="fs-switch-hint">${esc(hint)}</span>` : '')
         + '</span><span class="fs-switch-track" aria-hidden="true"><span class="fs-switch-knob"></span></span></button>',
@@ -76,11 +78,11 @@ const toggleChip = (attrs, label, pressed, disabled) =>
 
 function chipToggles({ items }, state) {
     return section('chipToggles', '<div class="fs-chips">' + items.map(({ key, label }) =>
-        toggleChip({ fsAction: 'toggle', key }, label, !!state[key])).join('') + '</div>');
+        toggleChip({ fsAction: 'toggle', key }, label, !!getPath(state, key))).join('') + '</div>');
 }
 
 function checkChips({ key, options, disabled }, state) {
-    const chosen = state[key] || [];
+    const chosen = getPath(state, key) || [];
     const off = !!disabled?.(state);
     return section('checkChips', '<div class="fs-chips">' + options.map(o =>
         toggleChip({ fsAction: 'toggle', key, value: o.value }, o.label, chosen.includes(o.value), off)).join('') + '</div>');
@@ -109,7 +111,7 @@ function triList({ tabs, rowsKey, placeholder }, state, lookups) {
 }
 
 function tagChosen({ inc, exc, groups }, state) {
-    const groupChips = (state[groups] || []).map((members, i) =>
+    const groupChips = (getPath(state, groups) || []).map((members, i) =>
         '<span class="fs-chip fs-chip--include fs-chip--group"><span class="fs-group-lead">Any of</span> '
         + members.map((tag, n) => (n ? ' <span class="fs-group-or">or</span> ' : '')
             + removable('fs-group-member', esc(tag), `Take ${tag} out of this group`, { fsAction: 'tag', op: 'ungroup', tag })).join('')
@@ -119,8 +121,8 @@ function tagChosen({ inc, exc, groups }, state) {
         removable(`fs-chip fs-chip--${tone}`, `${mark} ${esc(tag)}`, `Remove ${mark} ${tag}`, { fsAction: 'tag', op, tag });
     const all = [
         ...groupChips,
-        ...(state[inc] || []).map(t => single(t, 'plus', '+', 'include')),
-        ...(state[exc] || []).map(t => single(t, 'minus', '−', 'exclude')),
+        ...(getPath(state, inc) || []).map(t => single(t, 'plus', '+', 'include')),
+        ...(getPath(state, exc) || []).map(t => single(t, 'minus', '−', 'exclude')),
     ];
     return all.length ? `<div class="fs-chips">${all.join('')}</div>` : '';
 }
@@ -165,9 +167,9 @@ function tagPicker(spec, state, lookups) {
 }
 
 function authorPicker({ key, modeKey }, state, lookups) {
-    const chosen = state[key] || [];
+    const chosen = getPath(state, key) || [];
     const rows = lookups.authors || [];
-    const exclude = state[modeKey] === 'exclude';
+    const exclude = getPath(state, modeKey) === 'exclude';
     const n = chosen.length;
     const summary = n ? `${exclude ? 'Not by' : 'By'} ${n} author${n === 1 ? '' : 's'}` : 'Any author';
     const placeholder = exclude
@@ -199,9 +201,9 @@ function authorPicker({ key, modeKey }, state, lookups) {
         + (n >= MAX_AUTHORS ? '<div class="fs-note">At most 20 authors.</div>' : ''));
 }
 
-function includeExclude({ key, notKey, options, extra, help = SOURCES_HELP, extraNote = SOURCES_NOTE }, state) {
-    const inc = state[key] || [];
-    const exc = state[notKey] || [];
+function includeExclude({ key, notKey, options, extra, help = SOURCES_HELP, extraNote = SOURCES_NOTE, collapsible }, state) {
+    const inc = getPath(state, key) || [];
+    const exc = getPath(state, notKey) || [];
     const mode = uiMode(state, key, 'in');
     const [mine, other] = mode === 'out' ? [exc, inc] : [inc, exc];
     const tab = (value, label, n) => button('fs-segment', { fsAction: 'source', op: 'mode', key, value },
@@ -210,10 +212,15 @@ function includeExclude({ key, notKey, options, extra, help = SOURCES_HELP, extr
     const extras = (extra || []).map(x => {
         const enabled = !!x.enabled(state);
         return check(`fs-check${enabled ? '' : ' fs-check--disabled'}`, { fsAction: 'toggle', key: x.key },
-            { checked: enabled && !!state[x.key], label: x.label }, enabled ? '' : ' aria-disabled="true"');
+            { checked: enabled && !!getPath(state, x.key), label: x.label }, enabled ? '' : ' aria-disabled="true"');
     }).join('');
-    return section('includeExclude',
-        `<div class="fs-title">${summary ? `Sources · ${summary}` : 'All sources'}</div>`
+    const heading = summary ? `Sources · ${summary}` : 'All sources';
+    const open = !collapsible || !!state._ui?.open?.[key];
+    const header = collapsible
+        ? button('fs-collapse', { fsAction: 'uiToggle', key }, esc(heading), ` aria-expanded="${open}"`)
+        : `<div class="fs-title">${heading}</div>`;
+    if (!open) return section('includeExclude', header);
+    return section('includeExclude', header
         + line('fs-help', help)
         + '<div class="fs-segmented" role="radiogroup" aria-label="Edit which list">'
         + tab('in', 'Include', inc.length) + tab('out', 'Exclude', exc.length) + '</div>'
@@ -225,7 +232,7 @@ function includeExclude({ key, notKey, options, extra, help = SOURCES_HELP, extr
 }
 
 function dateRange({ key, label, presets }, state) {
-    const { preset = 'any', from = '', to = '' } = state[key] || {};
+    const { preset = 'any', from = '', to = '' } = getPath(state, key) || {};
     const input = (part, name, value) => `<label class="fs-field"><span class="fs-label">${name}</span>`
         + `<input type="date" class="fs-input"${data({ fsAction: 'date', key, part })} value="${esc(value)}"></label>`;
     return section('dateRange', selectBox(label, { fsAction: 'date', key, part: 'preset' }, presets, preset)
