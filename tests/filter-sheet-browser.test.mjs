@@ -197,3 +197,82 @@ test("a chip's ✕ that removes its chip hands focus to the same control in the 
     const r = await page.evaluate(() => ({ tags: sheet.state.tags, inSheet: !!document.activeElement.closest('.fs-panel') }));
     assert.deepEqual(r, { tags: [], inSheet: true });
 });
+
+test('phone: Back closes the sheet and commits; opening it pushed a guard', { skip: missing }, async () => {
+    const page = await openPhone();
+    const r = await page.evaluate(async () => {
+        const overlay = document.getElementById('tSheet');
+        const openCls = overlay.className;
+        sheet._dispatch({ type: 'set', key: 'q', value: 'phone' });
+        const before = { open: window.clHasOpenLayer(), hash: location.hash };
+        const closed = window.clCloseTopLayer(); // CL's Tier 2.5 slides it down, then hides it
+        await new Promise(res => setTimeout(res, 400));
+        return { openCls, before, closed, isOpen: sheet.isOpen(), commits: commits.map(c => c.q), gone: !document.getElementById('tSheet') };
+    });
+    assert.deepEqual(r, {
+        openCls: 'mobile-sheet-overlay', before: { open: true, hash: r.before.hash }, closed: true,
+        isOpen: false, commits: ['phone'], gone: true,
+    });
+    assert.match(r.before.hash, /^#g\d+$/, 'opening the sheet pushed a guard');
+    assert.deepEqual(page.errors, []);
+});
+
+test('phone: an overlay hidden by other code closes the sheet with commit', { skip: missing }, async () => {
+    const page = await openPhone();
+    const r = await page.evaluate(async () => {
+        sheet._dispatch({ type: 'set', key: 'q', value: 'hidden' });
+        document.getElementById('tSheet').classList.add('hidden');
+        await new Promise(res => setTimeout(res, 20));
+        return { isOpen: sheet.isOpen(), commits: commits.map(c => c.q) };
+    });
+    assert.deepEqual(r, { isOpen: false, commits: ['hidden'] });
+});
+
+test('phone: while Back slides the sheet out, the sheet has committed and the next Back goes to the layer below', { skip: missing }, async () => {
+    const page = await openPhone();
+    const r = await page.evaluate(async () => {
+        const below = document.createElement('div');
+        below.className = 'dropdown-menu';
+        below.dataset.mobileRelocated = '1';
+        document.body.insertBefore(below, document.body.firstChild); // a Tags panel the sheet was opened over
+        sheet._dispatch({ type: 'set', key: 'q', value: 'phone' });
+        const first = window.clCloseTopLayer();
+        await new Promise(res => setTimeout(res, 20)); // well inside the 300 ms slide-out
+        const mid = { isOpen: sheet.isOpen(), commits: commits.map(c => c.q) };
+        const second = window.clCloseTopLayer();
+        return { first, mid, second, belowClosed: below.classList.contains('hidden') };
+    });
+    assert.deepEqual(r, { first: true, mid: { isOpen: false, commits: ['phone'] }, second: true, belowClosed: true });
+    await sleep(400);
+    assert.equal(await page.$('#tSheet'), null);
+});
+
+test('phone: once Show results is tapped the sheet is no longer an open layer, though it is still sliding out', { skip: missing }, async () => {
+    const page = await openPhone();
+    await page.tap('.fs-show');
+    const r = await page.evaluate(() => {
+        const overlay = document.getElementById('tSheet');
+        return {
+            countsOpen: !!document.querySelector('.mobile-sheet-overlay:not(.hidden)'),
+            hasOpen: window.clHasOpenLayer(),
+            backClosed: window.clCloseTopLayer(),
+            drawn: getComputedStyle(overlay).display !== 'none',
+            sliding: !overlay.querySelector('.mobile-sheet').classList.contains('open'),
+        };
+    });
+    assert.deepEqual(r, { countsOpen: false, hasOpen: false, backClosed: false, drawn: true, sliding: true });
+    await sleep(400);
+    assert.equal(await page.$('#tSheet'), null);
+});
+
+test('wide panel: closing hides the overlay at once and keeps it drawn while it slides out', { skip: missing }, async () => {
+    const page = await openDesktop();
+    await page.click('.fs-show');
+    const r = await page.evaluate(() => {
+        const overlay = document.getElementById('tSheet');
+        return { hidden: overlay.classList.contains('hidden'), drawn: getComputedStyle(overlay).display !== 'none' };
+    });
+    assert.deepEqual(r, { hidden: true, drawn: true });
+    await sleep(400);
+    assert.equal(await page.$('#tSheet'), null);
+});

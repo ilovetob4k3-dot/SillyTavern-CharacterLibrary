@@ -252,11 +252,15 @@ export class FilterSheet {
         requestAnimationFrame(() => { if (this._els === els) sheet.classList.add('open'); });
 
         if (phone) {
-            // Android back hides the overlay itself, without calling any close function.
-            els.observer = new MutationObserver(() => {
-                if (overlay.classList.contains('hidden')) this.close(true);
+            // Android back closes the sheet itself, without calling any close function: CL's Back stack
+            // takes .open off the sheet to slide it down and hides the overlay 300 ms later. Close on
+            // the first of the two, so a second Back during the slide-out goes to the layer below.
+            const slidDown = (r) => r.target === sheet && /(^|\s)open(\s|$)/.test(r.oldValue || '') && !sheet.classList.contains('open');
+            els.observer = new MutationObserver((records) => {
+                if (overlay.classList.contains('hidden') || records.some(slidDown)) this.close(true);
             });
             els.observer.observe(overlay, { attributes: true, attributeFilter: ['class'] });
+            els.observer.observe(sheet, { attributes: true, attributeFilter: ['class'], attributeOldValue: true });
             window.pushOverlayGuard?.();
         }
     }
@@ -270,7 +274,9 @@ export class FilterSheet {
         document.removeEventListener('keydown', els.onPageKey);
         if (els.overlay.contains(document.activeElement)) document.activeElement.blur();
         els.sheet.classList.remove('open');
-        els.overlay.classList.add('fs-closing');
+        // hidden at once, so CL's Back stack no longer counts the sheet as open; CSS keeps it drawn
+        // while it slides out
+        els.overlay.classList.add('fs-closing', 'hidden');
         setTimeout(() => els.overlay.remove(), CLOSE_MS);
         const { normalize, onCommit } = this.opts;
         const current = saved(this._state);
