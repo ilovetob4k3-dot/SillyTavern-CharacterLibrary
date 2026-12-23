@@ -3,6 +3,7 @@
 
 import CoreAPI from '../../core-api.js';
 import { esc } from './sheet-model.js';
+import { isEscape } from './filter-sheet.js';
 
 const UNDO_MS = 6000;
 
@@ -126,7 +127,7 @@ function buildMenu(view, title, anchor) {
     backdrop.addEventListener('pointerdown', () => { pressed = true; });
     backdrop.addEventListener('click', () => { if (pressed) closeSavedMenu(view); });
     overlay.addEventListener('keydown', (e) => {
-        if (e.key !== 'Escape') return;
+        if (!isEscape(e)) return; // an IME's Escape only cancels what is being composed
         e.stopPropagation();
         closeSavedMenu(view);
     });
