@@ -133,7 +133,10 @@ confirmed live before it ships, see Verification):
 - Creators: All, Followed, Not followed → `creator_follow_filter`. Needs a signed-in Saucepan session;
   hidden when CL has none.
 - Tags & fandoms: Tags / Fandoms tabs, search, tri-state rows (include → exclude → off), and a
-  "Match all included" switch → `match_all_tags` / `match_all_fandom_tags`.
+  "Match all included" switch. Tags go as Saucepan's own site sends them:
+  - `cnf_tags`, groups of tags where a card must match one tag from each group;
+  - match all = one group per tag, match any = one group holding them all;
+  - fandoms use `match_all_fandom_tags`.
 - Character Library: Hide owned, Hide possible matches, Custom providers allowed. These keep their
   "stay as you leave them" behaviour from the first release.
 
