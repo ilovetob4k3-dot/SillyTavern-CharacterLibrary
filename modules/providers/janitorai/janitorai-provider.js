@@ -30,11 +30,13 @@ import {
     hasScriptLorebook,
     loreProgressText,
 } from './janitorai-api.js';
-import { buildClosedLoreEntries } from './janitorai-lore-build.js';
+import { buildClosedLoreEntries, captureIncomplete, closedLoreReport } from './janitorai-lore-build.js';
 
 /**
  * Appends recovered lorebook entries to the card's embedded book (creating it when the card had
- * only private books), renumbering ids so they stay unique.
+ * only private books). Every id in the merged book ends up a unique whole number: SillyTavern keys
+ * imported entries by id, so two entries sharing one (two public books that each count from 0)
+ * would leave only one of them.
  */
 function attachClosedLore(card, entries, name) {
     if (!entries.length) return;
@@ -47,8 +49,15 @@ function attachClosedLore(card, entries, name) {
         extensions: {},
         entries: [],
     };
-    let id = book.entries.reduce((m, e) => Math.max(m, typeof e.id === 'number' ? e.id : -1), -1) + 1;
-    for (const e of entries) book.entries.push({ ...e, id: id++ });
+    const used = new Set();
+    const clashing = [];
+    for (const e of book.entries) {
+        if (Number.isInteger(e.id) && e.id >= 0 && !used.has(e.id)) used.add(e.id);
+        else clashing.push(e);
+    }
+    let next = used.size ? Math.max(...used) + 1 : 0;
+    for (const e of clashing) e.id = next++;
+    for (const e of entries) book.entries.push({ ...e, id: next++ });
     card.data.character_book = book;
 }
 
@@ -457,6 +466,7 @@ class JanitoraiProvider extends ProviderBase {
                     signal: options?.signal,
                 });
                 attachClosedLore(characterCard, built.entries, characterCard.data.name);
+                const incomplete = captureIncomplete(loreCapture.lorebook);
                 characterCard.data.extensions.janitorai = {
                     ...(characterCard.data.extensions.janitorai || {}),
                     closedLore: {
@@ -464,13 +474,17 @@ class JanitoraiProvider extends ProviderBase {
                         entries: built.entries.length,
                         rebuilt: built.mode,
                         passes: loreCapture.lorebook?.passes || 0,
+                        // The capture verbatim: whatever the rebuild made of it, the text is kept.
+                        raw: built.raw || undefined,
+                        coverage: built.coverage === undefined ? undefined : Math.round(built.coverage * 100) / 100,
+                        missed: built.missed || undefined,
+                        scripts: built.scripts.length ? built.scripts : undefined,
+                        incomplete: incomplete.length ? incomplete : undefined,
                         error: built.error || undefined,
                     },
                 };
-                if (built.error) api?.showToast?.(`Lorebook: ${built.error}`, 'warning', 8000);
-                else if (built.entries.length) {
-                    api?.showToast?.(`Recovered ${built.entries.length} lorebook entr${built.entries.length === 1 ? 'y' : 'ies'}${built.mode === 'raw' ? ' (raw, switched off: add keys to use them)' : ''}`, 'success', 6000);
-                }
+                const report = closedLoreReport(built, loreCapture.lorebook, { expectedClosed: hasClosedLorebook(detail) });
+                if (report) api?.showToast?.(report.message, report.type, report.type === 'success' ? 6000 : 10000);
             } else if (loreError) {
                 characterCard.data.extensions.janitorai = { ...(characterCard.data.extensions.janitorai || {}), closedLore: { error: loreError } };
             }

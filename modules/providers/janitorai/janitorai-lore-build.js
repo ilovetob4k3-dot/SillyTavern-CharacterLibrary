@@ -246,17 +246,57 @@ export function rawEntries(text) {
     return splitBlocks(text).map((content, i) => ({ comment: `Recovered entry ${i + 1} (add keys)`, key: [], content, enabled: false }));
 }
 
+// Coverage is measured on words, so reordering, retitling and re-splitting cost nothing, while an
+// entry the model left out or cut short shows up as words that never came back.
+const wordsOf = (t) => String(t || '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+
+function countWords(texts) {
+    const counts = new Map();
+    for (const t of texts) for (const w of wordsOf(t)) counts.set(w, (counts.get(w) || 0) + 1);
+    return counts;
+}
+
+/** Share (0..1) of the captured text's words that the entries give back. */
+export function textCoverage(text, entries) {
+    const want = countWords([text]);
+    const have = countWords(entries.map(e => `${e.comment || ''} ${e.content || ''}`));
+    let total = 0;
+    let covered = 0;
+    for (const [w, n] of want) { total += n; covered += Math.min(n, have.get(w) || 0); }
+    return total ? covered / total : 1;
+}
+
+/** Below this the rebuild clearly lost text (a faithful one loses only headings and punctuation). */
+const COVERAGE_WARN = 0.85;
+
+/** The captured blocks most of whose distinct words appear in no entry: left out or cut short. */
+function missedBlocks(text, entries) {
+    const have = countWords(entries.map(e => `${e.comment || ''} ${e.content || ''}`));
+    return splitBlocks(text).filter((block) => {
+        const distinct = [...new Set(wordsOf(block))];
+        if (!distinct.length) return false;
+        return distinct.filter(w => have.has(w)).length / distinct.length < 0.5;
+    });
+}
+
 /**
  * Builds the closed-lorebook entries for an imported card, and the advanced (JavaScript) books'
  * entries. Rebuilds with the LLM when the setting allows; falls back to raw, switched-off entries.
- * @returns {Promise<{entries: Object[], mode: string, error?: string}>}
+ * Nothing captured is lost: `raw` is the captured text verbatim, every script book's source comes
+ * back in `scripts`, blocks a rebuild left out are added switched off, and a script book that is
+ * not converted is kept as one switched-off entry holding its source.
+ * @returns {Promise<{entries: Object[], mode: string, error?: string, raw: string, coverage?: number,
+ *   missed: number, scripts: Array<{title: string, description: string, source: string, converted: boolean}>}>}
  */
 export async function buildClosedLoreEntries(capture, { onProgress, signal } = {}) {
     const useLlm = CoreAPI.getSetting('janitoraiLoreRebuild') !== false;
     const context = { ...(capture?.context || {}), extra: CoreAPI.getSetting('janitoraiLoreExtra') || '' };
     const entries = [];
     const errors = [];
+    const scripts = [];
     let mode = 'none';
+    let coverage;
+    let missed = 0;
     const text = capture?.lorebook?.text || '';
     let nextId = 0;
     const add = (list, tag, rawDisabled = false) => {
@@ -266,18 +306,31 @@ export async function buildClosedLoreEntries(capture, { onProgress, signal } = {
             if (e.content) entries.push(e);
         }
     };
+    const keepSource = (book) => add([{
+        comment: `Script lorebook "${book.title || 'Untitled'}" (JavaScript source, not converted)`,
+        key: [], content: book.jsSource, enabled: false,
+    }], `script-source:${book.title || ''}`, true);
 
     if (text.trim()) {
         if (useLlm) {
             try {
-                add(await rebuildWithLlm(text, context, {
+                const rebuilt = await rebuildWithLlm(text, context, {
                     onProgress: (d, t) => onProgress?.(`Rebuilding the closed lorebook with your LLM (${Math.min(d + 1, t)}/${t})...`),
                     signal,
-                }), 'closed');
+                });
+                const before = entries.length;
+                add(rebuilt, 'closed');
                 mode = 'llm';
+                const closed = entries.slice(before);
+                coverage = textCoverage(text, closed);
+                if (coverage < COVERAGE_WARN) {
+                    const left = missedBlocks(text, closed);
+                    missed = left.length;
+                    add(left.map((content, i) => ({ comment: `Left out by the rebuild ${i + 1} (add keys)`, key: [], content })), 'closed-missed', true);
+                }
             } catch (e) {
                 if (e?.cancelled) throw e;
-                errors.push(`closed lorebook: ${e.message}`);
+                errors.push(`the rebuild failed (${e.message}), so the captured text was kept as switched-off entries: add keys to use them`);
                 add(rawEntries(text), 'closed-raw', true);
                 mode = 'raw';
             }
@@ -289,15 +342,67 @@ export async function buildClosedLoreEntries(capture, { onProgress, signal } = {
 
     for (const book of (capture?.books || [])) {
         if (!book?.jsSource) continue;
-        if (!useLlm) { errors.push(`"${book.title}" is a script lorebook; turn on the LLM rebuild to convert it`); continue; }
+        const kept = { title: String(book.title || ''), description: String(book.description || ''), source: String(book.jsSource), converted: false };
+        scripts.push(kept);
+        if (!useLlm) {
+            errors.push(`"${kept.title}" is a script lorebook: its source is kept as a switched-off entry; turn on the LLM rebuild to convert it`);
+            keepSource(book);
+            continue;
+        }
         try {
             onProgress?.(`Converting the "${book.title}" script lorebook with your LLM...`);
             add(await rebuildWithLlm(book.jsSource, { ...context, lorebookDescs: book.description || '' }, { fromJs: true, signal }), `script:${book.title}`);
+            kept.converted = true;
             if (mode === 'none') mode = 'llm';
         } catch (e) {
             if (e?.cancelled) throw e;
-            errors.push(`"${book.title}": ${e.message}`);
+            errors.push(`"${kept.title}" could not be converted (${e.message}); its source is kept as a switched-off entry`);
+            keepSource(book);
         }
     }
-    return { entries, mode, error: errors.join('; ') || undefined };
+    return { entries, mode, error: errors.join('; ') || undefined, raw: text, coverage, missed, scripts };
+}
+
+/** cl-helper 1.14+: why a capture may hold less than the book. Absent from older cl-helper. */
+export function captureIncomplete(lorebook) {
+    return (Array.isArray(lorebook?.incomplete) ? lorebook.incomplete : [])
+        .filter(x => x && typeof x === 'object')
+        .map(x => ({ reason: String(x.reason || ''), detail: String(x.detail || x.reason || '') }));
+}
+
+/**
+ * The import's one message about the closed lorebook.
+ * @param {Object} built - buildClosedLoreEntries' result
+ * @param {Object} lorebook - the capture's lorebook object
+ * @param {{expectedClosed: boolean}} opts - the card has a closed lorebook (not just a script one)
+ * @returns {{type: string, message: string}|null}
+ */
+export function closedLoreReport(built, lorebook, { expectedClosed = false } = {}) {
+    const incomplete = captureIncomplete(lorebook);
+    const why = incomplete.length ? `The capture is incomplete: ${incomplete.map(x => x.detail).join('; ')}.` : '';
+    const n = built.entries.length;
+    if (expectedClosed && !String(built.raw || '').trim()) {
+        const message = ['Lorebook: the capture fired none of the closed lorebook\'s entries, so it is not in the card.',
+            why,
+            'Entries fire on their trigger words: add names or places from the lorebook under Settings > Online > JanitorAI > Extra trigger words (or add the greetings or lorebook descriptions to the trigger message there), then import again.',
+            built.error ? `Also: ${built.error}.` : ''].filter(Boolean).join(' ');
+        return { type: built.error ? 'warning' : 'info', message };
+    }
+    const issues = [];
+    if (built.coverage !== undefined && built.coverage < COVERAGE_WARN) {
+        const pct = Math.round(built.coverage * 100);
+        issues.push(built.missed
+            ? `your model's entries cover only about ${pct}% of the captured text, so the ${built.missed} block${built.missed === 1 ? '' : 's'} it left out ${built.missed === 1 ? 'was' : 'were'} added switched off`
+            : `your model's entries cover only about ${pct}% of the captured text; the full capture is kept with the card`);
+    }
+    if (built.error) issues.push(built.error);
+    if (!issues.length && !why) {
+        if (!n) return null;
+        return { type: 'success', message: `Recovered ${n} lorebook entr${n === 1 ? 'y' : 'ies'}${built.mode === 'raw' ? ' (raw, switched off: add keys to use them)' : ''}` };
+    }
+    const on = built.entries.filter(e => e.enabled !== false).length;
+    const off = n - on;
+    const counts = `Lorebook: ${on} entr${on === 1 ? 'y' : 'ies'} on${off ? `, ${off} switched off` : ''}.`;
+    const said = issues.join('; ');
+    return { type: 'warning', message: [counts, said ? `${said[0].toUpperCase()}${said.slice(1)}.` : '', why].filter(Boolean).join(' ') };
 }
