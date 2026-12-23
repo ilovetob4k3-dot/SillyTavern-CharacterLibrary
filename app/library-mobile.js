@@ -457,7 +457,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         const g = {
             switchView: window.switchView, addTag: window.addTag,
             removeTag: window.removeTag, showSheetAutocomplete: window.showSheetAutocomplete,
-            pushOverlayGuard: window.pushOverlayGuard,
+            pushOverlayGuard: window.pushOverlayGuard, clHasOpenLayer: window.clHasOpenLayer,
         };
         ctx.restore.push(() => { Object.keys(g).forEach(k => { try { window[k] = g[k]; } catch {} }); });
 
@@ -1518,6 +1518,10 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
 
         window.addEventListener('hashchange', onBack);
         window.addEventListener('popstate', onBack);
+
+        // For hosts that own the Back button (the Jiuguan CL Android app): an open layer means
+        // step back once and let onBack close it; nothing open means leave this page.
+        window.clHasOpenLayer = hasOpenModals;
 
         // Safety net for Android skipping our guards: show "Leave site?" instead of dropping the tab.
         window.addEventListener('beforeunload', function(e) {
