@@ -28,10 +28,6 @@ const DATE_PRESETS = [
     { value: 'year', label: 'Past year' },
     { value: 'custom', label: 'Custom range…' },
 ];
-// The sheet has no number box, so the token limits are presets; a stored value outside them is offered too.
-const MIN_TOKENS = [0, 300, 500, 1000, 1500, 2000, 3000, 4000, 6000, 8000];
-const MAX_TOKENS = [500, 1000, 1500, 2000, 3000, 4000, 6000, 8000, 12000, 16000];
-
 const number = (n) => Number(n).toLocaleString('en-US');
 const siteLabel = (source) => CARDEX_SOURCES.find(s => s.value === source)?.label || source || '';
 const hasWords = (s) => !!String(s.q ?? '').trim();
@@ -41,24 +37,9 @@ const chubOnly = (s) => (s.source || []).length === 1 && s.source[0] === 'chub';
 const normalize = (s) => normalizeCardexState(s).state;
 const stateKey = (s) => JSON.stringify(normalize(s));
 
-function tokenOptions(presets, current, { any }) {
-    const values = [...presets];
-    const n = Number(current);
-    if (current !== '' && current != null && Number.isFinite(n) && !values.includes(n)) values.push(n);
-    values.sort((a, b) => a - b);
-    return [
-        ...(any === null ? [{ value: '', label: 'Any' }] : []),
-        ...values.map(v => ({
-            value: String(v),
-            label: v === any ? 'Any' : v === 300 && any === 0 ? '300 (cardex default)' : number(v),
-        })),
-    ];
-}
-
 /** @param {object} state the sheet's working state (no `_ui`) */
 function sections(state) {
-    const s = state || {};
-    const semantic = semanticWithWords(s);
+    const semantic = semanticWithWords(state || {});
     return [
         { type: 'search', key: 'q', placeholder: 'Search cards…' },
         {
@@ -91,15 +72,12 @@ function sections(state) {
                 },
                 { type: 'select', key: 'kind', label: 'Kind', options: CARDEX_KINDS },
                 { type: 'select', key: 'nsfw', label: 'NSFW', options: CARDEX_NSFW },
+                // an emptied Min box is null, which cardex-filters reads as cardex's own 300
                 {
-                    type: 'select', key: 'minTokens', label: 'Min tokens',
-                    options: tokenOptions(MIN_TOKENS, s.minTokens ?? 300, { any: 0 }),
-                    shown: (st) => String(st.minTokens ?? 300),
-                },
-                {
-                    type: 'select', key: 'maxTokens', label: 'Max tokens',
-                    options: tokenOptions(MAX_TOKENS, s.maxTokens, { any: null }),
-                    shown: (st) => st.maxTokens == null ? '' : String(st.maxTokens),
+                    type: 'numbers', items: [
+                        { key: 'minTokens', label: 'Min tokens', placeholder: '300' },
+                        { key: 'maxTokens', label: 'Max tokens', placeholder: 'any' },
+                    ],
                 },
                 { type: 'dateRange', key: 'added', label: 'Added', presets: DATE_PRESETS },
                 { type: 'dateRange', key: 'created', label: 'Created', presets: DATE_PRESETS },

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseAction, reduceUi, keepsNode } from '../modules/providers/filter-sheet/filter-sheet.js';
+import { parseAction, reduceUi, keepsNode, sameBoxValue } from '../modules/providers/filter-sheet/filter-sheet.js';
 
 const el = (dataset, extra = {}) => ({ dataset, value: '', checked: false, ...extra });
 
@@ -30,6 +30,12 @@ const CASES = [
     ['date', el({ fsAction: 'date', key: 'created', part: 'from' }, { value: '2026-01-01' }),
         { type: 'date', key: 'created', part: 'from', value: '2026-01-01' }],
     ['more', el({ fsAction: 'more', key: 'tags' }), { type: 'more', key: 'tags' }],
+    ['set from a number box', el({ fsAction: 'set', key: 'minTokens', fsNumber: '1' }, { value: '1500' }),
+        { type: 'set', key: 'minTokens', value: 1500 }],
+    ['set from an emptied number box', el({ fsAction: 'set', key: 'minTokens', fsNumber: '1' }, { value: '' }),
+        { type: 'set', key: 'minTokens', value: null }],
+    ['set from a number box holding no number', el({ fsAction: 'set', key: 'maxTokens', fsNumber: '1' }, { value: 'e' }),
+        { type: 'set', key: 'maxTokens', value: null }],
     ['lookup', el({ fsAction: 'lookup', key: 'tags', fsEnter: 'tags' }, { value: 'el' }), { type: 'lookup', key: 'tags', value: 'el' }],
     ['uiToggle', el({ fsAction: 'uiToggle', key: 'sources' }), { type: 'uiToggle', key: 'sources' }],
     ['savedRun', el({ fsAction: 'savedRun', name: 'Mine' }), { type: 'savedRun', name: 'Mine' }],
@@ -77,10 +83,21 @@ test('reduceUi: null for actions that change the filters', () => {
     ]) assert.equal(reduceUi({}, action), null);
 });
 
-test('keepsNode: focused text and date inputs stay in the document, other controls are re-made', () => {
+test('keepsNode: focused text, date and number inputs stay in the document, other controls are re-made', () => {
     assert.equal(keepsNode({ tagName: 'INPUT', type: 'text' }), true);
     assert.equal(keepsNode({ tagName: 'INPUT', type: 'date' }), true);
+    assert.equal(keepsNode({ tagName: 'INPUT', type: 'number' }), true);
     assert.equal(keepsNode({ tagName: 'SELECT', type: 'select-one' }), false);
     assert.equal(keepsNode({ tagName: 'BUTTON', type: 'button' }), false);
     assert.equal(keepsNode(null), false);
+});
+
+test('sameBoxValue: a number box mid-typing is left as typed, other changes are written', () => {
+    const box = (type, value) => ({ tagName: 'INPUT', type, value });
+    assert.equal(sameBoxValue(box('number', '007'), box('number', '7')), true);
+    assert.equal(sameBoxValue(box('number', '1.'), box('number', '1')), true);
+    assert.equal(sameBoxValue(box('number', ''), box('number', '')), true);
+    assert.equal(sameBoxValue(box('number', '300'), box('number', '')), false);
+    assert.equal(sameBoxValue(box('number', '12'), box('number', '120')), false);
+    assert.equal(sameBoxValue(box('text', 'a '), box('text', 'a')), false);
 });

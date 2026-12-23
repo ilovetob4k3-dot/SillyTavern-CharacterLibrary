@@ -73,6 +73,16 @@ function switches({ items }, state) {
     ).join(''));
 }
 
+/** Number boxes side by side; an empty box stands for null (data-fs-number makes parseAction read a number). */
+function numbers({ items }, state) {
+    return section('numbers', '<div class="fs-number-row">' + items.map(({ key, label, placeholder = '' }) => {
+        const value = getPath(state, key);
+        return `<label class="fs-field"><span class="fs-label">${esc(label)}</span>`
+            + `<input type="number" inputmode="numeric" min="0" class="fs-input"${data({ fsAction: 'set', key, fsNumber: '1' })}`
+            + ` value="${esc(value ?? '')}" placeholder="${esc(placeholder)}"></label>`;
+    }).join('') + '</div>');
+}
+
 const toggleChip = (attrs, label, pressed, disabled) =>
     button('fs-toggle-chip', attrs, esc(label), ` aria-pressed="${pressed}"${disabled ? ' disabled' : ''}`);
 
@@ -259,7 +269,7 @@ function saved(_spec, _state, lookups) {
 }
 
 const RENDERERS = {
-    search, segmented, select, switches, chipToggles, checkChips, triList,
+    search, segmented, select, switches, numbers, chipToggles, checkChips, triList,
     tagPicker, authorPicker, includeExclude, dateRange, group, saved,
 };
 

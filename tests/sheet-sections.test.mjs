@@ -279,6 +279,30 @@ test('every label and value is escaped', () => {
     assert.match(html, /&lt;i&gt;&quot;x&quot;/);
 });
 
+test('numbers: one number box per item, set by key, empty for null, in one row', () => {
+    const section = { type: 'numbers', items: [
+        { key: 'minTokens', label: 'Min tokens', placeholder: '300' },
+        { key: 'maxTokens', label: 'Max tokens', placeholder: 'any' },
+    ] };
+    const html = one(section, { minTokens: 0, maxTokens: null });
+    assert.match(html, /class="fs-number-row"/);
+    const min = tagOf(html, 'data-key="minTokens"');
+    assert.match(min, /^<input type="number" inputmode="numeric" min="0"/);
+    assert.match(min, /data-fs-action="set"/);
+    assert.match(min, /data-fs-number="1"/);
+    assert.match(min, /value="0"/);
+    assert.match(min, /placeholder="300"/);
+    const max = tagOf(html, 'data-key="maxTokens"');
+    assert.match(max, /value=""/);
+    assert.match(max, /placeholder="any"/);
+    assert.match(text(html), /Min tokens.*Max tokens/);
+    // dotted keys and escaping, as elsewhere
+    const bad = '<i>"x"';
+    const odd = one({ type: 'numbers', items: [{ key: 'must.n', label: bad, placeholder: bad }] }, { must: { n: 12 } });
+    assert.match(tagOf(odd, 'data-key="must.n"'), /value="12"/);
+    assert.doesNotMatch(odd, /<i>|"x"/);
+});
+
 test('an unknown section type is an error', () => {
     assert.throws(() => one({ type: 'nope' }), /nope/);
 });

@@ -339,9 +339,27 @@ test('the sheet holds every filter, wired to the state', () => {
         'deletedAll', 'deletedSome', 'hideOwned', 'hidePossible', 'restoreLast']) {
         assert.ok(keys.includes(k), k);
     }
-    // a token value the presets lack is still on offer, as it is
-    const min = flat(view.getSheetSpec().sections({ ...fresh(), minTokens: 750 })).find(s => s.key === 'minTokens');
-    assert.ok(min.options.some(o => o.value === '750'));
+});
+
+test('Min and max tokens are number boxes; an emptied Min box is the cardex default again', async () => {
+    const spec = view.getSheetSpec();
+    const boxes = flat(spec.sections(fresh())).find(s => s.type === 'numbers');
+    assert.deepEqual(boxes.items.map(i => [i.key, i.label, i.placeholder]),
+        [['minTokens', 'Min tokens', '300'], ['maxTokens', 'Max tokens', 'any']]);
+    let st = spec.reduce(withUi(fresh()), { type: 'set', key: 'minTokens', value: 0 });
+    st = spec.reduce(st, { type: 'set', key: 'maxTokens', value: 2000 });
+    view._applyFromTop(noUi(st));
+    await tick();
+    assert.match(lastSearch(), /[?&]min_tokens=0(&|$)/);
+    assert.match(lastSearch(), /[?&]max_tokens=2000(&|$)/);
+    st = spec.reduce(withUi(view.getFilterState()), { type: 'set', key: 'minTokens', value: null });
+    st = spec.reduce(st, { type: 'set', key: 'maxTokens', value: null });
+    assert.equal(spec.normalize(st).minTokens, 300);
+    assert.equal(spec.normalize(st).maxTokens, null);
+    assert.ok(spec.chips(st).some(c => c.label === 'Under 300 tokens hidden (default)'));
+    view._applyFromTop(noUi(st));
+    await tick();
+    assert.doesNotMatch(lastSearch(), /tokens/);
 });
 
 test('"Come back to my last search" is the same setting, switched in the sheet', () => {

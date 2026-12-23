@@ -109,6 +109,8 @@ html.cl-mobile .mobile-sheet.fs-sheet {
 .fs-search-box .fs-input { flex: 1; min-width: 0; }
 .fs-date-pair { display: flex; gap: 8px; }
 .fs-date-pair .fs-field { flex: 1; min-width: 0; }
+.fs-number-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.fs-number-row .fs-field { min-width: 0; }
 
 .fs-segmented { display: flex; gap: 4px; margin-bottom: 6px; }
 .fs-segmented .fs-segment { flex: 1; padding: 6px 8px; }

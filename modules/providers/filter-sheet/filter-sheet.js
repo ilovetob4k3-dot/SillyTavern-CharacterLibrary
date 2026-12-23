@@ -11,7 +11,12 @@ export function parseAction(el) {
     const d = el.dataset;
     const type = d.fsAction;
     switch (type) {
-        case 'set': return { type, key: d.key, value: d.value ?? el.value };
+        case 'set': {
+            if (d.fsNumber === undefined) return { type, key: d.key, value: d.value ?? el.value };
+            // a number box: empty, or anything not a number, is null
+            const n = String(el.value ?? '').trim() === '' ? NaN : Number(el.value);
+            return { type, key: d.key, value: Number.isFinite(n) ? n : null };
+        }
         case 'toggle': return { type, key: d.key, ...(d.value !== undefined && { value: d.value }) };
         case 'tag': return {
             type, op: d.op,
@@ -49,14 +54,26 @@ export function reduceUi(state, action) {
 const saved = ({ _ui, ...state }) => state;
 
 const isTextBox = (el) => el?.tagName === 'INPUT' && el.type === 'text';
+const isNumberBox = (el) => el?.tagName === 'INPUT' && el.type === 'number';
 const sameData = (a, b) => a.tagName === b.tagName && JSON.stringify({ ...a.dataset }) === JSON.stringify({ ...b.dataset });
 
 /**
- * Whether a re-render has to leave this focused control where it is. Re-making a text box drops the
- * phone keyboard's half-typed word; re-making a date box sends typing back to its first segment,
- * and Chrome reports a change on every year digit.
+ * Whether a re-render has to leave this focused control where it is. Re-making a text or number box
+ * drops the phone keyboard's half-typed word; re-making a date box sends typing back to its first
+ * segment, and Chrome reports a change on every year digit.
  */
-export const keepsNode = (el) => el?.tagName === 'INPUT' && (el.type === 'text' || el.type === 'date');
+export const keepsNode = (el) => el?.tagName === 'INPUT' && ['text', 'date', 'number'].includes(el.type);
+
+/**
+ * Whether a kept box already shows the new value. A number box being typed in ("007", "1.") shows
+ * the number its new markup holds in another way; rewriting it would undo the typing.
+ */
+export function sameBoxValue(kept, twin) {
+    if (kept.value === twin.value) return true;
+    if (!isNumberBox(kept)) return false;
+    const n = (v) => String(v ?? '').trim() === '' ? null : Number(v);
+    return n(kept.value) === n(twin.value);
+}
 
 /**
  * Swaps in new content around `kept`, which stays in the document. False when the new content has no matching place.
@@ -67,7 +84,7 @@ function replaceAround(live, fresh, kept, twin) {
     let b = twin;
     for (; a !== live && b !== fresh; a = a.parentNode, b = b.parentNode) pairs.push([a, b]);
     if (a !== live || b !== fresh || pairs.some(([x, y]) => x.tagName !== y.tagName)) return false;
-    if (kept.value !== twin.value) kept.value = twin.value;
+    if (!sameBoxValue(kept, twin)) kept.value = twin.value;
     for (const [node, match] of pairs) {
         const siblings = [...match.parentNode.childNodes];
         const at = siblings.indexOf(match);
@@ -255,14 +272,14 @@ export class FilterSheet {
             if (el.getAttribute('aria-disabled') === 'true') return;
             this._dispatch(parseAction(el));
         });
-        // Text boxes act as you type; selects and date boxes once a value is picked.
+        // Text and number boxes act as you type; selects and date boxes once a value is picked.
         body.addEventListener('input', (e) => {
             const el = control(e);
-            if (isTextBox(el)) this._dispatch(parseAction(el));
+            if (isTextBox(el) || isNumberBox(el)) this._dispatch(parseAction(el));
         });
         body.addEventListener('change', (e) => {
             const el = control(e);
-            if (el && !isTextBox(el) && (el.tagName === 'INPUT' || el.tagName === 'SELECT')) this._dispatch(parseAction(el));
+            if (el && !isTextBox(el) && !isNumberBox(el) && (el.tagName === 'INPUT' || el.tagName === 'SELECT')) this._dispatch(parseAction(el));
         });
         body.addEventListener('keydown', (e) => {
             const key = e.target.dataset?.fsEnter;
