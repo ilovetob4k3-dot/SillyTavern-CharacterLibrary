@@ -460,6 +460,10 @@ export function activeProviderHasModeToggle() {
     return getActiveProvider()?.browseView?.hasModeToggle ?? false;
 }
 
+export function activeProviderHasFilterSheet() {
+    return getActiveProvider()?.browseView?.supportsFilterSheet ?? false;
+}
+
 // ========================================
 // DEFAULT EXPORT
 // ========================================
@@ -492,5 +496,6 @@ export default {
     closeActivePreviewModal,
     closeActiveBrowseDropdowns,
     getActiveMobileFilterIds,
-    activeProviderHasModeToggle
+    activeProviderHasModeToggle,
+    activeProviderHasFilterSheet
 };

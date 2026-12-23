@@ -2084,6 +2084,12 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         btn.addEventListener('click', () => {
             const activeView = getActiveView();
 
+            // A source with the filter sheet has everything there; this sheet would only repeat it.
+            if (activeView === 'online' && window.ProviderRegistry?.activeProviderHasFilterSheet?.()) {
+                window.ProviderRegistry.getActiveProvider().browseView.openFilterSheet();
+                return;
+            }
+
             body.querySelectorAll('.mobile-settings-view-section').forEach(s => {
                 s.style.display = s.dataset.view === activeView ? '' : 'none';
             });
