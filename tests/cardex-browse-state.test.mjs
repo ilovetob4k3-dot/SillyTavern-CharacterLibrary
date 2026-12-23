@@ -288,6 +288,32 @@ test('the result line shows the count of the search that ran', async () => {
     }
 });
 
+test('the result line follows the saved search through update, rename and delete', async () => {
+    const line = env.fakeEl();
+    env.elements.set('cardexzipResultLine', line);
+    const undoToast = view._showUndoToast;
+    view._showUndoToast = () => {};
+    try {
+        replies.count = () => ({ total: 42, capped: false });
+        saveSearch(store, CARDEX_ID, 'line name', { ...fresh(), q: 'from line' });
+        view._runSaved('line name');
+        await tick();
+        assert.equal(line.textContent, '42 cards · from “line name”');
+        view.applyFilterState({ ...view.getFilterState(), q: 'from line, edited' }, { run: true });
+        await tick();
+        assert.equal(line.textContent, '42 cards'); // edited: no longer the saved search
+        assert.equal(view._saveSearchAs('line name', true), 'saved'); // Update
+        assert.equal(line.textContent, '42 cards · from “line name”');
+        assert.equal(view._renameSaved('line name', 'line renamed'), true);
+        assert.equal(line.textContent, '42 cards · from “line renamed”');
+        view._deleteSaved('line renamed');
+        assert.equal(line.textContent, '42 cards');
+    } finally {
+        view._showUndoToast = undoToast;
+        env.elements.delete('cardexzipResultLine');
+    }
+});
+
 test('filterByAuthor searches that source/handle', async () => {
     toasts.length = 0;
     view.filterByAuthor({ author: 'Bob B', authorSource: 'chub', authorHandle: 'bobb' });

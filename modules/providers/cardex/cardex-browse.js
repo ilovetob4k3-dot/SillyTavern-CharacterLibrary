@@ -129,6 +129,13 @@ function refreshResultLine() {
     }).catch((err) => debugLog('[cardexBrowse] count failed', err?.message));
 }
 
+/** Rewrites the line from a count already known; a count still on its way labels it when it lands. */
+function relabelResultLine() {
+    const el = document.getElementById(`${PROVIDER_ID}ResultLine`);
+    const known = view && cardexKnownCount(view, cdxSearch);
+    if (el && known !== undefined) el.textContent = resultLineText(known);
+}
+
 /** Runs cdxSearch from page 1 and remembers it. */
 function runSearch() {
     syncToolbar();
@@ -827,6 +834,12 @@ class CardexBrowseView extends BrowseView {
     openFilterSheet() {
         onCardexSheetOpen(this);
         super.openFilterSheet();
+    }
+
+    /** The result line's " · from “name”" follows saving, updating, renaming and deleting too. */
+    refreshSheetTop() {
+        super.refreshSheetTop();
+        relabelResultLine();
     }
 
     // "Come back to my last search" is a setting, not a filter: the sheet shows it as a switch in its
