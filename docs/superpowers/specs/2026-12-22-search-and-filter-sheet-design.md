@@ -122,12 +122,12 @@ confirmed live before it ships, see Verification):
   - Spicy (`sus`): starts as CL's current NSFW toggle is set, and is remembered like it.
   - Extra spicy: Show / Hide / Only (`extra_spicy` null / false / true).
 - Must have (chip toggles):
-  - Multi-portrait → `min_portrait_count: 2`
+  - Multi-portrait → `min_portrait_count: 1`
   - Collections → `min_group_count: 1`
   - Lorebooks → `min_lorebook_count: 1`
   - Playbooks → `has_playbook`
   - Music → `has_music`
-  - Scenarios → `min_scenario_count: 1`
+  - Scenarios → `min_scenario_count: 2`
   - Open definition → `open_definition_only`, on by default
 - Group chats: Any policy, Any pairing, Same creator, Same collection → `group_chat_filter`.
 - Creators: All, Followed, Not followed → `creator_follow_filter`. Needs a signed-in Saucepan session;
