@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseAction, reduceUi, keepsNode, sameBoxValue, keyAction, FilterSheet } from '../modules/providers/filter-sheet/filter-sheet.js';
+import { parseAction, reduceUi, keepsNode, sameBoxValue, keyAction, rowAnchor, keepRow, FilterSheet } from '../modules/providers/filter-sheet/filter-sheet.js';
 
 const el = (dataset, extra = {}) => ({ dataset, value: '', checked: false, ...extra });
 
@@ -296,4 +296,58 @@ test('Escape during IME composition does not close the sheet, in the panel or on
         overlay.fire('keydown', escape({ isComposing: false, keyCode: 27 }));
         assert.equal(sheet.isOpen(), false);
     });
+});
+
+// ── a tapped list row stays under the finger ──
+// Rows sit directly in .fs-rows. A fake row knows its first control and where it is on screen.
+function fakeRow(dataset, top, { isControl = false } = {}) {
+    const row = { top, dataset: isControl ? dataset : {}, getBoundingClientRect() { return { top: this.top }; } };
+    const control = isControl ? row : { dataset };
+    row.matches = (sel) => isControl && sel === '[data-fs-action]';
+    row.querySelector = (sel) => (sel === '[data-fs-action]' && !isControl ? control : null);
+    control.closest = (sel) => (sel === '.fs-rows > *' ? row : null);
+    if (isControl) row.closest = control.closest;
+    return { row, control };
+}
+const fakeBody = (rows, scrollTop = 100) => ({ scrollTop, querySelectorAll: (sel) => (sel === '.fs-rows > *' ? rows : []) });
+
+test('rowAnchor: a control in a list row gives that row, known by its first control, and where it sits', () => {
+    const { control } = fakeRow({ fsAction: 'tag', op: 'plus', tag: 'elf' }, 406);
+    assert.deepEqual(rowAnchor(control), { key: JSON.stringify({ fsAction: 'tag', op: 'plus', tag: 'elf' }), top: 406 });
+});
+
+test('rowAnchor: a row that is itself the control (a fandom row) is its own key', () => {
+    const { control } = fakeRow({ fsAction: 'toggle', key: 'fandoms', value: 'naruto' }, 300, { isControl: true });
+    assert.deepEqual(rowAnchor(control), { key: JSON.stringify({ fsAction: 'toggle', key: 'fandoms', value: 'naruto' }), top: 300 });
+});
+
+test('rowAnchor: null for a control outside any list (a chip, a box) and for nothing', () => {
+    const chip = { dataset: { fsAction: 'tag', op: 'plus', tag: 'elf' }, closest: () => null };
+    assert.equal(rowAnchor(chip), null);
+    assert.equal(rowAnchor(null), null);
+});
+
+test('keepRow: when a chip above pushed the row down 40px, scrolls 40px so it is back under the finger', () => {
+    const { control } = fakeRow({ fsAction: 'tag', op: 'plus', tag: 'elf' }, 406);
+    const anchor = rowAnchor(control);
+    const moved = fakeRow({ fsAction: 'tag', op: 'plus', tag: 'elf' }, 446).row;
+    const other = fakeRow({ fsAction: 'tag', op: 'plus', tag: 'orc' }, 520).row;
+    const body = fakeBody([other, moved], 100);
+    keepRow(body, anchor);
+    assert.equal(body.scrollTop, 140);
+});
+
+test('keepRow: the row moved up (a chip removed): scrolls back up by as much', () => {
+    const anchor = rowAnchor(fakeRow({ fsAction: 'author', op: 'toggle', id: 'chub/bob' }, 379).control);
+    const body = fakeBody([fakeRow({ fsAction: 'author', op: 'toggle', id: 'chub/bob' }, 341).row], 200);
+    keepRow(body, anchor);
+    assert.equal(body.scrollTop, 162);
+});
+
+test('keepRow: leaves the scroll alone when the row is gone or there is no anchor', () => {
+    const anchor = rowAnchor(fakeRow({ fsAction: 'tag', op: 'plus', tag: 'elf' }, 406).control);
+    const body = fakeBody([fakeRow({ fsAction: 'tag', op: 'plus', tag: 'orc' }, 446).row], 100);
+    keepRow(body, anchor);
+    keepRow(body, null);
+    assert.equal(body.scrollTop, 100);
 });

@@ -99,6 +99,31 @@ const sameData = (a, b) => a.tagName === b.tagName && JSON.stringify({ ...a.data
  */
 export const keepsNode = (el) => el?.tagName === 'INPUT' && ['text', 'date', 'number'].includes(el.type);
 
+// A tap on a list row can add a chip above the list (+ elf, a fandom, an author), which would push
+// the rows down under the finger, so a quick second tap lands on the row above the one aimed at.
+// Rows sit directly in a .fs-rows list; chips, boxes and headings don't. A row is known by its first
+// control's data, and only rows are searched: the "+ elf" chip's ✕ carries the same data as the
+// elf row's +.
+const ROW = '.fs-rows > *';
+const rowKey = (row) => {
+    const control = row.matches('[data-fs-action]') ? row : row.querySelector('[data-fs-action]');
+    return control ? JSON.stringify({ ...control.dataset }) : null;
+};
+
+/** The list row a tapped control is in, and where it sits on screen; null outside a list. */
+export function rowAnchor(el) {
+    const row = el?.closest?.(ROW);
+    const key = row && rowKey(row);
+    return key ? { key, top: row.getBoundingClientRect().top } : null;
+}
+
+/** After a re-render, scrolls `body` so the anchored row is back where it was on screen. */
+export function keepRow(body, anchor) {
+    if (!anchor) return;
+    const row = [...body.querySelectorAll(ROW)].find(r => rowKey(r) === anchor.key);
+    if (row) body.scrollTop += row.getBoundingClientRect().top - anchor.top;
+}
+
 /**
  * Whether a kept box already shows the new value. A number box being typed in ("007", "1.") shows
  * the number its new markup holds in another way; rewriting it would undo the typing.
@@ -224,7 +249,8 @@ export class FilterSheet {
         if (commit && !sameState(this._start, current, normalize)) onCommit(current);
     }
 
-    refresh() {
+    /** Re-renders the sections; `anchor` (from rowAnchor) is a list row to keep where it was on screen. */
+    refresh(anchor = null) {
         if (!this._els) return;
         const { body, sheet } = this._els;
         const scroll = body.scrollTop;
@@ -246,6 +272,7 @@ export class FilterSheet {
             }
         }
         body.scrollTop = scroll;
+        keepRow(body, anchor);
         this._updateCount();
     }
 
@@ -323,7 +350,7 @@ export class FilterSheet {
             const el = control(e);
             if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
             if (el.getAttribute('aria-disabled') === 'true') return;
-            this._dispatch(parseAction(el));
+            this._dispatch(parseAction(el), rowAnchor(el));
         });
         // Text and number boxes act as you type; selects and date boxes once a value is picked.
         body.addEventListener('input', (e) => {
@@ -332,7 +359,7 @@ export class FilterSheet {
         });
         body.addEventListener('change', (e) => {
             const el = control(e);
-            if (el && !isTextBox(el) && !isNumberBox(el) && (el.tagName === 'INPUT' || el.tagName === 'SELECT')) this._dispatch(parseAction(el));
+            if (el && !isTextBox(el) && !isNumberBox(el) && (el.tagName === 'INPUT' || el.tagName === 'SELECT')) this._dispatch(parseAction(el), rowAnchor(el));
         });
         body.addEventListener('keydown', (e) => {
             const action = keyAction(e);
@@ -342,7 +369,7 @@ export class FilterSheet {
         });
     }
 
-    _dispatch(action) {
+    _dispatch(action, anchor = null) {
         if (!action || !this._els) return;
         const { opts } = this;
         switch (action.type) {
@@ -353,7 +380,7 @@ export class FilterSheet {
             case 'submit': this.close(true); return;
         }
         this._state = reduceUi(this._state, action) ?? opts.reduce(this._state, action) ?? this._state;
-        this.refresh();
+        this.refresh(anchor);
         if (action.type === 'lookup') opts.onLookup?.(action.key, action.value);
     }
 
