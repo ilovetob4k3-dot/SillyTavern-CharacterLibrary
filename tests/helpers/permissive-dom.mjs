@@ -1,9 +1,10 @@
 // A DOM stand-in where getElementById answers for every id: an element is made the first time its
 // id is asked for, records its listeners, and keeps whatever the page writes to it. Enough for a
 // browse view's preview and import code to run in node; layout and markup parsing are not modelled,
-// except that markup written into a createElement() container becomes one child element whose
+// except that (1) markup written into a createElement() container becomes one child element whose
 // querySelector answers every selector with a stable element (so a notice built from markup can be
-// found and updated).
+// found and updated), and (2) querySelector('[attr="value"]') on any element finds an element
+// while that element's markup carries the attribute (so a notice's buttons can be tapped).
 
 import { installBrowseEnv } from './browse-env.mjs';
 
@@ -39,6 +40,8 @@ export function makeElement(opts = {}) {
         get innerHTML() { return html; },
         set innerHTML(v) {
             html = String(v ?? '');
+            // New markup, new elements: a button found in the old markup is gone with it.
+            if (!opts.parsed) found.clear();
             if (opts.container) {
                 el.firstElementChild = el.firstChild = html
                     ? makeElement({ onId: opts.onId, onRemove: opts.onRemove, parsed: true, markup: html })
@@ -55,7 +58,12 @@ export function makeElement(opts = {}) {
         /** A user's tap: does nothing on a disabled control. */
         click() { if (!el.disabled) el.dispatch('click'); },
         querySelector(sel) {
-            if (!opts.parsed) return null;
+            if (!opts.parsed) {
+                // An attribute selector finds an element when this element's markup carries
+                // that attribute (a button in a notice the page just wrote, say).
+                const m = /^\[([\w-]+)="([^"]*)"\]$/.exec(sel);
+                if (!m || !html.includes(`${m[1]}="${m[2]}"`)) return null;
+            }
             if (!found.has(sel)) found.set(sel, makeElement({ onId: opts.onId, onRemove: opts.onRemove }));
             return found.get(sel);
         },
