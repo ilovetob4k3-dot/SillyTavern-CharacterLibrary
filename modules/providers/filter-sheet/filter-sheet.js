@@ -420,7 +420,10 @@ export class FilterSheet {
 
     _reset() {
         const next = this.opts.onReset?.() ?? this.opts.getState();
+        // the lookup boxes empty with the rest; their source must drop the rows it found for the old text
+        const typed = Object.entries(this._state?._ui?.text || {}).filter(([, text]) => text);
         this._state = { ...saved(next), _ui: {} };
         this.refresh();
+        for (const [key] of typed) this.opts.onLookup?.(key, '');
     }
 }

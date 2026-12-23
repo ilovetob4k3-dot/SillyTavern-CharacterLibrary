@@ -134,6 +134,20 @@ test('submit closes the sheet and runs the search typed into it', () => {
     assert.deepEqual(commits, [{ q: 'elf' }]);
 });
 
+test('Reset tells the source that each lookup box with text is empty now, so its rows go back to the most-used list', () => {
+    const lookups = [];
+    const sheet = openSheet({ onLookup: (key, text) => lookups.push([key, text]), onReset: () => ({ q: '' }) });
+    sheet._dispatch({ type: 'lookup', key: 'tags', value: 'elf' });
+    sheet._dispatch({ type: 'lookup', key: 'authors', value: '' });
+    sheet._dispatch({ type: 'lookup', key: 'fandoms', value: 'zel' });
+    lookups.length = 0;
+    sheet._reset();
+    assert.deepEqual(lookups, [['tags', ''], ['fandoms', '']], 'only the boxes that had text');
+    assert.deepEqual(sheet._state._ui, {});
+    sheet._reset();
+    assert.deepEqual(lookups, [['tags', ''], ['fandoms', '']], 'a second Reset has nothing to clear');
+});
+
 /** Just enough of a DOM for open(): elements keep their children and listeners, focus is recorded. */
 function fakeDom() {
     const doc = { activeElement: null };
