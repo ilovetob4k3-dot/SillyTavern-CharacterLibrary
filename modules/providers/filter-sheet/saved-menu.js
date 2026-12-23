@@ -11,8 +11,10 @@ const UNDO_MS = 6000;
 export function showUndoToast(message, onUndo) {
     const container = document.getElementById('toastContainer');
     if (!container) return CoreAPI.showToast(message, 'info');
+    // One Undo at a time: an older one (an Update, then a Delete) would undo something already gone.
+    for (const old of container.querySelectorAll('.fs-undo-toast')) old.remove();
     const toast = document.createElement('div');
-    toast.className = 'toast info';
+    toast.className = 'toast info fs-undo-toast';
     toast.innerHTML = `<div class="toast-message">${esc(message)}</div><button type="button" class="fs-undo">Undo</button>`;
     const timer = setTimeout(() => toast.remove(), UNDO_MS);
     toast.querySelector('button').addEventListener('click', () => {
