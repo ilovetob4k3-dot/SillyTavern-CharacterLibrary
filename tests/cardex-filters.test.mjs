@@ -206,10 +206,8 @@ test('Chub marks without Chub as the only source have no chip, as they are not s
 });
 
 test('semantic mode shows no chip for sort or search-in, which it ignores', () => {
-    assert.deepEqual(labels({ mode: 'semantic', sort: 'name', fields: ['name'] }),
-        ['Semantic search', 'Under 300 tokens hidden (default)', 'No cover hidden (default)']);
-    assert.equal(chip({ mode: 'semantic' }, 'mode').label, 'Semantic search');
-    assert.equal(chip({ mode: 'semantic', q: 'elf' }, 'q').label, '“elf” (semantic)');
+    assert.deepEqual(labels({ mode: 'semantic', q: 'elf', sort: 'name', fields: ['name'] }),
+        ['“elf” (semantic)', 'Under 300 tokens hidden (default)', 'No cover hidden (default)']);
 });
 
 test('set writes a dotted key without touching the input', () => {
@@ -287,4 +285,39 @@ test('unknown actions return the state itself', () => {
     for (const a of [{ type: 'nope' }, { type: 'source', op: 'mode', key: 'source', value: 'out' }, { type: 'enter', key: 'x', value: 'a' }]) {
         assert.equal(reduceCardex(s, a), s);
     }
+});
+
+test('semantic without words is an ordinary text search, as cardex returns nothing for it', () => {
+    for (const q of ['', '   ']) {
+        const over = { q, mode: 'semantic', sort: 'name', fields: ['name'] };
+        assert.equal(params(over, 12), 'fields=name&page=12&sort=name');
+        assert.deepEqual(labels(over).filter(l => !l.includes('(default)')), ['Search in: Name', 'Name A–Z']);
+    }
+    assert.equal(chip({ mode: 'semantic' }, 'mode'), undefined);
+});
+
+test('enter splits a typed list on commas, each part on its own', () => {
+    const enter = (value, over) => act(make(over), { type: 'enter', key: 'tags', value });
+    let s = enter('female, oc, -Big Elf, ,a|b');
+    assert.deepEqual([s.tags, s.notTags], [['female', 'oc', 'ab'], ['big-elf']]);
+    assert.equal(s._ui.text.tags, '');
+    s = enter('female,new', { tags: ['female'] });
+    assert.deepEqual(s.tags, ['female', 'new']);
+    const same = make();
+    for (const value of [',', ' , - , |']) assert.equal(reduceCardex(same, { type: 'enter', key: 'tags', value }), same);
+});
+
+test('enter stops adding at 20 tags', () => {
+    const tags = Array.from({ length: 19 }, (_, i) => 't' + i);
+    const s = act(make({ tags }), { type: 'enter', key: 'tags', value: 'a,b,-c' });
+    assert.deepEqual([s.tags.length, s.tags[19], s.notTags], [20, 'a', []]);
+});
+
+test('stored tags never carry the list or group separators', () => {
+    const { state } = normalizeCardexState({ tags: ['a,b', 'c|d'], anyTags: [['e,f', 'g']], notTags: ['h,-i', '|'] });
+    assert.deepEqual([state.tags, state.anyTags, state.notTags], [['a', 'b', 'cd'], [['e', 'f', 'g']], ['h', '-i']]);
+    assert.equal(params({ anyTags: [['x|y', 'z']] }), 'any_tags=xy|z&sort=newest');
+    const full = normalizeCardexState({ tags: [...Array.from({ length: 19 }, (_, i) => 't' + i), 'a,b'] });
+    assert.equal(full.state.tags.length, 20);
+    assert.deepEqual(full.dropped, ['tags']);
 });

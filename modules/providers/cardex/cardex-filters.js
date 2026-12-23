@@ -32,6 +32,12 @@ const MAX_SEMANTIC_PAGE = 10;
 
 const labelOf = (list, value) => list.find(o => o.value === value)?.label ?? value;
 
+// "," and "|" separate tags and groups in cardex's query: a comma splits a tag, a bar is removed
+const tagSlugs = (text) => String(text ?? '').replace(/\|/g, '').split(',').map(cardexTagSlug).filter(Boolean);
+
+// cardex answers a semantic search without words with nothing, so that one is a text search
+const isSemantic = (s) => s.mode === 'semantic' && !!s.q;
+
 /**
  * A stored, typed or v1 search made safe: every key of the default state, no others (`_ui` goes too).
  * @returns {{state: object, dropped: string[]}} `dropped` names the keys that held something unusable
@@ -76,8 +82,8 @@ export function normalizeCardexState(raw) {
     let room = MAX_TAGS;
     const take = (key, list) => {
         const out = [];
-        for (const slug of (Array.isArray(list) ? list : []).map(cardexTagSlug)) {
-            if (!slug || seen.has(slug)) continue;
+        for (const slug of (Array.isArray(list) ? list : []).flatMap(tagSlugs)) {
+            if (seen.has(slug)) continue;
             if (!room) { dropped.add(key); break; }
             seen.add(slug);
             out.push(slug);
@@ -158,7 +164,7 @@ const authorList = (ids) => ids.map(id => id.replace(/[\\,]/g, c => `\\${c}`)).j
 /** The search as cardex's query string: keys sorted, only what differs from cardex's own defaults. */
 export function cardexParams(state, page, today = new Date()) {
     const s = normalizeCardexState(state).state;
-    const semantic = s.mode === 'semantic';
+    const semantic = isSemantic(s);
     const p = {};
     if (s.q) p.q = s.q;
     if (semantic) p.mode = 'semantic';
@@ -211,7 +217,7 @@ function dateText(verb, { preset, from, to }) {
 /** One chip per difference from the defaults, plus cardex's own filters where it applies them. @returns {Chip[]} */
 export function cardexChips(state) {
     const s = normalizeCardexState(state).state;
-    const semantic = s.mode === 'semantic';
+    const semantic = isSemantic(s);
     const chips = [];
     const add = (id, label, patch, tone = 'neutral') => chips.push({ id, label, tone, patch });
     const without = (key, value) => ({ [key]: s[key].filter(v => v !== value) });
@@ -219,7 +225,6 @@ export function cardexChips(state) {
     const count = (n) => n.toLocaleString('en-US');
 
     if (s.q) add('q', `“${s.q}”${semantic ? ' (semantic)' : ''}`, { q: '' });
-    else if (semantic) add('mode', 'Semantic search', { mode: 'fts' });
     // semantic search ignores both "search in" and the sort
     if (!semantic && s.fields.length && s.fields.length < CARDEX_DEFAULT_STATE.fields.length) {
         add('fields', `Search in: ${s.fields.map(f => FIELD_LABELS[f]).join(', ')}`, { fields: [...CARDEX_DEFAULT_STATE.fields] });
@@ -325,14 +330,18 @@ export function reduceCardex(state, action) {
         }
         case 'enter': {
             if (key !== 'tags') return state;
-            const text = String(value ?? '').trim();
-            const minus = text.startsWith('-');
-            const tag = cardexTagSlug(minus ? text.slice(1) : text);
-            if (!tag) return state;
-            // Enter only adds; plus and minus on a tag already there would take it off
-            const there = tagPlace(state, TAG_KEYS, tag) === (minus ? 'exc' : 'inc');
-            const next = there ? state : tagAction(state, { type: 'tag', op: minus ? 'minus' : 'plus', tag });
-            return setPath(next, ['_ui', 'text', 'tags'], '');
+            let next = state;
+            let typed = false;
+            for (const part of String(value ?? '').split(',').map(p => p.trim())) {
+                const minus = part.startsWith('-');
+                const [tag] = tagSlugs(minus ? part.slice(1) : part);
+                if (!tag) continue;
+                typed = true;
+                // Enter only adds; plus and minus on a tag already there would take it off
+                if (tagPlace(next, TAG_KEYS, tag) === (minus ? 'exc' : 'inc')) continue;
+                next = tagAction(next, { type: 'tag', op: minus ? 'minus' : 'plus', tag });
+            }
+            return typed ? setPath(next, ['_ui', 'text', 'tags'], '') : state;
         }
         default:
             return state;
