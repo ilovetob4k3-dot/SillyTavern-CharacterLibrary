@@ -92,6 +92,25 @@ export function cardexAbsolute(path) {
     try { return new URL(path, CARDEX_SITE).href; } catch { return null; }
 }
 
+// cardex serves its downloads and pictures from its own site, as paths on cardex.zip
+const CARDEX_HOSTS = new Set(['cardex.zip', 'www.cardex.zip']);
+
+/** Whether a URL is on cardex.zip itself (https), the only place its downloads come from. */
+export function isCardexUrl(url) {
+    try {
+        const u = new URL(String(url));
+        return u.protocol === 'https:' && CARDEX_HOSTS.has(u.hostname.toLowerCase()) && !u.username && !u.password;
+    } catch {
+        return false;
+    }
+}
+
+/** A download or picture path from cardex's answer, as a URL on cardex.zip; null for any other site. */
+export function cardexOwnUrl(path) {
+    const url = cardexAbsolute(path);
+    return url && isCardexUrl(url) ? url : null;
+}
+
 export function cardexCardPageUrl(slug) {
     return `${CARDEX_SITE}/c/${encodeURIComponent(slug)}`;
 }
@@ -357,8 +376,8 @@ function normalizeCardexDetail(d) {
             from: v?.active_from || null,
             current: v?.is_current === true,
         })).filter(v => v.slug),
-        jsonUrl: cardexAbsolute(file?.downloads?.json),
-        pngUrl: cardexAbsolute(file?.downloads?.mirrored || file?.downloads?.self_contained),
+        jsonUrl: cardexOwnUrl(file?.downloads?.json),
+        pngUrl: cardexOwnUrl(file?.downloads?.mirrored || file?.downloads?.self_contained),
         fileKind: String(file?.kind ?? ''),
         assetCount: Number(d.assets?.total) || 0,
     };
@@ -367,6 +386,7 @@ function normalizeCardexDetail(d) {
 /** The card itself, as cardex writes it out (V2 or V3 JSON, { spec, data }). */
 export async function downloadCardexJson(detail, { signal = null } = {}) {
     if (!detail?.jsonUrl) throw new Error('cardex offers no JSON download for this card');
+    if (!isCardexUrl(detail.jsonUrl)) throw new Error('The card\'s download is not on cardex.zip, so it was not fetched');
     const resp = await cardexFetch(detail.jsonUrl, { signal });
     const card = await readJsonClassified(resp);
     if (!card || typeof card !== 'object' || !card.data || typeof card.data !== 'object') {
@@ -381,7 +401,8 @@ export async function downloadCardexJson(detail, { signal = null } = {}) {
  * cannot read them directly).
  */
 export async function downloadCardexPicture(detail, { signal = null } = {}) {
-    if (detail?.pngUrl) {
+    // only cardex.zip's own files are fetched, or handed to SillyTavern's proxy
+    if (detail?.pngUrl && isCardexUrl(detail.pngUrl)) {
         try {
             const resp = await cardexFetch(detail.pngUrl, { signal });
             return await resp.arrayBuffer();
@@ -389,7 +410,7 @@ export async function downloadCardexPicture(detail, { signal = null } = {}) {
             if (signal?.aborted) throw e;
         }
     }
-    for (const url of [detail?.image, detail?.thumb].filter(Boolean)) {
+    for (const url of [detail?.image, detail?.thumb].filter(isCardexUrl)) {
         try {
             const resp = await fetch(`/proxy/${proxyEncode(url)}`, signal ? { signal } : {});
             if (resp.ok) return await resp.arrayBuffer();

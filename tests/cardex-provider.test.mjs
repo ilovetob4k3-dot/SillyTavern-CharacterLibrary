@@ -255,3 +255,39 @@ test('M4: a failed request with the proxy off leads with the network, not with e
         return true;
     });
 });
+
+// ── M5: downloads come from cardex.zip only ──
+
+test('M5: download and picture URLs off cardex.zip are neither fetched nor sent through the proxy', async (t) => {
+    corsProxy = 'on';
+    t.after(() => { corsProxy = 'off'; });
+    const foreign = structuredClone(DETAIL);
+    foreign.card.slug = 'elsewhere-1234';
+    foreign.files[0].downloads.json = 'https://evil.example/card.json';
+    foreign.files[0].downloads.mirrored = 'https://evil.example/card.png';
+    foreign.top.cover.image.url = 'https://evil.example/cover.png';
+    foreign.top.cover.image.thumb_url = '//evil.example/thumb.webp';
+    reset([[(u) => u === `${API}/cards/elsewhere-1234`, () => json(structuredClone(foreign))]]);
+    const offSite = () => requests.map(u => u.startsWith('/proxy/') ? decodeURIComponent(u.slice(7)) : u).filter(u => !u.startsWith(API) && u !== '/api/characters/import');
+
+    const detail = await cardexApi.fetchCardexCard('elsewhere-1234');
+    assert.equal(detail.jsonUrl, null);
+    assert.equal(detail.pngUrl, null);
+    assert.equal(await cardexApi.downloadCardexPicture(detail), null);
+    // a detail put together elsewhere is checked again where it is fetched
+    await assert.rejects(cardexApi.downloadCardexJson({ ...detail, jsonUrl: 'https://evil.example/card.json' }), /cardex/);
+    assert.equal(await cardexApi.downloadCardexPicture({ ...detail, pngUrl: 'https://evil.example/card.png' }), null);
+    const result = await provider.importCharacter('elsewhere-1234', null);
+    assert.equal(result.success, false);
+    assert.deepEqual(offSite(), []);
+});
+
+test('M5: cardex.zip\'s own absolute URLs are still used', async () => {
+    const own = structuredClone(DETAIL);
+    own.files[0].downloads.json = `https://cardex.zip${DETAIL.files[0].downloads.json}`;
+    reset([[(u) => u === `${API}/cards/${SLUG}`, () => json(structuredClone(own))]]);
+    const detail = await cardexApi.fetchCardexCard(SLUG);
+    assert.equal(detail.jsonUrl, own.files[0].downloads.json);
+    assert.equal(detail.pngUrl, `https://cardex.zip${DETAIL.files[0].downloads.mirrored}`);
+    assert.equal((await cardexApi.downloadCardexJson(detail)).data.name, 'Red Hood');
+});
