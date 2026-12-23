@@ -18,8 +18,6 @@ import {
     isLockedNoProxy,
     hasBrowserEndpoint,
     extractViaBrowser,
-    recoverViaBrowser,
-    recoverPhaseLabel,
     testBrowserEndpoint,
     browserLogin,
     browserLogout,
@@ -27,7 +25,7 @@ import {
     decodeHtmlEntities,
     captureLoreViaBrowser,
     hasClosedLorebook,
-    hasScriptLorebook,
+    closedLorePlan,
     loreProgressText,
 } from './janitorai-api.js';
 import { buildClosedLoreEntries, captureIncomplete, closedLoreReport } from './janitorai-lore-build.js';
@@ -392,27 +390,26 @@ class JanitoraiProvider extends ProviderBase {
 
             const characterName = detail.chat_name || detail.name || 'Unnamed';
 
-            // A withheld definition withholds the opening line too; both come from one recovery.
+            // A withheld definition withholds the opening line too; both come from one extraction.
             let definition = options?.definition || '';
             let firstMessage = options?.firstMessage || '';
             let recoveryError = '';
-            // Model output from the no-proxy path, already paid for in the preview. It stands in
-            // for the definition, so the proxy capture below must not run and fail on top of it.
-            let recovered = options?.recovered || null;
+            const signal = options?.signal;
+            // Closing the card is the reader's cancel: stop at the next step, and save nothing.
+            const stopIfCancelled = () => {
+                if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { cancelled: true });
+            };
             // Closed lorebooks: fire them in a capture chat and rebuild what JanitorAI injects. The
             // same capture also yields a hidden card, so it stands in for the plain extraction.
             let extractedFields = {};
             let loreCapture = null;
             let loreError = '';
-            const wantLore = CoreAPI.getSetting('janitoraiClosedLore') !== false
-                && hasBrowserEndpoint() && !isLockedNoProxy(detail)
-                && (hasClosedLorebook(detail) || (hasScriptLorebook(detail) && CoreAPI.getSetting('janitoraiLoreRebuild') !== false));
-            if (wantLore && !recovered) {
+            if (closedLorePlan(detail).want) {
                 const progress = options?.onProgress;
                 try {
                     loreCapture = await captureLoreViaBrowser(charId, undefined,
-                        progress ? (phase, d) => progress(loreProgressText(phase, d), { phase, detail: d }) : undefined,
-                        { signal: options?.signal });
+                        progress ? (phase, d) => progress(loreProgressText(phase, d), { phase, detail: d, kind: 'lore' }) : undefined,
+                        { signal });
                     if (!definition && hasHiddenDefinition(detail) && loreCapture?.card) {
                         definition = loreCapture.card;
                         firstMessage = loreCapture.firstMes || firstMessage;
@@ -423,25 +420,29 @@ class JanitoraiProvider extends ProviderBase {
                         };
                     }
                 } catch (e) {
-                    if (options?.signal?.aborted) throw e;
+                    if (signal?.aborted || e?.cancelled) throw e;
+                    // Another capture still holds the browser (one being stopped takes a moment):
+                    // importing now would leave the lorebook out, so refuse and let the user retry.
+                    if (e?.status === 409) throw new Error('Another JanitorAI extraction is still running or stopping. Wait a moment, then import again.');
                     loreError = e?.message || 'capture failed';
                     console.warn('[JanitoraiProvider] closed lorebook capture failed:', loreError);
                     api?.showToast?.(`Could not capture the closed lorebook: ${loreError}`, 'warning', 7000);
                 }
             }
-            if (!definition && !recovered && hasHiddenDefinition(detail) && hasBrowserEndpoint()) {
+            if (!definition && hasHiddenDefinition(detail) && isLockedNoProxy(detail)) {
+                // Proxy forbidden: the prompt is never assembled where the browser can read it.
+                recoveryError = 'the creator turned off proxy access, so it cannot be extracted';
+                if (!options?.requireDefinition) {
+                    api?.showToast?.('Imported the public parts only: the creator turned off proxy access, so the definition cannot be extracted.', 'info', 7000);
+                }
+            } else if (!definition && hasHiddenDefinition(detail) && hasBrowserEndpoint()) {
                 try {
-                    if (isLockedNoProxy(detail)) {
-                        // Proxy forbidden: the prompt is never assembled where the browser can read
-                        // it. This fork no longer asks JanitorAI's model to recite the card instead.
-                        throw new Error('the creator turned off proxy access, so it cannot be extracted');
-                    } else {
-                        const rec = await extractViaBrowser(charId, undefined, { signal: options?.signal });
-                        if (rec?.definition) definition = rec.definition;
-                        if (rec?.firstMessage) firstMessage = rec.firstMessage;
-                        extractedFields = { scenario: rec?.scenario, exampleDialogs: rec?.exampleDialogs, alternateGreetings: rec?.alternateGreetings };
-                    }
+                    const rec = await extractViaBrowser(charId, undefined, { signal });
+                    if (rec?.definition) definition = rec.definition;
+                    if (rec?.firstMessage) firstMessage = rec.firstMessage;
+                    extractedFields = { scenario: rec?.scenario, exampleDialogs: rec?.exampleDialogs, alternateGreetings: rec?.alternateGreetings };
                 } catch (e) {
+                    if (signal?.aborted || e?.cancelled) throw e;
                     recoveryError = e?.message || 'extraction failed';
                     console.warn('[JanitoraiProvider] definition recovery failed:', recoveryError);
                     if (!options?.requireDefinition) {
@@ -449,22 +450,24 @@ class JanitoraiProvider extends ProviderBase {
                     }
                 }
             }
-            if (options?.requireDefinition && !definition && !recovered && hasHiddenDefinition(detail)) {
+            if (options?.requireDefinition && !definition && hasHiddenDefinition(detail)) {
                 if (recoveryError) throw new Error(`Hidden definition recovery failed: ${recoveryError}`);
                 throw new Error(hasBrowserEndpoint()
                     ? 'Hidden definition recovery returned nothing'
                     : 'Definition is hidden and no browser endpoint is available');
             }
+            stopIfCancelled();
 
             await hydrateJanitoraiScripts(detail);
-            const characterCard = buildV2FromJanitorai(detail, { definition, firstMessage, recovered, ...extractedFields });
+            const characterCard = buildV2FromJanitorai(detail, { definition, firstMessage, ...extractedFields });
             if (!characterCard?.data) throw new Error('Failed to build character card');
 
             if (loreCapture) {
                 const built = await buildClosedLoreEntries(loreCapture, {
                     onProgress: options?.onProgress ? (label) => options.onProgress(label, { phase: 'rebuild' }) : undefined,
-                    signal: options?.signal,
+                    signal,
                 });
+                stopIfCancelled();
                 attachClosedLore(characterCard, built.entries, characterCard.data.name);
                 const incomplete = captureIncomplete(loreCapture.lorebook);
                 characterCard.data.extensions.janitorai = {
@@ -509,6 +512,7 @@ class JanitoraiProvider extends ProviderBase {
                 }
             }
 
+            stopIfCancelled();
             return await importFromPng({
                 characterCard,
                 imageBuffer,
@@ -521,8 +525,9 @@ class JanitoraiProvider extends ProviderBase {
                 api,
             });
         } catch (error) {
-            console.error(`[JanitoraiProvider] importCharacter failed for ${identifier}:`, error);
-            return { success: false, error: error.message };
+            const cancelled = !!(error?.cancelled || options?.signal?.aborted);
+            if (!cancelled) console.error(`[JanitoraiProvider] importCharacter failed for ${identifier}:`, error);
+            return { success: false, error: cancelled ? 'Cancelled' : error.message, cancelled };
         }
     }
 

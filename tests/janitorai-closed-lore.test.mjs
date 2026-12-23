@@ -193,3 +193,15 @@ test('buildClosedLoreEntries reports the share of captured text its entries cove
     assert.equal(built.raw, TEXT);
     assert.ok(built.coverage > 0.3 && built.coverage < 0.7, String(built.coverage));
 });
+
+test('a capture refused because another one still holds the browser fails the import instead of leaving the lore out', async () => {
+    routes.set('/janitorai-lore-capture', () => json({ ok: false, error: 'An extraction is already running; wait for it or close its card to stop it.' }, 409));
+    try {
+        const result = await provider.importCharacter(ID, { _detail: closedDetail() }, {});
+        assert.equal(result.success, false);
+        assert.match(result.error, /still running/);
+        assert.equal(saved.length, 0, 'no card without its lorebook');
+    } finally {
+        routes.set('/janitorai-lore-capture', () => json({ ok: true, card: '', context: {}, books: [], ...capture }));
+    }
+});
