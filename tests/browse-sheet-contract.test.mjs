@@ -75,6 +75,21 @@ test('an edited saved search re-runs instead of turning off', () => {
     assert.equal(view._activeSaved, 'a');
 });
 
+test('inside an open sheet with edits not yet committed, tapping the running saved search re-runs it', () => {
+    saveSearch(store, 'stub', 'a', { q: 'x' });
+    view._onSavedTap('a');
+    assert.equal(view._activeSaved, 'a');
+    // the sheet's working copy differs; the filters in force are still the saved search
+    view._sheet = { isOpen: () => true, state: { q: 'typed in the sheet', hideOwned: false }, reload() {}, refresh() {} };
+    assert.equal(view._isEdited(), true);
+    view._onSavedTap('a');
+    assert.equal(view._activeSaved, 'a', 'not turned off');
+    assert.equal(view.state.q, 'x');
+    assert.equal(view.runs, 2);
+    assert.deepEqual(toasts, ['Showing “a”', 'Showing “a”']);
+    view._sheet = null;
+});
+
 test('the registry reports whether the active source has the sheet', async () => {
     let sheet = false;
     registry.registerProvider({

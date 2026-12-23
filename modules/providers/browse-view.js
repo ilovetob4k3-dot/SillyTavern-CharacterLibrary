@@ -1014,9 +1014,10 @@ export class BrowseView {
         return next;
     }
 
+    /** Whether what the user is looking at (an open sheet's working copy included) differs from the running saved search. */
     _isEdited() {
         const entry = this._activeSaved && getSearch(savedStore, this.provider.id, this._activeSaved);
-        return !!entry && !sameState(entry.state, this.getFilterState(), this.getSheetSpec().normalize);
+        return !!entry && !sameState(entry.state, this._currentState(), this.getSheetSpec().normalize);
     }
 
     _onSavedTap(name) {
