@@ -70,6 +70,46 @@ export function deleteSearch(store, providerId, name) {
     return true;
 }
 
+/** Renames a saved search; the state and savedAt stay as they were. */
+export function renameSearch(store, providerId, oldName, newName) {
+    const clean = cleanName(newName);
+    if (!clean) return { ok: false, error: 'empty-name' };
+    const cur = readProvider(store, providerId);
+    const has = (n) => Object.prototype.hasOwnProperty.call(cur.searches, n);
+    if (!has(oldName)) return { ok: false, error: 'missing' };
+    if (clean !== oldName && has(clean)) return { ok: false, error: 'exists' };
+    const searches = { ...cur.searches };
+    const entry = searches[oldName];
+    delete searches[oldName];
+    searches[clean] = entry;
+    writeProvider(store, providerId, { ...cur, searches });
+    return { ok: true, name: clean };
+}
+
+/** Copies a saved search under the next free "<name> copy" name. */
+export function duplicateSearch(store, providerId, name) {
+    const cur = readProvider(store, providerId);
+    if (!Object.prototype.hasOwnProperty.call(cur.searches, name)) return { ok: false, error: 'missing' };
+    const has = (n) => Object.prototype.hasOwnProperty.call(cur.searches, n);
+    let copy = '';
+    for (let n = 1; !copy; n++) {
+        const suffix = n === 1 ? ' copy' : ` copy ${n}`;
+        const candidate = name.slice(0, NAME_MAX - suffix.length).trimEnd() + suffix;
+        if (!has(candidate)) copy = candidate;
+    }
+    const searches = { ...cur.searches, [copy]: { ...cur.searches[name] } };
+    writeProvider(store, providerId, { ...cur, searches });
+    return { ok: true, name: copy };
+}
+
+/** Puts back a deleted entry exactly as it was stored (v, savedAt, state). Used by Undo. */
+export function restoreSearch(store, providerId, name, entry) {
+    if (!isObj(entry)) return;
+    const cur = readProvider(store, providerId);
+    const searches = { ...cur.searches, [name]: { v: entry.v, savedAt: entry.savedAt, state: entry.state } };
+    writeProvider(store, providerId, { ...cur, searches });
+}
+
 /**
  * Copies cardex's old presets in under its provider id (cardex registers as 'cardexzip'); never
  * overwrites a shared entry, leaves cardexPresets as is.

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     BROWSE_SAVED_KEY, readFeatures, writeFeatures, listSearches, getSearch, saveSearch, deleteSearch,
-    migrateCardexPresets,
+    migrateCardexPresets, renameSearch, duplicateSearch, restoreSearch,
 } from '../modules/providers/saved-browse-state.js';
 
 function fakeStore(init = {}) {
@@ -82,4 +82,43 @@ test('a migrated preset that is deleted stays deleted', () => {
     assert.equal(deleteSearch(s, 'cardexzip', 'x'), true);
     assert.equal(migrateCardexPresets(s), 0);
     assert.equal(getSearch(s, 'cardexzip', 'x'), null);
+});
+
+test('rename keeps the state and refuses clashes', () => {
+    const s = fakeStore();
+    saveSearch(s, 'p', 'a', { q: 1 }); saveSearch(s, 'p', 'b', { q: 2 });
+    assert.deepEqual(renameSearch(s, 'p', 'a', 'b'), { ok: false, error: 'exists' });
+    assert.deepEqual(renameSearch(s, 'p', 'a', '  '), { ok: false, error: 'empty-name' });
+    assert.deepEqual(renameSearch(s, 'p', 'zz', 'c'), { ok: false, error: 'missing' });
+    assert.deepEqual(renameSearch(s, 'p', 'a', 'c'), { ok: true, name: 'c' });
+    assert.deepEqual(getSearch(s, 'p', 'c').state, { q: 1 });
+    assert.equal(getSearch(s, 'p', 'a'), null);
+});
+
+test('duplicate picks the next free copy name', () => {
+    const s = fakeStore();
+    saveSearch(s, 'p', 'x', { q: 1 });
+    assert.equal(duplicateSearch(s, 'p', 'x').name, 'x copy');
+    assert.equal(duplicateSearch(s, 'p', 'x').name, 'x copy 2');
+    assert.equal(duplicateSearch(s, 'p', 'x').name, 'x copy 3');
+    assert.deepEqual(getSearch(s, 'p', 'x copy 3').state, { q: 1 });
+    assert.deepEqual(duplicateSearch(s, 'p', 'nope'), { ok: false, error: 'missing' });
+});
+
+test('duplicate keeps the copy name within 60 characters', () => {
+    const s = fakeStore();
+    const name = 'y'.repeat(60);
+    saveSearch(s, 'p', name, {});
+    const copy = duplicateSearch(s, 'p', name);
+    assert.equal(copy.name, 'y'.repeat(55) + ' copy');
+    assert.ok(getSearch(s, 'p', copy.name));
+});
+
+test('restore puts a deleted entry back exactly', () => {
+    const s = fakeStore();
+    saveSearch(s, 'p', 'r', { q: 9 }, new Date('2026-01-01T00:00:00Z'));
+    const entry = getSearch(s, 'p', 'r');
+    deleteSearch(s, 'p', 'r');
+    restoreSearch(s, 'p', 'r', entry);
+    assert.deepEqual(getSearch(s, 'p', 'r'), entry);
 });
