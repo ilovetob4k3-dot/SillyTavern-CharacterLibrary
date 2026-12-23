@@ -357,3 +357,17 @@ test('M8: an author name with a handle still filters by that author', async (t) 
     await tick();
     assert.deepEqual(view.getFilterState().authors, ['chub/maker']);
 });
+
+// ── The preview is one of CL's overlays, as every other source's is ──
+
+test('the card preview is registered with CL\'s overlays, so Back and Escape close it', async () => {
+    const reg = overlays.filter(o => o.id === 'cdxCharModal');
+    assert.equal(reg.length, 1, JSON.stringify(overlays.map(o => o.id)));
+    assert.equal(reg[0].tier, 7, 'the tier the other sources\' previews use');
+    assert.equal(reg[0].visible, undefined, 'a .modal-overlay is open while it is not .hidden');
+    window.openCardexCharPreview({ slug: 'overlay-1', name: 'Overlay', author: 'maker', kind: 'character', tags: [] });
+    await tick();
+    assert.equal($('cdxCharModal').classList.contains('hidden'), false);
+    reg[0].close($('cdxCharModal'));
+    assert.equal($('cdxCharModal').classList.contains('hidden'), true);
+});

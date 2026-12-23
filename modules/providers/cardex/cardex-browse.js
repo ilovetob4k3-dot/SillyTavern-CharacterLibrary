@@ -735,6 +735,9 @@ function initCardexView() {
         overlay?.addEventListener('click', (e) => {
             if (e.target === overlay) closePreviewModal();
         });
+        // as every source's preview: CL's Back button, Escape and the phone's "Leave site?" safety
+        // net find open layers through this registry
+        window.registerOverlay?.({ id: 'cdxCharModal', tier: 7, close: () => closePreviewModal() });
     }
 }
 
