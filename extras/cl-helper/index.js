@@ -10,7 +10,7 @@ import { homedir, tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { join, resolve, sep, dirname } from 'node:path';
 import { existsSync, mkdirSync, readdirSync, rmSync, readFileSync, lstatSync, realpathSync } from 'node:fs';
-import { stat, lstat, readFile, writeFile, rename, unlink, readdir, open } from 'node:fs/promises';
+import { stat, lstat, readFile, writeFile, rename, unlink, readdir, open, mkdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as zlib from 'node:zlib';
 import { promisify } from 'node:util';
@@ -132,6 +132,45 @@ if (!_isLinkedInstall) {
         }
     } catch {}
 }
+
+// ----------------------------------------------------------------------------- state on disk
+//
+// What a capture changed on a remote account, written before the change, so that a run killed
+// half way (Stop, a crash, Android ending the app) can still be put back at the next start or run.
+// Under SillyTavern's data root, not the plugin folder: Update and a reinstall replace that.
+
+function stateDir() {
+    const root = globalThis.DATA_ROOT ? resolve(String(globalThis.DATA_ROOT)) : join(process.cwd(), 'data');
+    return join(root, '_cl-helper');
+}
+
+async function readState(name, fallback) {
+    try { return JSON.parse(await readFile(join(stateDir(), name), 'utf8')); }
+    catch { return fallback; }
+}
+
+// One write at a time, each of the whole value, via a temp file and a rename, so a kill mid-write
+// leaves the previous record rather than half of one.
+let _stateWrites = Promise.resolve();
+function writeState(name, value) {
+    const run = _stateWrites.then(async () => {
+        const dir = stateDir();
+        await mkdir(dir, { recursive: true });
+        const tmp = join(dir, `${name}.${randomUUID()}.tmp`);
+        await writeFile(tmp, JSON.stringify(value), 'utf8');
+        await rename(tmp, join(dir, name));
+    });
+    _stateWrites = run.catch(() => {});
+    return run;
+}
+
+// Test seam: the suite runs the fixed waits of the browser flows at a fraction of their length.
+// Unset in real use; never lengthens a wait.
+const PAUSE_SCALE = (() => {
+    const n = Number(process.env.CL_HELPER_PAUSE_SCALE);
+    return n > 0 && n <= 1 ? n : 1;
+})();
+const pause = (ms) => new Promise(r => setTimeout(r, Math.round(ms * PAUSE_SCALE)));
 
 // =============================================================================
 // Gallery thumbnails
@@ -1955,6 +1994,109 @@ async function waitForCapture(base, id, readKey, seen, waitMs, cancelled, genera
     return null;
 }
 
+// The temporary provider and chat a capture makes. Every run names its provider SP_CAPTURE_NAME
+// plus its own id, so a leftover is recognisable and never mistaken for the current run's.
+const SP_CAPTURE_NAME = 'Character Library capture (temporary)';
+const SP_CAPTURE_CHAT_NAME = 'Character Library capture';
+const SP_PENDING_FILE = 'saucepan-pending.json';
+// A provider Saucepan never lists again cannot be found to delete; stop trying after a week.
+const SP_PENDING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+// Saucepan captures in flight, by capture id. Apart from the JanitorAI jobs: the two use different
+// accounts and must not block each other (and a busy message must name the right job).
+const _saucepanInFlight = new Map();   // captureId -> { jobId, companionId, configName, configId, chatId }
+
+// Ids made but not yet deleted, on disk, for the sweep after a crash: { configs: [{id, name, at}], chats: [{id, at}] }
+let _spPending = { configs: [], chats: [] };
+
+async function spPendingLoad() {
+    const s = await readState(SP_PENDING_FILE, null);
+    if (!s || typeof s !== 'object') return;
+    const fresh = (e) => e && typeof e === 'object' && Number(e.at) > Date.now() - SP_PENDING_MAX_AGE_MS;
+    _spPending = {
+        configs: (Array.isArray(s.configs) ? s.configs : []).filter(c => fresh(c) && typeof c.name === 'string'),
+        chats: (Array.isArray(s.chats) ? s.chats : []).filter(c => fresh(c) && typeof c.id === 'string'),
+    };
+}
+const spPendingSave = () => writeState(SP_PENDING_FILE, _spPending);
+const spPendingEmpty = () => !_spPending.configs.length && !_spPending.chats.length;
+
+function spDropConfig({ id = null, name = null }) {
+    _spPending.configs = _spPending.configs.filter(c => !((id && c.id === id) || (name && c.name === name)));
+}
+
+async function spDeleteChat(chatId) {
+    try { await saucepanApi('DELETE', '/api/v1/chat', { chat_id: chatId }); }
+    catch (e) { if (e.status !== 404) throw e; }
+}
+async function spDeleteConfig(configId) {
+    try { await saucepanApi('DELETE', '/api/v1/openai_provider/config', { config_id: configId }); }
+    catch (e) { if (e.status !== 404) throw e; }
+}
+async function spListConfigs() {
+    const list = await saucepanApi('GET', '/api/v1/openai_provider/config');
+    return Array.isArray(list) ? list : (list?.configs || list?.items || []);
+}
+
+/**
+ * Deletes capture providers and chats left by runs that did not finish: every provider whose name
+ * starts with SP_CAPTURE_NAME (the user's own providers never do) and every id still on disk,
+ * except those of runs in flight now. Returns what could not be deleted.
+ */
+async function sweepSaucepanLeftovers(step = () => {}) {
+    if (!saucepanToken) return [];
+    const failed = [];
+    const active = [..._saucepanInFlight.values()];
+    const activeNames = new Set(active.map(r => r.configName));
+    const activeIds = new Set(active.flatMap(r => [r.configId, r.chatId]).filter(Boolean));
+
+    for (const chat of [..._spPending.chats]) {
+        if (activeIds.has(chat.id)) continue;
+        try {
+            await spDeleteChat(chat.id);
+            _spPending.chats = _spPending.chats.filter(c => c.id !== chat.id);
+            step(`swept chat ${chat.id}`);
+        } catch (e) { failed.push({ what: 'chat', id: chat.id, error: e.message }); }
+    }
+
+    let listed = null;
+    try { listed = await spListConfigs(); }
+    catch (e) { failed.push({ what: 'provider', error: `could not list providers: ${e.message}` }); }
+    const targets = new Map();   // configId -> name
+    for (const c of listed || []) {
+        const name = typeof c?.config_name === 'string' ? c.config_name : '';
+        if (!c?.config_id || !name.startsWith(SP_CAPTURE_NAME)) continue;
+        if (activeNames.has(name) || activeIds.has(c.config_id)) continue;
+        targets.set(c.config_id, name);
+    }
+    for (const c of _spPending.configs) {
+        if (c.id && !activeIds.has(c.id) && !activeNames.has(c.name)) targets.set(c.id, c.name);
+    }
+    for (const [id, name] of targets) {
+        try {
+            await spDeleteConfig(id);
+            spDropConfig({ id, name });
+            step(`swept provider ${id}`);
+        } catch (e) { failed.push({ what: 'provider', id, name, error: e.message }); }
+    }
+    await spPendingSave().catch(e => console.warn('[cl-helper] could not save the Saucepan cleanup record:', e.message));
+    return failed;
+}
+
+/** The plugin-start sweep: no token exists at start, so it runs at the first sign-in after one. */
+function sweepAfterSignIn() {
+    if (spPendingEmpty()) return;
+    sweepSaucepanLeftovers((m) => console.log(`[cl-helper] saucepan: ${m}`))
+        .then(failed => { for (const f of failed) console.warn(`[cl-helper] saucepan leftover ${f.what} ${f.id || f.name || ''} not deleted: ${f.error}`); })
+        .catch(() => {});
+}
+
+function spManual(f) {
+    if (f.what === 'chat') return `Delete the Saucepan chat "${SP_CAPTURE_CHAT_NAME}"${f.id ? ` (id ${f.id})` : ''}. cl-helper also retries at the next capture.`;
+    if (f.what === 'provider') return `In Saucepan's custom provider settings, delete the provider "${f.name || SP_CAPTURE_NAME}". cl-helper also retries at the next capture.`;
+    return 'The captured prompt stays on your capture endpoint until it expires (15 minutes).';
+}
+
 function registerSaucepanRoutes(router) {
     // Capture a companion through the user's endpoint: temporary provider, throwaway chat, a few
     // One send (plus any retrieval queries the user wrote), then everything deleted again.
@@ -1976,14 +2118,19 @@ function registerSaucepanRoutes(router) {
         const extra = (Array.isArray(queries) ? queries : []).filter(q => typeof q === 'string').map(q => q.slice(0, SP_SEND_CHARS)).slice(0, SP_MAX_SENDS);
         const report = (phase, n = 0) => setRecoverPhase(jobId, phase, n);
         const cancelled = () => isRecoverCancelled(jobId);
-        if (jobId) _recoverInFlight.set(jobId, { characterId: companionId, at: Date.now() });
 
         let base;
         let configId = null;
+        let providerMade = false;
         let chatId = null;
         const captureId = randomBytes(18).toString('base64url');
+        const configName = `${SP_CAPTURE_NAME} ${captureId.slice(0, 10)}`;
+        const run = { jobId, companionId, configName, configId: null, chatId: null };
+        _saucepanInFlight.set(captureId, run);
         const steps = [];
         const step = (m) => { steps.push(m); console.log(`[cl-helper] saucepan capture: ${m}`); };
+        // The answer waits for the cleanup, so it can say what was left behind.
+        let outcome;
         try {
             base = validateCaptureEndpoint(endpoint);
             report('setup');
@@ -1993,9 +2140,15 @@ function registerSaucepanRoutes(router) {
             step(`companion "${companion.name || companionId}" policy=${policy || 'unknown'}`);
             if (/^internal_only/.test(policy)) throw Object.assign(new Error('This companion only runs on Saucepan\'s own models, so no provider ever sees its prompt.'), { blocked: true });
 
+            const swept = await sweepSaucepanLeftovers(step);
+            for (const f of swept) step(`leftover ${f.what} ${f.id || f.name || ''} not deleted: ${f.error}`);
+
+            // On disk before it exists: a kill between here and the delete leaves a name to sweep.
+            _spPending.configs.push({ id: null, name: configName, at: Date.now() });
+            await spPendingSave();
             const config = await saucepanApi('POST', '/api/v1/openai_provider/config', {
                 api_key: `${captureKey}.${captureId}`,
-                config_name: 'Character Library capture (temporary)',
+                config_name: configName,
                 context_length: 2000000,
                 is_visible: false,
                 model_id: 'capture',
@@ -2007,14 +2160,17 @@ function registerSaucepanRoutes(router) {
                 provider_post_history_prompt: null,
                 use_chat_temperature_override: false,
             });
+            providerMade = true;
             configId = config?.config_id || config?.id || config?.config?.config_id || null;
             if (!configId) {
-                // Some builds answer with the full list; find ours by name.
-                const list = await saucepanApi('GET', '/api/v1/openai_provider/config').catch(() => null);
-                const items = Array.isArray(list) ? list : (list?.configs || list?.items || []);
-                configId = items.find(c => c?.config_name === 'Character Library capture (temporary)')?.config_id || null;
+                // Some builds answer with the full list, or nothing useful; find ours by its own name.
+                const items = await spListConfigs().catch(() => []);
+                configId = items.find(c => c?.config_name === configName)?.config_id || null;
             }
             if (!configId) throw new Error('Saucepan did not return the new provider\'s id.');
+            run.configId = configId;
+            for (const c of _spPending.configs) if (c.name === configName) c.id = configId;
+            await spPendingSave();
             step(`provider ${configId}`);
 
             // Same body the site sends: metadata is required, and the first open starting scenario
@@ -2023,12 +2179,15 @@ function registerSaucepanRoutes(router) {
                 .find(sc => sc && sc.id && !sc.is_locked);
             const chat = await saucepanApi('POST', '/api/v1/core/create-chat', {
                 companion_id: companionId,
-                chat_name: 'Character Library capture',
+                chat_name: SP_CAPTURE_CHAT_NAME,
                 metadata: { is_director: false },
                 scenario_id: scenario?.id || null,
             });
             chatId = chat?.chat_id || chat?.id || null;
             if (!chatId) throw new Error('Saucepan did not return the new chat\'s id.');
+            run.chatId = chatId;
+            _spPending.chats.push({ id: chatId, at: Date.now() });
+            await spPendingSave();
             step(`chat ${chatId}`);
 
             const parsed = [];
@@ -2082,7 +2241,7 @@ function registerSaucepanRoutes(router) {
             // (its companion detail lists none), so the turn right before ours is always the greeting.
             const merged = mergeSaucepanCaptures(parsed, { sentContent: '.', hasGreeting: true });
             const sectionExamples = exampleSectionText(merged);
-            res.json({
+            outcome = { status: 200, body: {
                 ok: true,
                 companionId,
                 policy,
@@ -2095,20 +2254,52 @@ function registerSaucepanRoutes(router) {
                 exampleDialogue: sectionExamples || merged.exampleDialogue,
                 raw: merged.raw,
                 steps,
-            });
+            } };
         } catch (err) {
-            if (err?.cancelled) res.status(499).json({ ok: false, cancelled: true, error: 'Capture cancelled' });
+            if (err?.cancelled) outcome = { status: 499, body: { ok: false, cancelled: true, error: 'Capture cancelled', steps } };
             else {
                 console.warn('[cl-helper] saucepan capture failed:', err.message);
-                res.status(err.blocked ? 409 : 502).json({ ok: false, blocked: !!err.blocked, error: err.message, steps });
+                outcome = { status: err.blocked ? 409 : 502, body: { ok: false, blocked: !!err.blocked, error: err.message, steps } };
             }
         } finally {
-            if (chatId) await saucepanApi('DELETE', '/api/v1/chat', { chat_id: chatId }).catch(e => console.warn('[cl-helper] capture chat not deleted:', e.message));
-            if (configId) await saucepanApi('DELETE', '/api/v1/openai_provider/config', { config_id: configId }).catch(e => console.warn('[cl-helper] capture provider not deleted:', e.message));
-            if (base && readKey) await fetch(`${base}/captures/${captureId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${readKey}` } }).catch(() => {});
+            const cleanupFailed = [];
+            if (chatId) {
+                try {
+                    await spDeleteChat(chatId);
+                    _spPending.chats = _spPending.chats.filter(c => c.id !== chatId);
+                } catch (e) { cleanupFailed.push({ what: 'chat', id: chatId, error: e.message }); }
+            }
+            if (providerMade && !configId) {
+                // Made, but Saucepan never said its id: one more look by name before giving up.
+                configId = (await spListConfigs().catch(() => [])).find(c => c?.config_name === configName)?.config_id || null;
+            }
+            if (configId) {
+                try {
+                    await spDeleteConfig(configId);
+                    spDropConfig({ id: configId, name: configName });
+                } catch (e) { cleanupFailed.push({ what: 'provider', id: configId, name: configName, error: e.message }); }
+            } else if (providerMade) {
+                cleanupFailed.push({ what: 'provider', name: configName, error: 'Saucepan did not report the provider\'s id and does not list it, so it could not be deleted.' });
+            } else {
+                // Never made (the create itself failed): nothing to sweep later.
+                spDropConfig({ name: configName });
+            }
+            if (base && readKey) {
+                const r = await fetch(`${base}/captures/${captureId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${readKey}` } })
+                    .catch(e => ({ ok: false, status: 0, statusText: e.message }));
+                if (!r.ok) cleanupFailed.push({ what: 'captures', id: captureId, error: `the capture endpoint answered ${r.status || r.statusText}` });
+            }
+            await spPendingSave().catch(e => console.warn('[cl-helper] could not save the Saucepan cleanup record:', e.message));
+            _saucepanInFlight.delete(captureId);
             clearRecoverJob(jobId);
-            if (jobId) setTimeout(() => _recoverProgress.delete(jobId), 30000);
+            if (jobId) setTimeout(() => _recoverProgress.delete(jobId), 30000).unref?.();
+            for (const f of cleanupFailed) {
+                f.manual = spManual(f);
+                step(`cleanup: ${f.what} ${f.id || f.name || ''} not deleted: ${f.error}`);
+            }
+            if (outcome && cleanupFailed.length) outcome.body.cleanupFailed = cleanupFailed;
         }
+        res.status(outcome.status).json(outcome.body);
     });
 
     // Saucepan auth: password login
@@ -2149,6 +2340,7 @@ function registerSaucepanRoutes(router) {
 
             saucepanToken = token;
             console.log('[cl-helper] Saucepan login succeeded');
+            sweepAfterSignIn();
             res.json({ ok: true, token });
         } catch (err) {
             console.error('[cl-helper] Saucepan login error:', err.message);
@@ -2167,6 +2359,7 @@ function registerSaucepanRoutes(router) {
         }
         saucepanToken = token.trim();
         console.log('[cl-helper] Saucepan token stored');
+        sweepAfterSignIn();
         res.json({ ok: true });
     });
 
@@ -3913,7 +4106,7 @@ function registerJanitoraiBrowserRoutes(router) {
         if (typeof job !== 'string' || !job || job.length > 64) {
             return res.status(400).json({ error: 'jobId is required' });
         }
-        const running = _recoverInFlight.has(job);
+        const running = _recoverInFlight.has(job) || [..._saucepanInFlight.values()].some(r => r.jobId === job);
         cancelRecoverJob(job);
         console.log(`[cl-helper] JanitorAI recover cancel requested (running=${running})`);
         res.json({ ok: true, running });
@@ -5207,6 +5400,10 @@ export async function init(router) {
     registerJanitoraiBrowserRoutes(router);
 
     console.log('[cl-helper] Character Library helper plugin loaded');
+
+    // Leftovers of runs that never finished. Saucepan's are swept at the first sign-in (no token
+    // exists yet at start).
+    await spPendingLoad().catch(() => {});
 
     // Image library load happens after route registration so a slow or
     // failed jimp import never delays /health or other routes from being
