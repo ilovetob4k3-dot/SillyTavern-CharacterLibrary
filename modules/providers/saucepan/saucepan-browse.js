@@ -9,7 +9,10 @@
 // definition extraction (anonymous search 403s).
 
 import { BrowseView } from '../browse-view.js';
-import { SAUCEPAN_SORT_OPTIONS, SAUCEPAN_FEATURE_KEYS, normalizeSaucepanState } from './saucepan-filter-state.js';
+import {
+    SAUCEPAN_SORT_OPTIONS, SAUCEPAN_FEATURE_KEYS, SAUCEPAN_DEFAULT_STATE, SAUCEPAN_LEGACY_SORTS,
+    normalizeSaucepanState, saucepanSearchBody,
+} from './saucepan-filter-state.js';
 import { createPolicyLookup, filterPolicyHits, isOwnHit } from './saucepan-policy.js';
 import CoreAPI from '../../core-api.js';
 import {
@@ -91,7 +94,7 @@ let _saucepanCreatorFullList = [];
 let saucepanCreatorSortMode = 'chat_count';
 
 // Sort + text search + open-definition toggle
-let saucepanSortMode = 'saucepan_new';
+let saucepanSortMode = SAUCEPAN_DEFAULT_STATE.sort;
 let saucepanSearchQuery = '';
 let saucepanShowLocked = false;
 
@@ -108,6 +111,8 @@ let saucepanFilterHideOwned = false;
 let saucepanFilterHidePossible = false;
 // Only companions whose creator allows custom (unvetted) providers; needs a detail lookup per card.
 let saucepanCustomProvidersOnly = false;
+// The last applied state: it carries the filters that have no control here (groups, posted, must-have, ...).
+let saucepanAppliedState = SAUCEPAN_DEFAULT_STATE;
 
 // Policy answers persist per browser (a cache, not user data, so it stays out of settings.json).
 const POLICY_CACHE_KEY = 'clSaucepanPolicyCache';
@@ -751,20 +756,12 @@ async function loadCharacters(append = false) {
         } else {
             if (!append) saucepanCurrentPage = 1;
             const persistentExclude = getProviderExcludeTags('saucepan') || [];
-            const mergedExclude = new Set(persistentExclude);
-            for (const t of saucepanExcludedTags) mergedExclude.add(t);
             const data = await searchSaucepan({
-                search: saucepanSearchQuery,
-                page: saucepanCurrentPage,
-                limit: PAGE_SIZE,
-                sort: saucepanSortMode,
-                openDefinitionOnly: !saucepanShowLocked,
-                tags: [...saucepanActiveTags],
-                excludedTags: [...mergedExclude],
-                nsfw: saucepanNsfwEnabled,
-                hideExtreme: saucepanHideExtreme,
-                fandomTags: [...saucepanActiveFandoms],
-                excludedFandomTags: [...saucepanExcludedFandoms],
+                body: saucepanSearchBody(getSaucepanFilterState(), {
+                    limit: PAGE_SIZE,
+                    offset: (saucepanCurrentPage - 1) * PAGE_SIZE,
+                    persistentExclude,
+                }),
             });
             list = data?.characters || [];
             total = data?.totalCount || 0;
@@ -914,6 +911,7 @@ function clearCreatorFilter() {
 
 function getSaucepanFilterState() {
     return normalizeSaucepanState({
+        ...saucepanAppliedState,
         sort: saucepanSortMode,
         query: saucepanSearchQuery,
         tags: [...saucepanActiveTags],
@@ -921,10 +919,10 @@ function getSaucepanFilterState() {
         fandoms: [...saucepanActiveFandoms],
         excludedFandoms: [...saucepanExcludedFandoms],
         nsfw: saucepanNsfwEnabled,
-        hideExtreme: saucepanHideExtreme,
+        contentWarnings: !saucepanHideExtreme,
         hideOwned: saucepanFilterHideOwned,
         hidePossible: saucepanFilterHidePossible,
-        showLocked: saucepanShowLocked,
+        openDefinition: !saucepanShowLocked,
         customProvidersOnly: saucepanCustomProvidersOnly,
     }).state;
 }
@@ -937,6 +935,7 @@ function setChecked(id, value) {
 /** @returns {string[]} what could not be applied */
 function applySaucepanFilterState(raw, { run = false } = {}) {
     const { state, dropped } = normalizeSaucepanState(raw);
+    saucepanAppliedState = state;
     saucepanSortMode = state.sort;
     saucepanSearchQuery = state.query;
     saucepanActiveTags = new Set(state.tags);
@@ -944,10 +943,11 @@ function applySaucepanFilterState(raw, { run = false } = {}) {
     saucepanActiveFandoms = new Set(state.fandoms);
     saucepanExcludedFandoms = new Set(state.excludedFandoms);
     if (saucepanNsfwEnabled !== state.nsfw) { saucepanNsfwEnabled = state.nsfw; setSetting('saucepanNsfw', state.nsfw); }
-    if (saucepanHideExtreme !== state.hideExtreme) { saucepanHideExtreme = state.hideExtreme; setSetting('saucepanHideExtreme', state.hideExtreme); }
+    const hideExtreme = !state.contentWarnings;
+    if (saucepanHideExtreme !== hideExtreme) { saucepanHideExtreme = hideExtreme; setSetting('saucepanHideExtreme', hideExtreme); }
     saucepanFilterHideOwned = state.hideOwned;
     saucepanFilterHidePossible = state.hidePossible;
-    saucepanShowLocked = state.showLocked;
+    saucepanShowLocked = !state.openDefinition;
     saucepanCustomProvidersOnly = state.customProvidersOnly;
 
     const sortEl = document.getElementById('saucepanSortSelect');
@@ -957,7 +957,7 @@ function applySaucepanFilterState(raw, { run = false } = {}) {
     document.getElementById('saucepanClearSearchBtn')?.classList.toggle('hidden', !state.query);
     setChecked('saucepanFilterHideOwned', state.hideOwned);
     setChecked('saucepanFilterHidePossible', state.hidePossible);
-    setChecked('saucepanHideExtreme', state.hideExtreme);
+    setChecked('saucepanHideExtreme', hideExtreme);
     setChecked('saucepanCustomProvidersOnly', state.customProvidersOnly);
     updateShowLockedToggle();
     updateNsfwToggle();
@@ -2475,9 +2475,9 @@ ${this.renderSavedSearchesControl()}
 
     applyDefaults(defaults) {
         if (defaults?.sort) {
-            saucepanSortMode = defaults.sort;
+            saucepanSortMode = SAUCEPAN_LEGACY_SORTS[defaults.sort] ?? defaults.sort;
             const el = document.getElementById('saucepanSortSelect');
-            if (el) { el.value = defaults.sort; el._customSelect?.refresh?.(); }
+            if (el) { el.value = saucepanSortMode; el._customSelect?.refresh?.(); }
         }
         if (defaults?.hideOwned) {
             saucepanFilterHideOwned = true;
@@ -2508,7 +2508,8 @@ ${this.renderSavedSearchesControl()}
             _saucepanCreatorFullList = [];
             saucepanCreatorSortMode = 'chat_count';
             saucepanSearchQuery = '';
-            saucepanSortMode = 'saucepan_new';
+            saucepanSortMode = SAUCEPAN_DEFAULT_STATE.sort;
+            saucepanAppliedState = SAUCEPAN_DEFAULT_STATE;
             saucepanActiveTags.clear();
             saucepanExcludedTags.clear();
             saucepanActiveFandoms.clear();

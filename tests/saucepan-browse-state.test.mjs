@@ -24,13 +24,13 @@ test('activate applies saved features before the first load', async () => {
 
 test('state round trip', () => {
     const x = {
-        sort: 'saucepan_popular', query: 'wlw', tags: ['omegaverse'], excludedTags: ['ntr'], fandoms: ['f1'],
-        excludedFandoms: ['f2'], nsfw: true, hideExtreme: true, hideOwned: true, hidePossible: true,
-        showLocked: true, customProvidersOnly: true,
+        sort: 'popular', query: 'wlw', tags: ['omegaverse'], excludedTags: ['ntr'], fandoms: ['f1'],
+        excludedFandoms: ['f2'], nsfw: true, contentWarnings: false, hideOwned: true, hidePossible: true,
+        openDefinition: false, customProvidersOnly: true,
     };
     view.applyFilterState(x, { run: false });
     assert.deepEqual(view.getFilterState(), normalizeSaucepanState(x).state);
-    assert.deepEqual(view.getFeatureKeys(), ['hideOwned', 'hidePossible', 'showLocked', 'customProvidersOnly']);
+    assert.deepEqual(view.getFeatureKeys(), ['hideOwned', 'hidePossible', 'openDefinition', 'customProvidersOnly']);
 });
 
 test('run:true loads once and reports what was dropped', async () => {
@@ -41,4 +41,26 @@ test('run:true loads once and reports what was dropped', async () => {
     assert.deepEqual(dropped, ['sort']);
     assert.equal(rec.calls.length, 1);
     assert.equal(rec.calls[0].text_search, 'elf');
+});
+
+test('searchSaucepan posts a given body as is', async () => {
+    rec.calls.length = 0;
+    const body = { text_search: null, order_by: 'name', asc: true, limit: 24, offset: 0 };
+    await api.searchSaucepan({ body });
+    assert.deepEqual(rec.calls[0], body);
+});
+
+test('the view sends the whole state, including filters it has no control for yet', async () => {
+    rec.calls.length = 0;
+    view.applyFilterState({ sort: 'name_asc', must: { music: true }, anyTags: [['a', 'b']] }, { run: true });
+    await tick();
+    assert.equal(rec.calls[0].order_by, 'name');
+    assert.equal(rec.calls[0].asc, true);
+    assert.equal(rec.calls[0].has_music, true);
+    assert.deepEqual(rec.calls[0].cnf_tags, [['a', 'b']]);
+});
+
+test('a legacy default sort from Settings is mapped', () => {
+    view.applyDefaults({ sort: 'saucepan_popular' });
+    assert.equal(view.getFilterState().sort, 'popular');
 });

@@ -3,6 +3,8 @@
 // creator/companion lookups. All calls go through cl-helper (transport only).
 
 import { CL_HELPER_PLUGIN_BASE } from '../provider-utils.js';
+import { SAUCEPAN_SORT_OPTIONS, SAUCEPAN_LEGACY_SORTS } from './saucepan-filter-state.js';
+import { SAUCEPAN_CW_TAGS } from './saucepan-tag-list.js';
 
 // ========================================
 // CONSTANTS
@@ -40,21 +42,6 @@ export function saucepanCdnUrl(imageId, variant = SAUCEPAN_IMG_CARD) {
 export function saucepanCompanionUrl(id) {
     return `https://saucepan.ai/companion/${id}`;
 }
-
-const SAUCEPAN_ORDER_MAP = {
-    saucepan_new: 'created',
-    saucepan_trending: 'trending',
-    saucepan_popular: 'popularity',
-};
-
-// Saucepan's own default "content warning" exclusion list, the extreme-content
-// tags the site hides by default (the "CW" toggle). Applied only when the user
-// enables the "Hide extreme content" toggle; otherwise no tags are excluded.
-const SAUCEPAN_CW_EXTREME_TAGS = [
-    'noncon_dubcon', 'incest_stepcest', 'gore', 'body_horror', 'slur_usage',
-    'self_harm_suicide', 'vore', 'cannibalism', 'feral', 'user_harm',
-    'eating_disorder', 'amputation', 'miscarriage',
-];
 
 // ========================================
 // NETWORK
@@ -235,10 +222,11 @@ export function resolveSaucepanImageUrl(url) {
  * Search Saucepan companions via the Saucepan API (proxied through cl-helper).
  * Returns results normalized to DataCat-compatible shape.
  * @param {Object} opts
+ * @param {Object} [opts.body] - a whole request body (saucepanSearchBody), posted as is; the other options are then ignored
  * @param {string} [opts.search='']
  * @param {number} [opts.page=1]
  * @param {number} [opts.limit=96]
- * @param {string} [opts.sort='saucepan_new']
+ * @param {string} [opts.sort='new'] - a SAUCEPAN_SORT_OPTIONS value
  * @param {boolean} [opts.openDefinitionOnly=true]
  * @param {string[]} [opts.tags=[]] - Tag slugs to include (AND match)
  * @param {string[]} [opts.excludedTags=[]] - Tag slugs to exclude
@@ -249,7 +237,7 @@ export async function searchSaucepan(opts = {}) {
         search = '',
         page = 1,
         limit = 96,
-        sort = 'saucepan_new',
+        sort = 'new',
         openDefinitionOnly = true,
         tags = [],
         excludedTags = [],
@@ -262,15 +250,16 @@ export async function searchSaucepan(opts = {}) {
         excludedFandomTags = [],
         matchAllFandomTags = false,
     } = opts;
-    const orderBy = SAUCEPAN_ORDER_MAP[sort] || 'created';
+    const sortValue = SAUCEPAN_LEGACY_SORTS[sort] ?? sort;
+    const { orderBy = 'created', asc = false } = SAUCEPAN_SORT_OPTIONS.find(o => o.value === sortValue) || {};
     const offset = Math.max(0, (page - 1) * limit);
 
     const baseExcluded = Array.isArray(excludedTags) ? excludedTags : [];
     const excluded = hideExtreme
-        ? Array.from(new Set([...baseExcluded, ...SAUCEPAN_CW_EXTREME_TAGS]))
+        ? Array.from(new Set([...baseExcluded, ...SAUCEPAN_CW_TAGS]))
         : baseExcluded;
 
-    const body = {
+    const body = opts.body || {
         text_search: search || null,
         tags: Array.isArray(tags) ? tags : [],
         excluded_tags: excluded,
@@ -282,7 +271,7 @@ export async function searchSaucepan(opts = {}) {
         sus: !!nsfw,
         extra_spicy: null,
         order_by: orderBy,
-        asc: false,
+        asc,
         posted_at_from: null,
         posted_at_to: null,
         match_all_tags: true,
@@ -301,7 +290,7 @@ export async function searchSaucepan(opts = {}) {
     const data = await response.json();
     const companions = data?.companions || [];
     const totalCount = data?.total_count || 0;
-    const totalPages = limit > 0 ? Math.ceil(totalCount / limit) : 0;
+    const totalPages = body.limit > 0 ? Math.ceil(totalCount / body.limit) : 0;
 
     return {
         characters: companions.map(normalizeSaucepanHit),
