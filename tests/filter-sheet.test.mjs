@@ -131,3 +131,71 @@ test('submit closes the sheet and runs the search typed into it', () => {
     assert.equal(sheet.isOpen(), false);
     assert.deepEqual(commits, [{ q: 'elf' }]);
 });
+
+/** Just enough of a DOM for open(): elements keep their children and listeners, focus is recorded. */
+function fakeDom() {
+    const doc = { activeElement: null };
+    const make = (tag) => {
+        const el = {
+            tagName: tag.toUpperCase(), children: [], childNodes: [], listeners: {}, dataset: {}, style: {}, attrs: {},
+            className: '', textContent: '', innerHTML: '', scrollTop: 0, offsetHeight: 0,
+            classList: { add() {}, remove() {}, contains: () => false },
+            appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
+            setAttribute(k, v) { this.attrs[k] = v; },
+            addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+            contains(x) { return x === this || this.children.some(c => c.contains(x)); },
+            querySelector() {
+                for (const c of this.children) {
+                    if (['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'].includes(c.tagName)) return c;
+                    const inner = c.querySelector();
+                    if (inner) return inner;
+                }
+                return null;
+            },
+            querySelectorAll: () => [],
+            replaceChildren() {},
+            remove() {},
+            focus() { doc.activeElement = this; },
+            blur() { if (doc.activeElement === this) doc.activeElement = null; },
+            fire(type, e) { for (const fn of this.listeners[type] || []) fn(e); },
+        };
+        return el;
+    };
+    Object.assign(doc, {
+        createElement: make, getElementById: () => null, querySelectorAll: () => [],
+        documentElement: make('html'), body: make('body'),
+    });
+    return doc;
+}
+
+test('the wide panel takes focus when it opens, and Escape closes it with commit', async () => {
+    const saved = { document: globalThis.document, raf: globalThis.requestAnimationFrame };
+    const doc = fakeDom();
+    globalThis.document = doc;
+    globalThis.requestAnimationFrame = () => {};
+    try {
+        const commits = [];
+        let state = { q: '' };
+        const sheet = new FilterSheet({
+            id: 'testSheet', sections: [], getState: () => state,
+            reduce: (s, a) => (a.type === 'set' ? { ...s, [a.key]: a.value } : s),
+            onCommit: (s) => commits.push(s),
+        });
+        sheet.open();
+        const overlay = doc.body.children[0];
+        const panel = overlay.children[1];
+        assert.equal(panel.className, 'fs-panel');
+        assert.ok(doc.activeElement && panel.contains(doc.activeElement), 'focus is inside the panel');
+        assert.equal(doc.activeElement.tagName, 'BUTTON');
+
+        sheet._dispatch({ type: 'set', key: 'q', value: 'elf' });
+        let stopped = false;
+        overlay.fire('keydown', { key: 'Escape', stopPropagation: () => { stopped = true; } });
+        assert.equal(sheet.isOpen(), false);
+        assert.equal(stopped, true, 'nothing under the panel hears the same Escape');
+        assert.deepEqual(commits, [{ q: 'elf' }]);
+    } finally {
+        globalThis.document = saved.document;
+        globalThis.requestAnimationFrame = saved.raf;
+    }
+});

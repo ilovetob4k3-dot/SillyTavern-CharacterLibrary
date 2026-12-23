@@ -5,6 +5,7 @@ import { renderSections } from './sheet-sections.js';
 import { sameState } from './sheet-model.js';
 
 const CLOSE_MS = 300;
+const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 /** The action a `data-fs-*` control stands for, or null. */
 export function parseAction(el) {
@@ -169,6 +170,8 @@ export class FilterSheet {
         });
         if (topZ >= 1200) overlay.style.zIndex = String(topZ + 1);
         overlay.classList.remove('hidden');
+        // Focus goes into the sheet, so the keyboard (and Escape) works there; there is no focus trap.
+        sheet.querySelector(FOCUSABLE)?.focus({ preventScroll: true });
         sheet.offsetHeight; // reflow, so the slide-in animates
         requestAnimationFrame(() => { if (this._els === els) sheet.classList.add('open'); });
 
@@ -272,6 +275,11 @@ export class FilterSheet {
 
         overlay._closeFn = () => this.close(true); // drag-to-dismiss
         backdrop.addEventListener('click', overlay._closeFn);
+        overlay.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape') return;
+            e.stopPropagation(); // nothing under the sheet closes on the same press
+            this.close(true);
+        });
         this._wire(body);
         document.body.appendChild(overlay);
         return { overlay, sheet, body, show };
