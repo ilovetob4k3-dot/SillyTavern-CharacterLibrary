@@ -24,12 +24,20 @@ let api = null;
 let _cachedLinkNode = null;
 
 // A re-upload still wears the namespace of the site it came from (a Chub card archived here keeps
-// extensions.chub); left in, CL would link the import to that provider instead of this one.
+// extensions.chub, with its expressions, related lorebooks and the like); left where it is, CL would
+// link the import to that provider instead of this one. It is moved under the cardex link
+// (extensions.cardexzip.foreign.<name>), so the card keeps it and the link stays cardex's.
 const FOREIGN_PROVIDER_NAMESPACES = ['chub', 'janitorai', 'jannyai', 'chartavern', 'pygmalion', 'wyvern', 'datacat', 'saucepan', 'botbooru'];
-function stripForeignProviderNamespaces(card) {
+function setForeignProviderNamespacesAside(card) {
     const ext = card?.data?.extensions;
-    if (!ext) return;
-    for (const ns of FOREIGN_PROVIDER_NAMESPACES) delete ext[ns];
+    if (!ext) return null;
+    const foreign = {};
+    for (const ns of FOREIGN_PROVIDER_NAMESPACES) {
+        if (!(ns in ext)) continue;
+        foreign[ns] = ext[ns];
+        delete ext[ns];
+    }
+    return Object.keys(foreign).length ? foreign : null;
 }
 
 // The card's tags and cardex's, once each whatever their case
@@ -98,7 +106,10 @@ class CardexProvider extends ProviderBase {
         if (!char.data) char.data = {};
         if (!char.data.extensions) char.data.extensions = {};
         if (!linkInfo) {
-            delete char.data.extensions[CARDEX_ID];
+            // unlinked, the card keeps the other sites' namespaces it came with (no id: no link)
+            const foreign = char.data.extensions[CARDEX_ID]?.foreign;
+            if (foreign && typeof foreign === 'object') char.data.extensions[CARDEX_ID] = { foreign };
+            else delete char.data.extensions[CARDEX_ID];
             return;
         }
         const existing = char.data.extensions[CARDEX_ID] || {};
@@ -110,6 +121,8 @@ class CardexProvider extends ProviderBase {
             pageName: linkInfo.pageName || this.getListingName(cached) || existing.pageName || null,
             tagline: linkInfo.tagline || cached?.tagline || existing.tagline || null,
             linkedAt: linkInfo.linkedAt || new Date().toISOString(),
+            // the namespaces of the sites the card came from, set aside at import
+            ...(existing.foreign && typeof existing.foreign === 'object' && { foreign: existing.foreign }),
         };
     }
 
@@ -222,7 +235,7 @@ class CardexProvider extends ProviderBase {
             if (!detail) return null;
             const card = await downloadCardexJson(detail);
             // Mirror the import exactly, or every check would flag tag and namespace diffs
-            stripForeignProviderNamespaces(card);
+            const foreign = setForeignProviderNamespacesAside(card);
             card.data.tags = mergeTags(card.data.tags, detail.tags);
             if (!card.data.creator && detail.author) card.data.creator = detail.author;
             if (detail.name) card._listingName = detail.name;
@@ -230,6 +243,7 @@ class CardexProvider extends ProviderBase {
             card.data.extensions[CARDEX_ID] = {
                 ...(card.data.extensions[CARDEX_ID] || {}),
                 tagline: detail.tagline || null,
+                ...(foreign && { foreign }),
             };
             return card;
         } catch (e) {
@@ -366,7 +380,7 @@ class CardexProvider extends ProviderBase {
             const { slug, detail, characterCard, imageBuffer } = given && given.slug === cardexSlugOf(identifier)
                 ? given : await this.prepareImport(identifier, hitData, options);
 
-            stripForeignProviderNamespaces(characterCard);
+            const foreign = setForeignProviderNamespacesAside(characterCard);
             characterCard.data.tags = mergeTags(characterCard.data.tags, detail.tags);
             if (!characterCard.data.creator && detail.author) characterCard.data.creator = detail.author;
             if (!characterCard.data.extensions) characterCard.data.extensions = {};
@@ -376,6 +390,7 @@ class CardexProvider extends ProviderBase {
                 pageName: this.getListingName(detail),
                 tagline: detail.tagline || null,
                 linkedAt: new Date().toISOString(),
+                ...(foreign && { foreign }),
             };
 
             assignGalleryId(characterCard, options, api);

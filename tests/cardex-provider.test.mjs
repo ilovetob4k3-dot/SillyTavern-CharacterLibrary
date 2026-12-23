@@ -291,3 +291,29 @@ test('M5: cardex.zip\'s own absolute URLs are still used', async () => {
     assert.equal(detail.pngUrl, `https://cardex.zip${DETAIL.files[0].downloads.mirrored}`);
     assert.equal((await cardexApi.downloadCardexJson(detail)).data.name, 'Red Hood');
 });
+
+// ── M6: another site's namespace on the card is kept, out of the way ──
+
+test('M6: the card\'s Chub namespace is kept under the cardex link, where it does not link the card to Chub', async () => {
+    reset();
+    const result = await provider.importCharacter(SLUG, null);
+    assert.equal(result.success, true, result.error);
+    const saved = embedded.at(-1);
+    assert.equal(saved.data.extensions.chub, undefined, 'CL would link the import to Chub');
+    assert.deepEqual(saved.data.extensions.cardexzip.foreign, { chub: DOWNLOAD.data.extensions.chub });
+    assert.deepEqual(saved.data.extensions.cardex, DOWNLOAD.data.extensions.cardex);
+    assert.equal(provider.getLinkInfo(saved).id, SLUG);
+
+    // the update check reads the remote card the same way, so the namespace is no difference
+    const remote = await provider.fetchRemoteCard(provider.getLinkInfo(saved));
+    assert.equal(remote.data.extensions.chub, undefined);
+    assert.deepEqual(remote.data.extensions.cardexzip.foreign, { chub: DOWNLOAD.data.extensions.chub });
+
+    // relinking keeps it, and so does unlinking
+    const char = structuredClone(saved);
+    provider.setLinkInfo(char, { id: SLUG, origin: API_ORIGIN });
+    assert.deepEqual(char.data.extensions.cardexzip.foreign, { chub: DOWNLOAD.data.extensions.chub });
+    provider.setLinkInfo(char, null);
+    assert.equal(provider.getLinkInfo(char), null);
+    assert.deepEqual(char.data.extensions.cardexzip, { foreign: { chub: DOWNLOAD.data.extensions.chub } });
+});
