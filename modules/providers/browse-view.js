@@ -4,11 +4,11 @@ import CoreAPI from '../core-api.js';
 import { readFeatures, writeFeatures, listSearches, getSearch, saveSearch, deleteSearch, renameSearch, duplicateSearch, restoreSearch } from './saved-browse-state.js';
 import { renderSavedControl, renderSavedList } from './saved-searches-view.js';
 import { FilterSheet } from './filter-sheet/filter-sheet.js';
+import { showUndoToast, openSaveNew, openSavedMenu, closeSavedMenu } from './filter-sheet/saved-menu.js';
 import { esc, renderChipStrip, renderSavedRow, savedTapAction, sameState, realChipCount } from './filter-sheet/sheet-model.js';
 
 const savedStore = { get: (k) => CoreAPI.getSetting(k), set: (k, v) => CoreAPI.setSetting(k, v) };
 const LONG_PRESS_MS = 480;
-const UNDO_MS = 6000;
 import { normalizeBrowseName, isMobileMode, scrollBrowseListTop, fetchWithProxy, slugify } from './provider-utils.js';
 import { CHUB_API_BASE, getChubHeaders, extractNodes } from './chub/chub-api.js';
 import { BOTBOORU_BASE, fetchBotbooruUser } from './botbooru/botbooru-api.js';
@@ -877,13 +877,24 @@ export class BrowseView {
             <div id="${pid}SheetTop" class="fs-top">
                 <div class="fs-saved-row">${saved}</div>
                 <div class="fs-strip">${strip}</div>
-                <div id="${pid}ResultLine" class="fs-result-line"></div>
+                <div class="fs-result-row">
+                    <div id="${pid}ResultLine" class="fs-result-line"></div>
+                    <button type="button" class="fs-refresh" aria-label="Refresh" title="Refresh">
+                        <i class="fa-solid fa-sync"></i>
+                    </button>
+                </div>
                 <button type="button" id="${pid}SheetPill" class="fs-pill">
                     <i class="fa-solid fa-magnifying-glass"></i>
                     <span class="fs-pill-text">${esc(pillText)}</span>
                     <span class="fs-pill-count">${esc(pillCount)}</span>
                 </button>
             </div>`;
+    }
+
+    /** The source's own Refresh button does the work; it stays in the filter bar, hidden on phones. */
+    _refresh() {
+        const id = this.mobileFilterIds?.refresh;
+        if (id) document.getElementById(id)?.click();
     }
 
     openFilterSheet() {
@@ -1080,153 +1091,10 @@ export class BrowseView {
         });
     }
 
-    /** CL's toasts take no buttons, so this one is built here, in the same container and style. */
-    _showUndoToast(message, onUndo) {
-        const container = document.getElementById('toastContainer');
-        if (!container) return CoreAPI.showToast(message, 'info');
-        const toast = document.createElement('div');
-        toast.className = 'toast info';
-        toast.innerHTML = `<div class="toast-message">${esc(message)}</div><button type="button" class="fs-undo">Undo</button>`;
-        const timer = setTimeout(() => toast.remove(), UNDO_MS);
-        toast.querySelector('button').addEventListener('click', () => {
-            clearTimeout(timer);
-            toast.remove();
-            onUndo();
-        });
-        container.appendChild(toast);
-    }
-
-    _openSaveNew(anchor = document.activeElement) {
-        const menu = this._buildMenu('Save this search', anchor);
-        if (menu) this._showNameForm(menu, '', (name, replace) => this._saveSearchAs(name, replace));
-    }
-
-    _openSavedMenu(name, anchor = document.activeElement) {
-        const menu = this._buildMenu(name, anchor);
-        if (!menu) return;
-        const actions = [
-            ['Run', 'fa-play', () => {
-                this._runSaved(name);
-                if (this._sheet?.isOpen()) this._sheet.reload();
-            }],
-            ['Update with current filters', 'fa-floppy-disk', () => this._saveSearchAs(name, true)],
-            ['Rename', 'fa-pen', null],
-            ['Duplicate', 'fa-copy', () => this._duplicateSaved(name)],
-            ['Delete', 'fa-trash', () => this._deleteSaved(name)],
-        ];
-        for (const [label, icon, run] of actions) {
-            const item = document.createElement('button');
-            item.type = 'button';
-            item.className = 'fs-menu-item';
-            item.innerHTML = `<i class="fa-solid ${icon}"></i> ${label}`;
-            item.addEventListener('click', () => {
-                if (!run) {
-                    this._showNameForm(menu, name, (next) => (this._renameSaved(name, next) ? 'saved' : 'kept'));
-                    return;
-                }
-                this._closeSavedMenu();
-                run();
-            });
-            menu.body.appendChild(item);
-        }
-        menu.place();
-        menu.body.querySelector('button').focus({ preventScroll: true });
-    }
-
-    /** Swaps the menu's content for a name box. `submit` returns 'saved', 'exists' (ask to replace) or other. */
-    _showNameForm(menu, value, submit) {
-        menu.body.innerHTML = `
-            <input type="text" class="fs-menu-input" maxlength="60" aria-label="Name" placeholder="Name this search" autocomplete="off">
-            <div class="fs-menu-replace hidden"></div>
-            <div class="fs-menu-actions">
-                <button type="button" class="fs-menu-cancel">Cancel</button>
-                <button type="button" class="fs-menu-save">Save</button>
-            </div>`;
-        const input = menu.body.querySelector('input');
-        const replace = menu.body.querySelector('.fs-menu-replace');
-        const save = menu.body.querySelector('.fs-menu-save');
-        input.value = value;
-        let confirming = false;
-        const go = () => {
-            const result = submit(input.value, confirming);
-            if (result === 'saved') return this._closeSavedMenu();
-            if (result !== 'exists') return;
-            confirming = true;
-            replace.textContent = `Replace “${input.value.trim()}”?`;
-            replace.classList.remove('hidden');
-            save.textContent = 'Replace';
-        };
-        input.addEventListener('input', () => {
-            confirming = false;
-            replace.classList.add('hidden');
-            save.textContent = 'Save';
-        });
-        input.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); go(); }
-        });
-        save.addEventListener('click', go);
-        menu.body.querySelector('.fs-menu-cancel').addEventListener('click', () => this._closeSavedMenu());
-        menu.place();
-        input.focus({ preventScroll: true });
-    }
-
-    /** A bottom sheet on phones, a popover by the anchor on wider screens. Null when one is already up. */
-    _buildMenu(title, anchor) {
-        if (this._menu && !this._menu.classList.contains('hidden')) return null;
-        this._menu?.remove(); // one that Android back only hid
-        const phone = document.documentElement.classList.contains('cl-mobile');
-        const rect = anchor && anchor !== document.body ? anchor.getBoundingClientRect?.() : null;
-        const overlay = document.createElement('div');
-        overlay.id = `${this.provider.id}SavedMenu`;
-        overlay.className = phone ? 'mobile-sheet-overlay' : 'fs-menu-overlay';
-        overlay.innerHTML = `
-            <div class="${phone ? 'mobile-sheet-backdrop' : 'fs-menu-backdrop'}"></div>
-            <div class="${phone ? 'mobile-sheet fs-menu' : 'fs-popover fs-menu'}" role="dialog">
-                ${phone ? '<div class="mobile-sheet-handle"></div>' : ''}
-                <div class="fs-menu-title">${esc(title)}</div>
-                <div class="fs-menu-body"></div>
-            </div>`;
-        const [backdrop, box] = overlay.children;
-        // Above the filter sheet, or whatever else is on top
-        let topZ = 1200;
-        document.querySelectorAll('.cl-modal.visible, .modal-glass:not(.hidden), .mobile-sheet-overlay:not(.hidden), .fs-panel-overlay:not(.hidden)').forEach(el => {
-            const z = parseInt(getComputedStyle(el).zIndex, 10);
-            if (z > topZ) topZ = z;
-        });
-        overlay.style.zIndex = String(topZ + 1);
-        overlay._closeFn = () => this._closeSavedMenu(); // drag-to-dismiss
-        // Only a press that began on the backdrop: the release of a long-press must not shut the menu.
-        let pressed = false;
-        backdrop.addEventListener('pointerdown', () => { pressed = true; });
-        backdrop.addEventListener('click', () => { if (pressed) this._closeSavedMenu(); });
-        overlay.addEventListener('keydown', (e) => {
-            if (e.key !== 'Escape') return;
-            e.stopPropagation();
-            this._closeSavedMenu();
-        });
-        document.body.appendChild(overlay);
-        this._menu = overlay;
-        if (phone) {
-            box.offsetHeight; // reflow, so the slide-in animates
-            requestAnimationFrame(() => box.classList.add('open'));
-            window.pushOverlayGuard?.();
-        }
-        const place = () => {
-            if (phone) return;
-            const { offsetWidth: w, offsetHeight: h } = box;
-            const left = rect ? rect.left : (window.innerWidth - w) / 2;
-            const top = !rect ? (window.innerHeight - h) / 2
-                : rect.bottom + 4 + h <= window.innerHeight ? rect.bottom + 4 : rect.top - 4 - h;
-            box.style.left = `${Math.max(8, Math.min(left, window.innerWidth - w - 8))}px`;
-            box.style.top = `${Math.max(8, top)}px`;
-        };
-        return { body: box.querySelector('.fs-menu-body'), place };
-    }
-
-    _closeSavedMenu() {
-        this._menu?.remove();
-        this._menu = null;
-    }
+    _showUndoToast(message, onUndo) { showUndoToast(message, onUndo); }
+    _openSaveNew(anchor) { openSaveNew(this, anchor); }
+    _openSavedMenu(name, anchor) { openSavedMenu(this, name, anchor); }
+    _closeSavedMenu() { closeSavedMenu(this); }
 
     _initSheetTop() {
         const top = document.getElementById(`${this.provider.id}SheetTop`);
@@ -1279,6 +1147,7 @@ export class BrowseView {
             if (hit('.fs-clear-all')) return this._clearAll();
             if (hit('.fs-update')) return this._saveSearchAs(this._activeSaved, true);
             if (hit('.fs-saved-new')) return this._openSaveNew(hit('.fs-saved-new'));
+            if (hit('.fs-refresh')) return this._refresh();
             if (hit('.fs-pill')) return this.openFilterSheet();
         });
         // A sideways scroll of the saved row must not also swipe between views (library-mobile.js).

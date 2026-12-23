@@ -52,8 +52,19 @@
 .fs-saved-row { overflow-x: auto; scrollbar-width: none; }
 .fs-strip { flex-wrap: wrap; }
 .fs-saved-chip { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-.fs-result-line { font-size: var(--font-sm); color: var(--text-secondary); }
-.fs-result-line:empty { display: none; }
+.fs-result-row { display: flex; align-items: center; gap: 8px; }
+.fs-result-line { flex: 1; min-width: 0; font-size: var(--font-sm); color: var(--text-secondary); }
+.fs-refresh {
+    flex-shrink: 0;
+    width: 44px;
+    height: 44px;
+    margin-left: auto;
+    border: 1px solid var(--glass-border);
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
 
 .fs-pill { display: none; }
 html.cl-mobile .fs-pill {

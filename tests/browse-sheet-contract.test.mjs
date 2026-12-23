@@ -159,3 +159,13 @@ test('openFilterSheet builds the sheet and keeps a sections function live', asyn
         FilterSheet.prototype.open = open;
     }
 });
+
+test("the result line has a Refresh button that presses the source's own", () => {
+    assert.match(view.renderSheetTopArea(), /<button type="button" class="fs-refresh" aria-label="Refresh"/);
+    let clicks = 0;
+    env.elements.set('stubRefreshBtn', { click: () => clicks++ });
+    Object.defineProperty(view, 'mobileFilterIds', { value: { refresh: 'stubRefreshBtn' } });
+    view._refresh();
+    env.elements.delete('stubRefreshBtn');
+    assert.equal(clicks, 1);
+});
