@@ -1147,7 +1147,8 @@ function closePreviewModal() {
 
 // Imports still running, by character id. Closing the card cancels its import, but stopping takes
 // a moment; until it has, reopening the card must not offer a second import of the same character.
-const jaImportsInFlight = new Set();
+// charId -> the import's run, so an old import ending never releases a newer one's guard.
+const jaImportsInFlight = new Map();
 
 const selectedId = () => String(jaSelectedChar?.character_id || jaSelectedChar?.id || '');
 
@@ -1171,20 +1172,29 @@ function importStepLabel(extra) {
 async function importCharacter(hit) {
     const charId = String(hit?.character_id || hit?.id || '');
     if (!charId || jaImportsInFlight.has(charId)) return;
-    jaImportsInFlight.add(charId);
 
     const importBtn = document.getElementById('janitoraiImportBtn');
     // One run owns the banner and carries the signal: closing the card aborts it, which reaches
     // cl-helper too. It is live only while this card is open and this import is its newest job.
     const run = startRecoverRun(charId, 'import');
+    jaImportsInFlight.set(charId, run);
+    const release = () => { if (jaImportsInFlight.get(charId) === run) jaImportsInFlight.delete(charId); };
     // Opening or closing a preview moves the detail token, so this tells the preview this import
     // started in from the same card opened again later.
     const session = jaDetailToken;
     const live = () => isRecoverRunLive(run);
     const setBtn = (html) => { if (importBtn && live()) { importBtn.disabled = true; importBtn.innerHTML = html; } };
     setBtn('<i class="fa-solid fa-spinner fa-spin"></i> Checking...');
+    // Until the provider starts its network work there is nothing to wait for: a card closed before
+    // then (Back on the duplicate warning, say) is free to import again at once.
+    let started = false;
+    run.controller.signal.addEventListener('abort', () => { if (!started) release(); }, { once: true });
 
     let inheritedGalleryId = null;
+    // Replace: the character to delete, but only once the new card is ready to be written.
+    let toReplace = null;
+    let replaced = false;
+    let charName = hit.name || '';
 
     try {
         const provider = CoreAPI.getProvider('janitorai');
@@ -1197,7 +1207,7 @@ async function importCharacter(hit) {
         if (!live()) return;
 
         const detail = hit._detail || null;
-        const charName = detail?.chat_name || detail?.name || hit.name || '';
+        charName = detail?.chat_name || detail?.name || hit.name || '';
         const charCreator = detail?.creator_name || hit.creator_name || '';
 
         const duplicateMatches = await checkCharacterForDuplicatesAsync({
@@ -1231,11 +1241,8 @@ async function importCharacter(hit) {
                 return;
             }
             if (result.choice === 'replace') {
-                const toReplace = duplicateMatches[0].char;
+                toReplace = duplicateMatches[0].char;
                 inheritedGalleryId = getCharacterGalleryId(toReplace);
-                setBtn('<i class="fa-solid fa-spinner fa-spin"></i> Replacing...');
-                const ok = await deleteCharacter(toReplace, false);
-                if (!ok) console.warn('[JanitoraiBrowse] Could not delete existing character, importing anyway');
             }
         }
 
@@ -1248,7 +1255,15 @@ async function importCharacter(hit) {
         if (lore) setRecoverProgress(loreProgressText('setup'), 'Importing the closed lorebook, this can take a few minutes');
         else if (extract) setRecoverProgress('Reading the assembled prompt from JanitorAI.');
 
+        started = true;
         const result = await provider.importCharacter(charId, { _detail: detail }, {
+            // The old character goes only now, when the new one is complete; the provider then
+            // writes it even if the card is closed, so a Replace never ends with neither.
+            beforeWrite: toReplace ? async () => {
+                setBtn('<i class="fa-solid fa-spinner fa-spin"></i> Replacing...');
+                replaced = await deleteCharacter(toReplace, false);
+                if (!replaced) console.warn('[JanitoraiBrowse] Could not delete existing character, importing anyway');
+            } : undefined,
             onProgress: (label, extra) => {
                 if (!live()) return;
                 setBtn(`<i class="fa-solid fa-spinner fa-spin"></i> ${importStepLabel(extra)}`);
@@ -1262,6 +1277,16 @@ async function importCharacter(hit) {
         });
         const stillOpen = live();
         if (!result.success) {
+            // The old character is gone and the new one was not written: say so, card open or not.
+            if (replaced) {
+                if (stillOpen) { endRecoverRun(run); clearRecoverProgress(); }
+                showToast(`Import failed: "${charName}" was removed from your library and not replaced (${result.error || 'import failed'}).`, 'error', 12000);
+                if (stillOpen && importBtn) {
+                    importBtn.disabled = false;
+                    importBtn.innerHTML = '<i class="fa-solid fa-download"></i> Import';
+                }
+                return;
+            }
             // The reader closed the card: that is a cancel, not a failure to report. A real
             // failure is reported below, while this import still owns the card.
             if (result.cancelled || !stillOpen) return;
@@ -1308,7 +1333,7 @@ async function importCharacter(hit) {
             importBtn.innerHTML = '<i class="fa-solid fa-download"></i> Import';
         }
     } finally {
-        jaImportsInFlight.delete(charId);
+        release();
         // The card may have been reopened while this import was stopping; it can import again now.
         if (!live() && selectedId() === charId && !jaRecoverRun) refreshImportButton();
     }

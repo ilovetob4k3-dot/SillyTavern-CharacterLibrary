@@ -1403,18 +1403,24 @@ function closePreviewModal() {
 // The import the open card owns (closing the card aborts it), and every import still running by
 // character id: one that was cancelled takes a moment to stop, and must not get a twin meanwhile.
 let saucepanImportRun = null;
-const saucepanImportsInFlight = new Set();
+// charId -> the import's controller, so an old import ending never releases a newer one's guard.
+const saucepanImportsInFlight = new Map();
 
 async function importSaucepanCharacter(hit, opts = {}) {
     const charId = String(getCharId(hit) || '');
     if (!charId || saucepanImportsInFlight.has(charId)) return;
-    saucepanImportsInFlight.add(charId);
     // A locked card's main button must fall back to unavailable, never to an armed Import.
     const failState = (opts.allowPartial || opts.capture) ? 'unavailable' : 'import';
     const session = saucepanDetailFetchToken;
     const run = new AbortController();
     saucepanImportRun?.abort();
     saucepanImportRun = run;
+    saucepanImportsInFlight.set(charId, run);
+    const release = () => { if (saucepanImportsInFlight.get(charId) === run) saucepanImportsInFlight.delete(charId); };
+    // Until the provider starts its network work there is nothing to wait for: a card closed before
+    // then (Back on the duplicate warning, say) is free to import again at once.
+    let started = false;
+    run.signal.addEventListener('abort', () => { if (!started) release(); }, { once: true });
     const live = () => saucepanImportRun === run && !run.signal.aborted;
 
     const importBtn = document.getElementById('saucepanImportBtn');
@@ -1422,6 +1428,10 @@ async function importSaucepanCharacter(hit, opts = {}) {
     setBtn('<i class="fa-solid fa-spinner fa-spin"></i> Checking...');
 
     let inheritedGalleryId = null;
+    // Replace: the character to delete, but only once the new card is ready to be written.
+    let toReplace = null;
+    let replaced = false;
+    let charName = hit.name || '';
 
     try {
         if (saucepanDetailFetchPromise) {
@@ -1431,7 +1441,7 @@ async function importSaucepanCharacter(hit, opts = {}) {
 
         // Prefer the natively-extracted V2 for a richer duplicate check.
         const v2 = hit._v2Card?.data || null;
-        const charName = v2?.name || hit.name || '';
+        charName = v2?.name || hit.name || '';
         const charCreator = v2?.creator || getCreatorName(hit) || '';
 
         const duplicateMatches = await checkCharacterForDuplicatesAsync({
@@ -1464,13 +1474,8 @@ async function importSaucepanCharacter(hit, opts = {}) {
             }
 
             if (result.choice === 'replace') {
-                const toReplace = duplicateMatches[0].char;
+                toReplace = duplicateMatches[0].char;
                 inheritedGalleryId = getCharacterGalleryId(toReplace);
-                setBtn('<i class="fa-solid fa-spinner fa-spin"></i> Replacing...');
-                const deleteSuccess = await deleteCharacter(toReplace, false);
-                if (!deleteSuccess) {
-                    console.warn('[SaucepanBrowse] Could not delete existing character, proceeding anyway');
-                }
             }
         }
 
@@ -1481,8 +1486,16 @@ async function importSaucepanCharacter(hit, opts = {}) {
 
         // The provider re-runs native extraction and downloads the avatar; a capture (the
         // notice's, or the default one on import) reports its steps here.
+        started = true;
         const result = await provider.importCharacter(charId, hit, {
             inheritedGalleryId,
+            // The old character goes only now, when the new one is complete; the provider then
+            // writes it even if the card is closed, so a Replace never ends with neither.
+            beforeWrite: toReplace ? async () => {
+                setBtn('<i class="fa-solid fa-spinner fa-spin"></i> Replacing...');
+                replaced = await deleteCharacter(toReplace, false);
+                if (!replaced) console.warn('[SaucepanBrowse] Could not delete existing character, proceeding anyway');
+            } : undefined,
             allowPartial: !!opts.allowPartial,
             capture: !!opts.capture,
             signal: run.signal,
@@ -1494,6 +1507,12 @@ async function importSaucepanCharacter(hit, opts = {}) {
         });
         const stillOpen = live();
         if (!result.success) {
+            // The old character is gone and the new one was not written: say so, card open or not.
+            if (replaced) {
+                if (stillOpen) { saucepanImportRun = null; setImportButtonState(failState, hit); }
+                showToast(`Import failed: "${charName}" was removed from your library and not replaced (${result.error || 'import failed'}).`, 'error', 12000);
+                return;
+            }
             // The reader closed the card: a cancel, not a failure to report.
             if (result.cancelled || !stillOpen) return;
             throw new Error(result.error || 'Import failed');
@@ -1547,7 +1566,7 @@ async function importSaucepanCharacter(hit, opts = {}) {
         showToast(`Import failed: ${err.message}`, 'error');
         setImportButtonState(failState, hit);
     } finally {
-        saucepanImportsInFlight.delete(charId);
+        release();
         // Reopened while this import was stopping: the card can import again now.
         if (saucepanDetailFetchToken !== session && saucepanSelectedChar && String(getCharId(saucepanSelectedChar)) === charId) {
             const b = document.getElementById('saucepanImportBtn');

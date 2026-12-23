@@ -377,7 +377,13 @@ class JanitoraiProvider extends ProviderBase {
      * @param {string} identifier - character UUID
      * @param {Object} [hitData] - pre-fetched listing row or detail, when the caller has one
      */
+    /**
+     * @param {() => Promise<void>} [options.beforeWrite] - awaited once the new card is complete, right before it
+     *   is written (a Replace deletes the old character here). From then on a cancel is ignored:
+     *   the write always follows, so a deleted character is always replaced.
+     */
     async importCharacter(identifier, hitData, options = {}) {
+        let committed = false;
         try {
             const charId = String(identifier);
 
@@ -513,6 +519,10 @@ class JanitoraiProvider extends ProviderBase {
             }
 
             stopIfCancelled();
+            if (options.beforeWrite) {
+                committed = true;
+                await options.beforeWrite();
+            }
             return await importFromPng({
                 characterCard,
                 imageBuffer,
@@ -525,7 +535,7 @@ class JanitoraiProvider extends ProviderBase {
                 api,
             });
         } catch (error) {
-            const cancelled = !!(error?.cancelled || options?.signal?.aborted);
+            const cancelled = !committed && !!(error?.cancelled || options?.signal?.aborted);
             if (!cancelled) console.error(`[JanitoraiProvider] importCharacter failed for ${identifier}:`, error);
             return { success: false, error: cancelled ? 'Cancelled' : error.message, cancelled };
         }
