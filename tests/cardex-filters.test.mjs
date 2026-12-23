@@ -351,3 +351,36 @@ test('enter: a typed word that is a chosen tag under another slug adds nothing',
     assert.deepEqual([s.tags, s.notTags], [[ELF], []]);
     assert.deepEqual(act(make({ notTags: [ELF] }), { type: 'enter', key: 'tags', value: '-Elf' }).notTags, [ELF]);
 });
+
+// ── M2: the strip shows what is sent, and only that ──
+
+test('M2: Relevance without words gets no chip, as newest is sent', () => {
+    assert.equal(params({ sort: 'relevance' }), 'sort=newest');
+    assert.equal(chip({ sort: 'relevance' }, 'sort'), undefined);
+    assert.equal(countCardexFilters(make({ sort: 'relevance' })), 0);
+    assert.equal(chip({ sort: 'relevance', q: 'elf' }, 'sort').label, 'Relevance');
+});
+
+test('M2: a minimum above the maximum shows the range that is sent', () => {
+    const over = { minTokens: 500, maxTokens: 200 };
+    assert.equal(params(over), 'max_tokens=500&min_tokens=200&sort=newest');
+    assert.equal(chip(over, 'minTokens').label, '≥ 200 tokens');
+    assert.equal(chip(over, 'maxTokens').label, '≤ 500 tokens');
+    // each chip takes off what it names, from the search in force (which the view keeps normalised)
+    const inForce = normalizeCardexState(make(over)).state;
+    assert.deepEqual([inForce.minTokens, inForce.maxTokens], [200, 500]);
+    assert.equal(cardexParams({ ...inForce, ...chip(over, 'maxTokens').patch }, 1, today), 'min_tokens=200&sort=newest');
+    assert.equal(cardexParams({ ...inForce, ...chip(over, 'minTokens').patch }, 1, today), 'max_tokens=500&sort=newest');
+});
+
+test('M2: has_cover does nothing for lorebooks, so they get no cover chip and do not send it', () => {
+    assert.equal(chip({ kind: 'lorebook', hasCover: false }, 'hasCover'), undefined);
+    assert.equal(params({ kind: 'lorebook', hasCover: false }), 'kind=lorebook&sort=newest');
+    assert.ok(chip({ kind: 'both', hasCover: false }, 'hasCover'));
+    assert.ok(params({ kind: 'character', hasCover: false }).includes('has_cover=false'));
+});
+
+test('M2: no "Search in" box checked searches every field, and the stored search says so', () => {
+    assert.equal(params({ fields: [] }), 'sort=newest');
+    assert.deepEqual(normalizeCardexState(make({ fields: [] })).state.fields, [...CARDEX_DEFAULT_STATE.fields]);
+});

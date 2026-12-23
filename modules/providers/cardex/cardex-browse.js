@@ -10,7 +10,7 @@ import CoreAPI from '../../core-api.js';
 import { IMG_PLACEHOLDER, formatNumber, skeletonLines, deferCall, finishBrowseImport, renderBrowseError } from '../provider-utils.js';
 import {
     CARDEX_SORTS, CARDEX_SOURCES, CARDEX_PAGE_SIZE,
-    searchCardex, fetchCardexCard, cardexCardPageUrl, cardexSearchPageUrl,
+    searchCardex, fetchCardexCard, cardexCardPageUrl, cardexSearchPageUrl, CARDEX_LOREBOOK_REFUSAL,
 } from './cardex-api.js';
 import { normalizeCardexState, countCardexFilters } from './cardex-filters.js';
 import { cardexSheetSpec, rememberAuthorNames, onCardexSheetOpen, cardexCountFor, cardexKnownCount } from './cardex-sheet.js';
@@ -55,7 +55,9 @@ const FIELD_NAMES = {
 
 let cdxSearch = normalizeCardexState({}).state; // the v2 state in force (Features keys included)
 let cdxRows = [];
-let cdxPage = 1;
+let cdxPage = 1;             // the last page whose rows are in cdxRows
+let cdxRowsKey = null;       // the normalised search cdxRows belong to
+let cdxFirstPagePending = false; // a page-1 load started and has not landed (or was cut off)
 let cdxHasMore = true;
 let cdxIsLoading = false;
 let cdxLoadToken = 0;
@@ -82,11 +84,19 @@ function rememberLast() {
     setSetting(SETTING_LAST, normalizeCardexState(cdxSearch).state);
 }
 
-/** The last search (v1 or v2) when "Come back to my last search" is on, else the defaults. */
+/**
+ * The last search (v1 or v2) when "Come back to my last search" is on, else the defaults. Parts it
+ * could not keep are named once, as a saved search does; it is then kept as it now is.
+ */
 function startingSearch() {
     const last = restoreLastEnabled() ? getSetting(SETTING_LAST) : null;
     cdxRestored = !!(last && typeof last === 'object');
-    return normalizeCardexState(cdxRestored ? last : {}).state;
+    const { state, dropped } = normalizeCardexState(cdxRestored ? last : {});
+    if (cdxRestored && dropped.length) {
+        setSetting(SETTING_LAST, state);
+        showToast(`Your last cardex search was saved by an older version; left out: ${dropped.map(k => FIELD_NAMES[k] || k).join(', ')}`, 'warning', 6000);
+    }
+    return state;
 }
 
 // ========================================
@@ -141,7 +151,6 @@ function runSearch() {
     syncToolbar();
     rememberLast();
     cardexBrowseView?.rememberFeatures();
-    cdxPage = 1;
     loadCharacters(false);
     refreshResultLine();
     cardexBrowseView?.refreshSheetTop();
@@ -234,14 +243,19 @@ function renderGrid(rows, append = false) {
 }
 
 // Settings > Online exclude tags and the Library checkboxes, on the client
-function passesClientFilters(rows) {
+function passesClientFilters(rows, search = cdxSearch) {
     const exclude = (getProviderExcludeTags(PROVIDER_ID) || []).map(t => String(t).toLowerCase());
     return rows.filter(r => {
         if (exclude.length && r.tags.some(t => exclude.includes(t.toLowerCase()))) return false;
-        if (cdxSearch.hideOwned && isCharInLocalLibrary(r)) return false;
-        if (cdxSearch.hidePossible && isCharPossibleMatchObj(r)) return false;
+        if (search.hideOwned && isCharInLocalLibrary(r)) return false;
+        if (search.hidePossible && isCharPossibleMatchObj(r)) return false;
         return true;
     });
+}
+
+/** The rows whose slug `seen` does not hold yet, each once; `seen` takes their slugs. */
+function unseenRows(rows, seen) {
+    return rows.filter(r => !seen.has(r.slug) && !!seen.add(r.slug));
 }
 
 function showNotice(html) {
@@ -255,10 +269,26 @@ function showNotice(html) {
 // SEARCH / LOAD
 // ========================================
 
+const searchKey = (search) => JSON.stringify(normalizeCardexState(search).state);
+
+/** Whether cdxRows are not the search in force: another search's, or a first page that never landed. */
+function rowsAreStale() {
+    return cdxFirstPagePending || cdxRowsKey !== searchKey(cdxSearch);
+}
+
+/**
+ * Page 1 of cdxSearch, or with `append` the page after the last one shown. cdxPage, cdxRows and the
+ * search they belong to change only when the answer lands, so a load cut off (leaving the Online
+ * view drops it) leaves them as they were.
+ */
 async function loadCharacters(append = false) {
     if (append && cdxIsLoading) return;
     const thisToken = ++cdxLoadToken;
     cdxIsLoading = true;
+    const search = cdxSearch;
+    let page = append ? cdxPage + 1 : 1;
+    if (!append) cdxFirstPagePending = true;
+    const dropped = () => thisToken !== cdxLoadToken || !delegatesInitialized;
 
     const grid = document.getElementById('cdxGrid');
     const loadMoreBtn = document.getElementById('cdxLoadMoreBtn');
@@ -269,24 +299,26 @@ async function loadCharacters(append = false) {
     }
 
     try {
-        let { rows, hasMore, unknownTags } = await searchCardex(cdxSearch, cdxPage);
-        if (thisToken !== cdxLoadToken || !delegatesInitialized) return;
+        let { rows, hasMore, unknownTags } = await searchCardex(search, page);
+        if (dropped()) return;
 
-        const filtering = cdxSearch.hideOwned || cdxSearch.hidePossible || (getProviderExcludeTags(PROVIDER_ID) || []).length > 0;
+        const filtering = search.hideOwned || search.hidePossible || (getProviderExcludeTags(PROVIDER_ID) || []).length > 0;
         // a chosen author's chip shows the name once a card of theirs is seen
-        if (rememberAuthorNames(view, rows, cdxSearch.authors)) cardexBrowseView.refreshSheetTop();
-        rows = passesClientFilters(rows);
+        if (rememberAuthorNames(view, rows, search.authors)) cardexBrowseView.refreshSheetTop();
+        // a card ingested between two requests shifts the list: each card once, across the pages
+        const seen = new Set(append ? cdxRows.map(r => r.slug) : []);
+        rows = unseenRows(passesClientFilters(rows, search), seen);
 
         // A page the client filters thinned is topped up from the next ones, two at most
         let autoFetches = 0;
-        while (filtering && hasMore && rows.length < CARDEX_PAGE_SIZE && autoFetches < 2 && delegatesInitialized) {
+        while (filtering && hasMore && rows.length < CARDEX_PAGE_SIZE && autoFetches < 2) {
             autoFetches++;
-            cdxPage++;
-            const more = await searchCardex(cdxSearch, cdxPage).catch(() => null);
-            if (thisToken !== cdxLoadToken || !delegatesInitialized) return;
-            if (!more) { cdxPage--; break; }
+            const more = await searchCardex(search, page + 1).catch(() => null);
+            if (dropped()) return;
+            if (!more) break;
+            page++;
             rememberAuthorNames(view, more.rows);
-            rows = rows.concat(passesClientFilters(more.rows));
+            rows = rows.concat(unseenRows(passesClientFilters(more.rows, search), seen));
             hasMore = more.hasMore;
         }
 
@@ -296,12 +328,10 @@ async function loadCharacters(append = false) {
                 : '');
         }
 
-        if (append) {
-            const seen = new Set(cdxRows.map(r => r.slug));
-            cdxRows = cdxRows.concat(rows.filter(r => !seen.has(r.slug)));
-        } else {
-            cdxRows = rows;
-        }
+        cdxRows = append ? cdxRows.concat(rows) : rows;
+        cdxPage = page;
+        cdxRowsKey = searchKey(search);
+        if (!append) cdxFirstPagePending = false;
         cdxHasMore = hasMore;
         renderGrid(cdxRows, append);
 
@@ -318,9 +348,10 @@ async function loadCharacters(append = false) {
     } catch (err) {
         if (thisToken !== cdxLoadToken) return;
         console.error('[cardexBrowse] Search error:', err);
-        if (append) cdxPage--;
         showToast(`cardex search failed: ${err.message}`, 'error');
         if (!append && grid) {
+            // the grid no longer shows cdxRows: Load more must not add this search's page 2 to them
+            cardexBrowseView.updateLoadMoreVisibility('cdxLoadMore', false, false);
             renderBrowseError(grid, {
                 provider: PROVIDER_ID,
                 error: err,
@@ -339,9 +370,12 @@ async function loadCharacters(append = false) {
     }
 }
 
+/** Whether cardex named the author's account (source and handle), which is what it filters by. */
+const hasAuthorAccount = (row) => !!(row?.authorSource && row.authorHandle);
+
 /** A card's or the preview's creator: that one account (source/handle) on cardex. */
 function filterByAuthor(row) {
-    if (!row?.authorSource || !row.authorHandle) return;
+    if (!hasAuthorAccount(row)) return;
     rememberAuthorNames(view, [row]);
     cdxSearch = normalizeCardexState({ ...cdxSearch, authors: [`${row.authorSource}/${row.authorHandle}`], authorMode: 'any' }).state;
     runSearch();
@@ -398,13 +432,22 @@ function fillDetail(detail) {
     if (charxNote) charxNote.classList.toggle('hidden', !(detail.fileKind === 'charx' && detail.assetCount > 0));
 }
 
+// The kind cardex gives the card in the preview: its full detail once read, else the grid row's
+const kindOf = (row) => (cdxDetail && cdxDetail.slug === row?.slug ? cdxDetail.kind : row?.kind) || 'character';
+
 function stampImportButton(row) {
     const importBtn = document.getElementById('cdxImportBtn');
     if (!importBtn) return;
     const inLibrary = isCharInLocalLibrary(row);
     const possible = !inLibrary && isCharPossibleMatchObj(row);
     importBtn.classList.remove('primary', 'secondary', 'warning');
-    if (inLibrary) {
+    importBtn.title = 'Download to SillyTavern';
+    if (kindOf(row) === 'lorebook') {
+        // a tap says why rather than doing nothing (a disabled button is a dead zone on a phone)
+        importBtn.innerHTML = '<i class="fa-solid fa-book"></i> Lorebook: can\'t import';
+        importBtn.title = CARDEX_LOREBOOK_REFUSAL;
+        importBtn.classList.add('secondary');
+    } else if (inLibrary) {
         importBtn.innerHTML = '<i class="fa-solid fa-check"></i> In Library';
         importBtn.classList.add('secondary');
     } else if (possible) {
@@ -462,6 +505,8 @@ function openPreviewModal(row) {
         if (token !== cdxDetailToken || cdxSelected !== row || !detail) return;
         cdxDetail = detail;
         fillDetail(detail);
+        // the full card may say lorebook where the row did not (or the other way round)
+        if (detail.kind !== row.kind && !document.getElementById('cdxImportBtn')?.disabled) stampImportButton(row);
     }).catch(err => {
         if (token !== cdxDetailToken) return;
         const o = document.getElementById('cdxCharOrigins');
@@ -501,6 +546,7 @@ async function importCharacter(row) {
     }
 
     let inheritedGalleryId = null;
+    let prepared = null;
     try {
         const provider = CoreAPI.getProvider(PROVIDER_ID);
         if (!provider?.importCharacter) throw new Error('cardex provider not available');
@@ -512,6 +558,14 @@ async function importCharacter(row) {
         const data = cdxDetail && cdxDetail.slug === row.slug ? cdxDetail : row;
         const charName = data.name || row.name || '';
         const charCreator = data.author || row.author || '';
+        const onProgress = (msg) => { if (importBtn) importBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${escapeHtml(msg)}...`; };
+
+        // A lorebook is not imported: say so before the duplicate check can offer to replace anything
+        if (kindOf(row) === 'lorebook') {
+            showToast(CARDEX_LOREBOOK_REFUSAL, 'info', 5000);
+            stampImportButton(row);
+            return;
+        }
 
         // === PRE-IMPORT DUPLICATE CHECK ===
         const duplicateMatches = await checkCharacterForDuplicatesAsync({
@@ -537,6 +591,9 @@ async function importCharacter(row) {
                 return;
             }
             if (result.choice === 'replace') {
+                // The new card first: a lorebook, a failed download or a dropped network leaves the
+                // old character where it is
+                prepared = await provider.prepareImport(row.slug, data, { onProgress });
                 const toReplace = duplicateMatches[0].char;
                 inheritedGalleryId = getCharacterGalleryId(toReplace);
                 if (importBtn) importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Replacing...';
@@ -547,10 +604,7 @@ async function importCharacter(row) {
         // === END DUPLICATE CHECK ===
 
         if (importBtn) importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Importing...';
-        const result = await provider.importCharacter(row.slug, data, {
-            inheritedGalleryId,
-            onProgress: (msg) => { if (importBtn) importBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${escapeHtml(msg)}...`; },
-        });
+        const result = await provider.importCharacter(row.slug, data, { inheritedGalleryId, prepared, onProgress });
         if (!result.success) throw new Error(result.error || 'Import failed');
 
         const mediaUrls = result.embeddedMediaUrls || [];
@@ -620,10 +674,13 @@ function initCardexView() {
     document.getElementById('cdxGrid')?.addEventListener('click', (e) => {
         const authorLink = e.target.closest('.browse-card-creator-link');
         if (authorLink) {
-            e.stopPropagation();
             const row = cdxRows.find(r => r.slug === authorLink.closest('.browse-card')?.dataset.cdxSlug);
-            if (row) filterByAuthor(row);
-            return;
+            // an author cardex gave no account (handle) for cannot be listed: the tap opens the card
+            if (row && hasAuthorAccount(row)) {
+                e.stopPropagation();
+                filterByAuthor(row);
+                return;
+            }
         }
         const card = e.target.closest('.browse-card');
         if (!card) return;
@@ -644,10 +701,7 @@ function initCardexView() {
         runTypedSearch();
     });
     on('cdxLoadMoreBtn', 'click', () => cardexBrowseView.loadMore());
-    on('cdxRefreshBtn', 'click', () => {
-        cdxPage = 1;
-        loadCharacters(false);
-    });
+    on('cdxRefreshBtn', 'click', () => loadCharacters(false));
     on('cdxFiltersBtn', 'click', (e) => {
         e.stopPropagation();
         CoreAPI.closeAllTopbarDropdowns?.();
@@ -669,7 +723,11 @@ function initCardexView() {
         on('cdxCharCreator', 'click', (e) => {
             e.preventDefault();
             const row = cdxSelected;
-            if (!row?.authorSource || !row.authorHandle) return;
+            if (!row) return;
+            if (!hasAuthorAccount(row)) {
+                showToast(`cardex gives no account for ${row.author || 'this author'}, so their other cards can't be listed here`, 'info');
+                return;
+            }
             closePreviewModal();
             filterByAuthor(row);
         });
@@ -677,6 +735,9 @@ function initCardexView() {
         overlay?.addEventListener('click', (e) => {
             if (e.target === overlay) closePreviewModal();
         });
+        // as every source's preview: CL's Back button, Escape and the phone's "Leave site?" safety
+        // net find open layers through this registry
+        window.registerOverlay?.({ id: 'cdxCharModal', tier: 7, close: () => closePreviewModal() });
     }
 }
 
@@ -819,8 +880,9 @@ class CardexBrowseView extends BrowseView {
     canLoadMore() { return cdxHasMore && !cdxIsLoading; }
 
     loadMore() {
-        cdxPage++;
-        loadCharacters(true);
+        if (cdxIsLoading) return;
+        // more of another search would land under this one's chips: start this one from page 1
+        loadCharacters(!rowsAreStale());
     }
 
     // -- Filter sheet and saved searches contract --
@@ -917,6 +979,8 @@ class CardexBrowseView extends BrowseView {
             cdxSearch = startingSearch();
             cdxRows = [];
             cdxPage = 1;
+            cdxRowsKey = null;
+            cdxFirstPagePending = false;
             cdxHasMore = true;
             cdxIsLoading = false;
             cdxGridRenderedCount = 0;
@@ -934,10 +998,13 @@ class CardexBrowseView extends BrowseView {
         syncToolbar();
         refreshResultLine();
 
-        // Test for real cards, not child nodes: an aborted load leaves skeletons
+        // A load still on its way lands now that the view is back. Otherwise rows of another search,
+        // or a first page cut off by leaving, are replaced by page 1 of the search in force; rows
+        // that are the search in force are repainted when an aborted load left skeletons instead.
+        if (cdxIsLoading) return;
         const grid = document.getElementById('cdxGrid');
         const painted = !!grid?.querySelector('.browse-card');
-        if (cdxRows.length === 0) {
+        if (cdxRows.length === 0 || rowsAreStale()) {
             loadCharacters(false);
         } else if (!painted) {
             cdxGridRenderedCount = 0;

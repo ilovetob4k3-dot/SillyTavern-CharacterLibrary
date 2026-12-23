@@ -215,6 +215,28 @@ test('Enter uses the tag an alias leads to, and the typed word otherwise', async
     assert.deepEqual(spec.reduce(base, { type: 'enter', key: 'tags', value: 'sapph' }).tags, ['sapph']);
 });
 
+test('Enter on a compound word cardex only split into parts keeps the typed word (the real elfgirl reply)', async () => {
+    const spec = view.getSheetSpec();
+    // GET /api/v1/tags?q=elfgirl&limit=50, as cardex answered it: two "split" rows, each one half of the word
+    const elfgirl = {
+        q: 'elfgirl', page: 1, pages: 1, total: 2, next: null,
+        tags: [
+            { slug: 'girl', label: 'girl', card_count: 37569, via_alias: true, match_kind: 'split', matched_label: 'elfgirl' },
+            { slug: '\uFE0F-elf', label: 'elf', card_count: 30310, via_alias: true, match_kind: 'split', matched_label: 'elfgirl' },
+        ],
+    };
+    replies.tags = (u) => u.includes('q=elfgirl&') ? elfgirl : { tags: [], next: null };
+    spec.onLookup('tags', 'elfgirl');
+    await tick();
+    const base = withUi(fresh(), { text: { tags: 'elfgirl' } });
+    const next = spec.reduce(base, { type: 'enter', key: 'tags', value: 'elfgirl' });
+    assert.deepEqual(next.tags, ['elfgirl'], 'not "girl", 32,561 cards where elfgirl has 39');
+    assert.deepEqual(spec.reduce(base, { type: 'enter', key: 'tags', value: '-elfgirl' }).notTags, ['elfgirl']);
+    view._applyFromTop(noUi(next));
+    await tick();
+    assert.match(lastSearch(), /[?&]tags=elfgirl(&|$)/);
+});
+
 test('author lookups: an older reply never replaces a newer one, and chosen authors keep their names', async () => {
     const spec = view.getSheetSpec();
     replies.authors = (u) => u.includes('q=ann&')
@@ -348,6 +370,22 @@ test('Sort and Search in grey out only for a semantic search with words', () => 
         assert.equal(sort.shown(st), off ? 'relevance' : 'popular');
     }
     assert.equal(sort.options.length, 10);
+});
+
+test('M2: the cover switch is not shown On for lorebooks, where cardex does not filter by cover', () => {
+    const coverSwitch = (state) => flat(view.getSheetSpec().sections(state)).flatMap(s => s.items || []).find(i => i.key === 'hasCover');
+    assert.ok(coverSwitch(fresh()));
+    assert.ok(coverSwitch({ ...fresh(), kind: 'character' }));
+    assert.equal(coverSwitch({ ...fresh(), kind: 'lorebook' }), undefined);
+    const cards = view.getSheetSpec().sections({ ...fresh(), kind: 'lorebook' }).find(s => s.type === 'group' && s.title === 'Cards');
+    assert.match(cards.note, /cover/i);
+});
+
+test('M2: with no "Search in" box checked the sheet says every field is searched', () => {
+    const searchIn = (state) => view.getSheetSpec().sections(state).find(s => s.type === 'group' && s.title === 'Search in');
+    assert.equal(searchIn(fresh()).note, undefined);
+    assert.match(searchIn({ ...fresh(), fields: [] }).note, /all/i);
+    assert.equal(searchIn({ ...fresh(), fields: [], mode: 'semantic', q: 'elf' }).note, 'Text only');
 });
 
 test('the sheet holds every filter, wired to the state', () => {

@@ -59,8 +59,8 @@ test('tag matches: query, cursor and mapping', async () => {
     assert.deepEqual(first.signals, [signal]);
     assert.deepEqual(first.result, {
         tags: [
-            { slug: 'girl', label: 'girl', count: 37511, matched: 'knightgirl' },
-            { slug: 'knight', label: 'knight', count: 4506, matched: null },
+            { slug: 'girl', label: 'girl', count: 37511, matched: 'knightgirl', matchKind: 'split' },
+            { slug: 'knight', label: 'knight', count: 4506, matched: null, matchKind: 'direct' },
         ],
         next: 'eyJ2Ijox',
     });

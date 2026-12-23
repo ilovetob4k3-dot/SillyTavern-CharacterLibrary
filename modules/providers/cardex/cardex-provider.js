@@ -12,8 +12,8 @@ import CoreAPI from '../../core-api.js';
 import { assignGalleryId, importFromPng, slugify } from '../provider-utils.js';
 import cardexBrowseView from './cardex-browse.js';
 import {
-    CARDEX_SITE, cardexCardPageUrl, cardexSlugOf, cardexOriginOf, fetchCardexCard, fetchCardexOrigin,
-    downloadCardexJson, downloadCardexPicture,
+    CARDEX_SITE, cardexCardPageUrl, cardexSlugOf, cardexOriginOf, cardexOriginId, fetchCardexCard, fetchCardexOrigin,
+    downloadCardexJson, downloadCardexPicture, CARDEX_LOREBOOK_REFUSAL,
 } from './cardex-api.js';
 
 export const CARDEX_ID = 'cardexzip';
@@ -24,12 +24,20 @@ let api = null;
 let _cachedLinkNode = null;
 
 // A re-upload still wears the namespace of the site it came from (a Chub card archived here keeps
-// extensions.chub); left in, CL would link the import to that provider instead of this one.
+// extensions.chub, with its expressions, related lorebooks and the like); left where it is, CL would
+// link the import to that provider instead of this one. It is moved under the cardex link
+// (extensions.cardexzip.foreign.<name>), so the card keeps it and the link stays cardex's.
 const FOREIGN_PROVIDER_NAMESPACES = ['chub', 'janitorai', 'jannyai', 'chartavern', 'pygmalion', 'wyvern', 'datacat', 'saucepan', 'botbooru'];
-function stripForeignProviderNamespaces(card) {
+function setForeignProviderNamespacesAside(card) {
     const ext = card?.data?.extensions;
-    if (!ext) return;
-    for (const ns of FOREIGN_PROVIDER_NAMESPACES) delete ext[ns];
+    if (!ext) return null;
+    const foreign = {};
+    for (const ns of FOREIGN_PROVIDER_NAMESPACES) {
+        if (!(ns in ext)) continue;
+        foreign[ns] = ext[ns];
+        delete ext[ns];
+    }
+    return Object.keys(foreign).length ? foreign : null;
 }
 
 // The card's tags and cardex's, once each whatever their case
@@ -88,7 +96,7 @@ class CardexProvider extends ProviderBase {
             providerId: CARDEX_ID,
             id,
             fullPath: id,
-            origin: cardexOriginOf(ns.origin),
+            origin: cardexOriginId(ns.origin),
             linkedAt: ns.linkedAt || null,
         };
     }
@@ -98,7 +106,10 @@ class CardexProvider extends ProviderBase {
         if (!char.data) char.data = {};
         if (!char.data.extensions) char.data.extensions = {};
         if (!linkInfo) {
-            delete char.data.extensions[CARDEX_ID];
+            // unlinked, the card keeps the other sites' namespaces it came with (no id: no link)
+            const foreign = char.data.extensions[CARDEX_ID]?.foreign;
+            if (foreign && typeof foreign === 'object') char.data.extensions[CARDEX_ID] = { foreign };
+            else delete char.data.extensions[CARDEX_ID];
             return;
         }
         const existing = char.data.extensions[CARDEX_ID] || {};
@@ -106,10 +117,12 @@ class CardexProvider extends ProviderBase {
         const cached = _cachedLinkNode && _cachedLinkNode.slug === id ? _cachedLinkNode : null;
         char.data.extensions[CARDEX_ID] = {
             id,
-            origin: cardexOriginOf(linkInfo.origin) || cached?.origin || existing.origin || null,
+            origin: cardexOriginId(linkInfo.origin) || cached?.origin || cardexOriginId(existing.origin) || null,
             pageName: linkInfo.pageName || this.getListingName(cached) || existing.pageName || null,
             tagline: linkInfo.tagline || cached?.tagline || existing.tagline || null,
             linkedAt: linkInfo.linkedAt || new Date().toISOString(),
+            // the namespaces of the sites the card came from, set aside at import
+            ...(existing.foreign && typeof existing.foreign === 'object' && { foreign: existing.foreign }),
         };
     }
 
@@ -157,12 +170,19 @@ class CardexProvider extends ProviderBase {
         }
 
         const siteUrl = typeof ext?.cardex?.url === 'string' ? ext.cardex.url : '';
-        let origin = null;
+        let sitePath = null;
         try {
             const u = new URL(siteUrl);
-            if (/^(www\.)?cardex\.zip$/i.test(u.hostname)) origin = cardexOriginOf(decodeURIComponent(u.pathname));
+            if (/^(www\.)?cardex\.zip$/i.test(u.hostname)) sitePath = cardexOriginOf(decodeURIComponent(u.pathname));
         } catch { /* not a cardex download */ }
-        if (!origin || FOREIGN_PROVIDER_NAMESPACES.some(k => ext?.[k])) return null;
+        if (!sitePath || FOREIGN_PROVIDER_NAMESPACES.some(k => ext?.[k])) return null;
+        // The url is the main origin's website path; its entry in the download's own origins list
+        // gives the id the origin API takes (source / that site's id)
+        const source = sitePath.split('/')[0];
+        const listed = (Array.isArray(ext.cardex.origins) ? ext.cardex.origins : [])
+            .filter(o => o?.source === source && typeof o.id === 'string');
+        const named = listed.find(o => o.current !== false) || listed[0];
+        const origin = cardexOriginId(named && `${named.source}/${named.id}`) || cardexOriginId(sitePath);
 
         const detail = await fetchCardexOrigin(origin).catch(() => null);
         if (!detail) return null;
@@ -192,11 +212,20 @@ class CardexProvider extends ProviderBase {
         }
     }
 
-    // The origin's current card when the link knows its origin, else the linked slug's
+    // The origin's current card when the link knows its origin, else the linked slug's. An origin
+    // /origins does not know (404: an id kept in a form cardex no longer takes) falls back to the
+    // linked slug, and from there to the current card of the origin that slug's page names.
     async _currentDetail(linkInfo) {
-        const origin = cardexOriginOf(linkInfo?.origin);
-        if (origin) return fetchCardexOrigin(origin);
-        return fetchCardexCard(linkInfo?.id);
+        const origin = cardexOriginId(linkInfo?.origin);
+        if (!origin) return fetchCardexCard(linkInfo?.id);
+        try {
+            return await fetchCardexOrigin(origin);
+        } catch (e) {
+            if (e?.status !== 404 || !cardexSlugOf(linkInfo?.id)) throw e;
+        }
+        const linked = await fetchCardexCard(linkInfo.id);
+        if (!linked?.origin || linked.origin === origin) return linked;
+        return (await fetchCardexOrigin(linked.origin).catch(() => null)) || linked;
     }
 
     async fetchRemoteCard(linkInfo) {
@@ -206,7 +235,7 @@ class CardexProvider extends ProviderBase {
             if (!detail) return null;
             const card = await downloadCardexJson(detail);
             // Mirror the import exactly, or every check would flag tag and namespace diffs
-            stripForeignProviderNamespaces(card);
+            const foreign = setForeignProviderNamespacesAside(card);
             card.data.tags = mergeTags(card.data.tags, detail.tags);
             if (!card.data.creator && detail.author) card.data.creator = detail.author;
             if (detail.name) card._listingName = detail.name;
@@ -214,6 +243,7 @@ class CardexProvider extends ProviderBase {
             card.data.extensions[CARDEX_ID] = {
                 ...(card.data.extensions[CARDEX_ID] || {}),
                 tagline: detail.tagline || null,
+                ...(foreign && { foreign }),
             };
             return card;
         } catch (e) {
@@ -316,25 +346,41 @@ class CardexProvider extends ProviderBase {
     get supportsImport() { return true; }
 
     /**
+     * Everything an import needs from cardex, read before anything local changes: the card's
+     * detail, its JSON and its picture. A lorebook is refused here, before any download.
+     * The browse view's Replace calls this first and deletes the old character only once it has it.
+     * @param {string} identifier - a cardex slug
+     * @param {Object} [hitData] - the grid row or the preview's full detail
+     * @returns {Promise<{slug: string, detail: Object, characterCard: Object, imageBuffer: ArrayBuffer|null}>}
+     */
+    async prepareImport(identifier, hitData, options = {}) {
+        const slug = cardexSlugOf(identifier);
+        if (!slug) throw new Error(`"${identifier}" is not a cardex card`);
+        options.onProgress?.('Reading the card on cardex');
+        const detail = hitData?.jsonUrl && hitData.slug === slug ? hitData : await fetchCardexCard(slug);
+        if (!detail) throw new Error('cardex does not know this card');
+        if (detail.kind === 'lorebook') throw new Error(CARDEX_LOREBOOK_REFUSAL);
+
+        // One after the other: cardex refuses a download asked right on top of another
+        options.onProgress?.('Downloading the card');
+        const characterCard = await downloadCardexJson(detail);
+        options.onProgress?.('Downloading the picture');
+        const imageBuffer = await downloadCardexPicture(detail).catch(() => null);
+        return { slug, detail, characterCard, imageBuffer };
+    }
+
+    /**
      * @param {string} identifier - a cardex slug (from parseUrl or the grid)
      * @param {Object} [hitData] - the grid row or the preview's full detail
+     * @param {Object} [options] - options.prepared: what prepareImport read for this slug
      */
     async importCharacter(identifier, hitData, options = {}) {
         try {
-            const slug = cardexSlugOf(identifier);
-            if (!slug) throw new Error(`"${identifier}" is not a cardex card`);
-            options.onProgress?.('Reading the card on cardex');
-            const detail = hitData?.jsonUrl && hitData.slug === slug ? hitData : await fetchCardexCard(slug);
-            if (!detail) throw new Error('cardex does not know this card');
-            if (detail.kind === 'lorebook') throw new Error('This is a lorebook, not a character: open it on cardex to download it');
+            const given = options.prepared;
+            const { slug, detail, characterCard, imageBuffer } = given && given.slug === cardexSlugOf(identifier)
+                ? given : await this.prepareImport(identifier, hitData, options);
 
-            // One after the other: cardex refuses a download asked right on top of another
-            options.onProgress?.('Downloading the card');
-            const characterCard = await downloadCardexJson(detail);
-            options.onProgress?.('Downloading the picture');
-            const imageBuffer = await downloadCardexPicture(detail).catch(() => null);
-
-            stripForeignProviderNamespaces(characterCard);
+            const foreign = setForeignProviderNamespacesAside(characterCard);
             characterCard.data.tags = mergeTags(characterCard.data.tags, detail.tags);
             if (!characterCard.data.creator && detail.author) characterCard.data.creator = detail.author;
             if (!characterCard.data.extensions) characterCard.data.extensions = {};
@@ -344,6 +390,7 @@ class CardexProvider extends ProviderBase {
                 pageName: this.getListingName(detail),
                 tagline: detail.tagline || null,
                 linkedAt: new Date().toISOString(),
+                ...(foreign && { foreign }),
             };
 
             assignGalleryId(characterCard, options, api);
