@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseAction, reduceUi } from '../modules/providers/filter-sheet/filter-sheet.js';
+import { parseAction, reduceUi, keepsNode } from '../modules/providers/filter-sheet/filter-sheet.js';
 
 const el = (dataset, extra = {}) => ({ dataset, value: '', checked: false, ...extra });
 
@@ -75,4 +75,12 @@ test('reduceUi: null for actions that change the filters', () => {
         { type: 'toggle', key: 'nsfw' },
         { type: 'enter', key: 'tags', value: 'elf' },
     ]) assert.equal(reduceUi({}, action), null);
+});
+
+test('keepsNode: focused text and date inputs stay in the document, other controls are re-made', () => {
+    assert.equal(keepsNode({ tagName: 'INPUT', type: 'text' }), true);
+    assert.equal(keepsNode({ tagName: 'INPUT', type: 'date' }), true);
+    assert.equal(keepsNode({ tagName: 'SELECT', type: 'select-one' }), false);
+    assert.equal(keepsNode({ tagName: 'BUTTON', type: 'button' }), false);
+    assert.equal(keepsNode(null), false);
 });

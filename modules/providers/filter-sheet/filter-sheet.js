@@ -52,8 +52,14 @@ const isTextBox = (el) => el?.tagName === 'INPUT' && el.type === 'text';
 const sameData = (a, b) => a.tagName === b.tagName && JSON.stringify({ ...a.dataset }) === JSON.stringify({ ...b.dataset });
 
 /**
- * Swaps in new content around `kept`, which stays in the document: removing a focused text box
- * drops the phone keyboard's half-typed word. False when the new content has no matching place.
+ * Whether a re-render has to leave this focused control where it is. Re-making a text box drops the
+ * phone keyboard's half-typed word; re-making a date box sends typing back to its first segment,
+ * and Chrome reports a change on every year digit.
+ */
+export const keepsNode = (el) => el?.tagName === 'INPUT' && (el.type === 'text' || el.type === 'date');
+
+/**
+ * Swaps in new content around `kept`, which stays in the document. False when the new content has no matching place.
  */
 function replaceAround(live, fresh, kept, twin) {
     const pairs = [];
@@ -171,7 +177,7 @@ export class FilterSheet {
         const twin = focused && [...fresh.querySelectorAll('[data-fs-action]')].find(el => sameData(el, focused));
         const caret = isTextBox(focused) ? [focused.selectionStart, focused.selectionEnd] : null;
 
-        if (!(caret && twin && replaceAround(body, fresh, focused, twin))) {
+        if (!(twin && keepsNode(focused) && replaceAround(body, fresh, focused, twin))) {
             body.replaceChildren(...fresh.childNodes);
             if (twin) {
                 twin.focus({ preventScroll: true });
