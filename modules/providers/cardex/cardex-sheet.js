@@ -6,7 +6,7 @@ import {
     CARDEX_SORTS, CARDEX_SOURCES, CARDEX_KINDS, CARDEX_NSFW, cardexTagSlug,
     fetchCardexTags, fetchCardexAuthors, fetchCardexCount,
 } from './cardex-api.js';
-import { normalizeCardexState, cardexChips, cardexTagName, reduceCardex } from './cardex-filters.js';
+import { normalizeCardexState, cardexChips, cardexTagName, cardexChosenSlug, reduceCardex } from './cardex-filters.js';
 import { tagPlace, orTargets } from '../filter-sheet/tag-groups.js';
 
 /** Debounce for typing into a lookup box, for the footer's count and for naming chosen tags. Tests set these to 0. */
@@ -311,7 +311,11 @@ function lookups(view, state) {
         return { id, name: known?.name || handle.join('/'), site: known?.site || siteLabel(source), count: null, on: true };
     });
     return {
-        tags: L.tags.rows.map(r => ({ ...r, place: tagPlace(state, TAG_KEYS, r.slug) })),
+        // a row for a tag chosen under another slug ("elf" typed before the lookup answered) is that tag
+        tags: L.tags.rows.map((r) => {
+            const slug = cardexChosenSlug(state, r.slug);
+            return { ...r, slug, place: tagPlace(state, TAG_KEYS, slug) };
+        }),
         tagLabel: (slug) => tagLabel(view, slug), // the chosen chips' names
         // the targets as orTargets gives them, named as cardex names them
         tagTargets: (slug) => orTargets(state, TAG_KEYS, slug).map(({ target }) => ({

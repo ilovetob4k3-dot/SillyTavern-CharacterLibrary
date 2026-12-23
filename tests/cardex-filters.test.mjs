@@ -321,3 +321,33 @@ test('stored tags never carry the list or group separators', () => {
     assert.equal(full.state.tags.length, 20);
     assert.deepEqual(full.dropped, ['tags']);
 });
+
+const ELF = '\uFE0F-elf'; // cardex's own slug for "elf"; it takes the typed "elf" for the same tag
+
+test('normalize keeps one slug per cardex tag: a leading U+FE0F and "-" and the case do not count', () => {
+    const { state } = normalizeCardexState({ tags: ['elf', ELF], anyTags: [[`${ELF}`, 'orc']], notTags: ['\uFE0F-ELF', '-elf', 'x'] });
+    assert.deepEqual([state.tags, state.anyTags, state.notTags], [['elf', 'orc'], [], ['x']]);
+    assert.equal(params({ tags: [ELF, 'elf'] }), `sort=newest&tags=${encodeURIComponent(ELF)}`);
+});
+
+test('tag: the same cardex tag under another slug is the chosen one; adding it again does nothing', () => {
+    const base = make({ tags: ['elf'] });
+    assert.equal(act(base, { type: 'tag', op: 'plus', tag: ELF }), base, 'the row\'s + after typed "elf" + Enter');
+    assert.equal(act(make({ tags: ['Elf'] }), { type: 'tag', op: 'plus', tag: ELF }).tags[0], 'Elf');
+    const excluded = make({ notTags: [ELF] });
+    assert.equal(act(excluded, { type: 'tag', op: 'minus', tag: 'elf' }), excluded);
+    // other moves take the chosen slug along
+    let s = act(make({ tags: ['elf'] }), { type: 'tag', op: 'minus', tag: ELF });
+    assert.deepEqual([s.tags, s.notTags], [[], ['elf']]);
+    s = act(make({ anyTags: [['elf', 'orc', 'mage']] }), { type: 'tag', op: 'plus', tag: ELF });
+    assert.deepEqual([s.tags, s.anyTags], [['elf'], [['orc', 'mage']]]);
+    s = act(make({ tags: ['elf', 'orc'] }), { type: 'tag', op: 'orWith', tag: 'orc', target: { tag: ELF } });
+    assert.deepEqual([s.tags, s.anyTags], [[], [['elf', 'orc']]]);
+});
+
+test('enter: a typed word that is a chosen tag under another slug adds nothing', () => {
+    const before = make({ tags: [ELF], _ui: { text: { tags: 'elf' } } });
+    const s = act(structuredClone(before), { type: 'enter', key: 'tags', value: 'elf' });
+    assert.deepEqual([s.tags, s.notTags], [[ELF], []]);
+    assert.deepEqual(act(make({ notTags: [ELF] }), { type: 'enter', key: 'tags', value: '-Elf' }).notTags, [ELF]);
+});

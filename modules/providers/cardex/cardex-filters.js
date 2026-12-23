@@ -77,15 +77,15 @@ export function normalizeCardexState(raw) {
     if (given(r.fields) && !(Array.isArray(r.fields) && r.fields.every(f => allFields.includes(f)))) dropped.add('fields');
     const sort = oneOf('sort', CARDEX_SORTS.map(s => s.value));
 
-    // a tag keeps its first place only: must-have, then the groups, then must-not
+    // a tag keeps its first place and slug only: must-have, then the groups, then must-not
     const seen = new Set();
     let room = MAX_TAGS;
     const take = (key, list) => {
         const out = [];
         for (const slug of (Array.isArray(list) ? list : []).flatMap(tagSlugs)) {
-            if (seen.has(slug)) continue;
+            if (seen.has(cardexTagKey(slug))) continue;
             if (!room) { dropped.add(key); break; }
-            seen.add(slug);
+            seen.add(cardexTagKey(slug));
             out.push(slug);
             room--;
         }
@@ -224,6 +224,23 @@ export function cardexTagName(slug) {
 }
 
 /**
+ * What makes two slugs the same cardex tag: cardex takes "elf" and its own "\uFE0F-elf" for one tag
+ * (the same cards), so a leading U+FE0F and "-" and the case do not count.
+ */
+export function cardexTagKey(slug) {
+    return cardexTagName(slug).toLowerCase();
+}
+
+/** The slug `state` already holds for the same cardex tag as `slug`; `slug` itself when none. */
+export function cardexChosenSlug(state, slug) {
+    if (typeof slug !== 'string') return slug;
+    const chosen = [...(state[TAG_KEYS.inc] || []), ...(state[TAG_KEYS.exc] || []), ...(state[TAG_KEYS.groups] || []).flat()];
+    if (chosen.includes(slug)) return slug;
+    const key = cardexTagKey(slug);
+    return chosen.find(t => cardexTagKey(t) === key) ?? slug;
+}
+
+/**
  * One chip per difference from the defaults, plus cardex's own filters where it applies them.
  * @param {object} state
  * @param {{tagLabel?: (slug: string) => string|undefined}} [names] cardex's names for tags
@@ -297,8 +314,16 @@ function setPath(state, [head, ...rest], value) {
 
 const toggled = (list, value) => list.includes(value) ? list.filter(v => v !== value) : [...list, value];
 
-function tagAction(state, action) {
-    const { op, tag } = action;
+function tagAction(state, given) {
+    // the same cardex tag under another slug means the chosen one, whose slug stays
+    const tag = cardexChosenSlug(state, given.tag);
+    const target = given.target && 'tag' in given.target ? { tag: cardexChosenSlug(state, given.target.tag) } : given.target;
+    const { op } = given;
+    // already where plus or minus would put it (typed "elf", then the row's + on "\uFE0F-elf"): nothing to add
+    if (tag !== given.tag && (op === 'plus' || op === 'minus') && tagPlace(state, TAG_KEYS, tag) === (op === 'plus' ? 'inc' : 'exc')) {
+        return state;
+    }
+    const action = { ...given, tag, ...(target && { target }) };
     if (op === 'or' && tagPlace(state, TAG_KEYS, tag) !== 'or') {
         return setPath(state, ['_ui', 'orOpen'], state._ui?.orOpen === tag ? null : tag);
     }

@@ -520,3 +520,17 @@ test('tag names: at most 3 asked at a time, and the setting keeps the newest 500
     assert.deepEqual(kept[0], ['old-5', 'Old 5'], 'the oldest go first');
     assert.deepEqual(tagChipLabels(spec.chips({ ...fresh(), tags: slugs })), slugs.map(s => `+ ${s.toUpperCase()}`));
 });
+
+test('a tag row that is a chosen tag under another slug shows as chosen, and acts on the chosen slug', async () => {
+    const spec = view.getSheetSpec();
+    const ELF = '\uFE0F-elf';
+    replies.tags = (u) => u.includes('q=elf&')
+        ? { tags: [{ slug: ELF, label: 'elf', card_count: 24042 }], next: null }
+        : { tags: [], next: null };
+    spec.onLookup('tags', 'elf');
+    await tick();
+    const st = withUi({ ...fresh(), tags: ['elf'] }, { text: { tags: 'elf' } }); // typed + Enter before the lookup answered
+    const [row] = spec.lookups(st).tags;
+    assert.deepEqual([row.slug, row.place], ['elf', 'inc']);
+    assert.deepEqual(spec.reduce(st, { type: 'tag', op: 'plus', tag: ELF }).tags, ['elf']);
+});
