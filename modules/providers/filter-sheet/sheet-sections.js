@@ -93,12 +93,13 @@ const TRI = { inc: { mark: '+', word: 'include' }, exc: { mark: '−', word: 'ex
 function triList({ tabs, rowsKey, placeholder }, state, lookups) {
     const rows = lookups[rowsKey] || [];
     const active = uiMode(state, rowsKey, tabs?.[0]?.id);
-    const attrs = (value) => ({ fsAction: 'toggle', key: rowsKey, value });
-    const chosen = rows.filter(r => TRI[r.state]);
+    const attrs = (value, key = rowsKey) => ({ fsAction: 'toggle', key, value });
+    // Chips have their own list: a choice stays on screen whatever tab or search the rows show.
+    const chosen = (lookups.chosen?.[rowsKey] || []).filter(c => TRI[c.state]);
     return section('triList',
         '<div class="fs-hint">Tap: include · again: exclude</div>'
-        + (chosen.length ? '<div class="fs-chips">' + chosen.map(r => button(
-            `fs-chip fs-chip--${r.state === 'inc' ? 'include' : 'exclude'}`, attrs(r.value), `${TRI[r.state].mark} ${esc(r.label)}`)).join('') + '</div>' : '')
+        + (chosen.length ? '<div class="fs-chips">' + chosen.map(c => button(
+            `fs-chip fs-chip--${c.state === 'inc' ? 'include' : 'exclude'}`, attrs(c.value, c.key), `${TRI[c.state].mark} ${esc(c.label)}`)).join('') + '</div>' : '')
         + (tabs?.length ? '<div class="fs-segmented">' + tabs.map(t => button('fs-segment',
             { fsAction: 'source', op: 'mode', key: rowsKey, value: t.id }, esc(t.label), ` aria-pressed="${t.id === active}"`)).join('') + '</div>' : '')
         + (placeholder ? lookupBox(state, rowsKey, placeholder) : '')

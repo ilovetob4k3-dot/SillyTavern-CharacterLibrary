@@ -328,3 +328,27 @@ test('includeExclude: collapsible shows its body only when open', () => {
     // not collapsible: no header button, body always there
     assert.doesNotMatch(one(sources, {}), /uiToggle/);
 });
+
+test('triList: chips come from the chosen list, even for items not among the rows', () => {
+    const section = { type: 'triList', rowsKey: 'saucepanTags' };
+    const chosen = [
+        { key: 'fandoms', value: 'hk', label: 'Hollow Knight', state: 'inc' },
+        { key: 'tags', value: 'gore', label: 'gore', state: 'exc' },
+    ];
+    const html = one(section, {}, { saucepanTags: [{ value: 'x', label: 'Xeno', state: 'inc' }], chosen: { saucepanTags: chosen } });
+    assert.match(tagOf(html, 'data-value="hk"'), /fs-chip--include.*data-fs-action="toggle" data-key="fandoms"/);
+    assert.match(tagOf(html, 'data-value="gore"'), /fs-chip--exclude.*data-fs-action="toggle" data-key="tags"/);
+    assert.match(text(html), /\+ Hollow Knight.*− gore/);
+    // the rows are only what was listed, and a chosen row makes no chip by itself
+    assert.equal(tags(html, 'fs-tri-row').length, 1);
+    assert.equal(tags(html, 'fs-chip ').length, 2);
+    // with no rows at all the chips stay
+    assert.match(text(one(section, {}, { saucepanTags: [], chosen: { saucepanTags: chosen } })), /\+ Hollow Knight/);
+});
+
+test('triList: chosen chips are escaped', () => {
+    const bad = '<i>"x"</i>';
+    const html = one({ type: 'triList', rowsKey: 'r' }, {}, { chosen: { r: [{ key: bad, value: bad, label: bad, state: 'inc' }] } });
+    assert.doesNotMatch(html, /<i>|"x"/);
+    assert.match(html, /data-key="&lt;i&gt;/);
+});
