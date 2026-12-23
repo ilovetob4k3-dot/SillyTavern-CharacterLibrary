@@ -25,6 +25,9 @@ html.cl-mobile .mobile-sheet.fs-sheet {
     flex-direction: column;
     width: min(420px, 100vw);
     background: var(--cl-glass-bg, var(--bg-secondary));
+    /* the glass colour is 95% opaque: blur what is behind it, as the phone sheet does */
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     border-left: 1px solid var(--glass-border);
     transform: translateX(100%);
     transition: transform 0.25s ease;
