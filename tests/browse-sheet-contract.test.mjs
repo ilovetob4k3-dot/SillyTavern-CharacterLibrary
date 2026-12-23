@@ -160,6 +160,36 @@ test('Undo after Delete does not overwrite a newer search of the same name', () 
     assert.equal(toasts.at(-1), 'A search named “a” exists now; Undo skipped');
 });
 
+test('Update with current filters can be undone, unless the search changed again since', () => {
+    const undos = [];
+    view._showUndoToast = (message, fn) => undos.push([message, fn]);
+    saveSearch(store, 'stub', 'a', { q: 'old' });
+    const before = getSearch(store, 'stub', 'a');
+    view.state = normalize({ q: 'new' });
+    assert.equal(view._saveSearchAs('a', true), 'saved');
+    assert.equal(getSearch(store, 'stub', 'a').state.q, 'new');
+    assert.equal(undos.length, 1);
+    assert.equal(undos[0][0], 'Updated “a”');
+    undos[0][1]();
+    assert.deepEqual(getSearch(store, 'stub', 'a'), before, 'back exactly as it was stored');
+
+    view.state = normalize({ q: 'newer' });
+    view._saveSearchAs('a', true);
+    saveSearch(store, 'stub', 'a', { q: 'newest' }); // changed again before Undo
+    undos[1][1]();
+    assert.equal(getSearch(store, 'stub', 'a').state.q, 'newest');
+    assert.equal(toasts.at(-1), '“a” has changed since; Undo skipped');
+});
+
+test('saving under a new name offers no Undo', () => {
+    let undo = null;
+    view._showUndoToast = (message, fn) => { undo = fn; };
+    view.state = normalize({ q: 'x' });
+    assert.equal(view._saveSearchAs('fresh'), 'saved');
+    assert.equal(undo, null);
+    assert.equal(toasts.at(-1), 'Saved “fresh”');
+});
+
 test('sheet options: sections may be a function, a saved run reloads the sheet, rows are listed', () => {
     saveSearch(store, 'stub', 'a', { q: 'x' });
     view.sections = (state) => [{ type: state.q ? 'with-words' : 'plain' }];

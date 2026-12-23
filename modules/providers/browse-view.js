@@ -1045,11 +1045,28 @@ export class BrowseView {
             CoreAPI.showToast('Name the search first', 'warning');
             return 'empty';
         }
-        if (!replace && getSearch(savedStore, this.provider.id, clean)) return 'exists';
-        const r = saveSearch(savedStore, this.provider.id, clean, this._currentState());
+        const pid = this.provider.id;
+        const before = getSearch(savedStore, pid, clean);
+        if (!replace && before) return 'exists';
+        const r = saveSearch(savedStore, pid, clean, this._currentState());
         this._activeSaved = r.name;
         this.refreshSheetTop();
-        CoreAPI.showToast(`${r.replaced ? 'Updated' : 'Saved'} “${r.name}”`, 'success');
+        if (!before) {
+            CoreAPI.showToast(`Saved “${r.name}”`, 'success');
+            return 'saved';
+        }
+        // An update overwrites the stored filters (one mis-tap in the menu does it): Undo puts them
+        // back, as after Delete, unless the search has changed again since.
+        const written = getSearch(savedStore, pid, r.name);
+        const sameEntry = (a, b) => !!a && !!b && a.savedAt === b.savedAt && JSON.stringify(a.state) === JSON.stringify(b.state);
+        this._showUndoToast(`Updated “${r.name}”`, () => {
+            if (!sameEntry(getSearch(savedStore, pid, r.name), written)) {
+                CoreAPI.showToast(`“${r.name}” has changed since; Undo skipped`, 'warning');
+                return;
+            }
+            restoreSearch(savedStore, pid, r.name, before);
+            this.refreshSheetTop();
+        });
         return 'saved';
     }
 
