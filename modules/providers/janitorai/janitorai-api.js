@@ -469,6 +469,13 @@ async function callHelper(route, body, { timeoutMs = 180000, signal = null } = {
     if (!resp) throw new Error('cl-helper did not respond. Is the plugin installed and SillyTavern restarted?');
     let data = null;
     try { data = await resp.json(); } catch { /* non-JSON body */ }
+    // A capture changes the user's JanitorAI account (API source, proxy preset, context length) and
+    // puts it back after; when that failed, cl-helper says what to restore by hand, on success or not.
+    if (data?.restoreFailed) {
+        const steps = [].concat(data.restoreFailed.manual || []).filter(Boolean).join(' ');
+        CoreAPI.showToast(`Your JanitorAI account was not fully put back after the capture. ${steps || 'Check its API settings.'}`
+            + (data.restoreFailed.willRetry ? ' cl-helper will also try again on its next run.' : ''), 'warning', 20000);
+    }
     if (!resp.ok || data?.ok === false) {
         // The status rides along: 409 is "another run holds the browser", which callers treat apart.
         throw Object.assign(new Error(data?.error || `cl-helper returned HTTP ${resp.status}`), { status: resp.status });

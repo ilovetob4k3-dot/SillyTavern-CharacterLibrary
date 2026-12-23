@@ -821,6 +821,12 @@ export async function captureSaucepanCompanion(companionId, link, { queries = []
         }
         let data = null;
         try { data = await resp.json(); } catch { /* not JSON */ }
+        // The run adds a temporary provider and chat to the user's Saucepan account; if removing
+        // them failed, cl-helper says what to delete by hand, whether the capture worked or not.
+        const leftovers = (Array.isArray(data?.cleanupFailed) ? data.cleanupFailed : []).map(f => f?.manual).filter(Boolean);
+        if (leftovers.length) {
+            window.showToast?.(`The capture left something on your Saucepan account. ${leftovers.join(' ')}`, 'warning', 20000);
+        }
         if (resp.status === 404 && !data) throw new Error('cl-helper is too old for capture; import the updated cl-helper.');
         if (!resp.ok || !data?.ok) {
             const err = new Error(data?.error || `Capture failed (HTTP ${resp.status})`);

@@ -5040,6 +5040,12 @@ function setupSettingsModal() {
                 // sign in again without going to find the password.
                 setSettings({ janitoraiEmail: email, janitoraiPassword: password });
                 updateJanitoraiStatus();
+                // cl-helper 1.14 hands over a browser's existing session only for the account whose
+                // email was typed: any other account stays in the browser, and CL gets nothing.
+                if (data.alreadySignedIn && !data.session) {
+                    showToast(`The browser is already signed in to JanitorAI, but not as ${email}, so Character Library did not take that session. To use ${email}, tap Log Out (it signs the browser out too), then sign in again.`, 'warning', 12000);
+                    return;
+                }
                 showToast(res?.ok
                     ? `Signed in${res.email ? ' as ' + res.email : ''}; session adopted for browsing too`
                     : 'Browser signed in to JanitorAI', 'success');

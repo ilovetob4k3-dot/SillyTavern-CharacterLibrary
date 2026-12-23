@@ -3728,7 +3728,14 @@ function registerJanitoraiBrowserRoutes(router) {
                 // no form, and re-driving one would only risk the session it already holds.
                 const before = await page.cookies([JANITORAI_ORIGIN]);
                 const existing = readJanitoraiToken(before);
-                if (existing.token) return { signedIn: true, alreadySignedIn: true };
+                if (existing.token) {
+                    // CL adopts it only for the account the user named, as after a fresh sign-in;
+                    // a caller that does not know the account's email gets no session.
+                    const claimed = String(janitoraiJwtClaims(existing.token)?.email || '').trim().toLowerCase();
+                    return claimed && claimed === email.trim().toLowerCase()
+                        ? { signedIn: true, alreadySignedIn: true, session: existing.cookie }
+                        : { signedIn: true, alreadySignedIn: true };
+                }
 
                 // React tracks value through its own descriptor, so a plain el.value = x is
                 // reverted on the next render; go through the native setter and fire input.

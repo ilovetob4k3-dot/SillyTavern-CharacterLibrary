@@ -68,6 +68,17 @@ test('C2: a browser that is already signed in gets signedIn back, never its sess
     assert.ok(!text.includes(TOKEN.split('.')[1]) && !text.includes(site.cookies[0].value.slice(8, 40)), 'session leaked');
 });
 
+test('C2: a browser already signed in to the account whose email was typed hands that session to CL', async () => {
+    // Same rule as a fresh sign-in: CL adopts the session only for the account the user named.
+    reset();
+    site.cookies = [sessionCookie(TOKEN)];
+    const r = await call(routes, 'POST /janitorai-browser-login', { body: { endpoint: browser.endpoint, email: ' Reader@Example.com', password: 'pw' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.ok, true);
+    assert.equal(r.body.alreadySignedIn, true);
+    assert.equal(r.body.session, site.cookies[0].value);
+});
+
 test('C2: a fresh sign-in returns the session only when it belongs to the email just used', async () => {
     reset();
     site.loginForm = true;

@@ -242,3 +242,20 @@ test('an uncaptured card compares every field as before', async () => {
     const remote = await provider.fetchRemoteCard(provider.getLinkInfo({ data: baseCard().data }));
     assert.equal(remote._unavailableFields, undefined);
 });
+
+test('a capture that could not remove its temporary provider or chat says what to delete by hand', async () => {
+    // cl-helper 1.14 answers cleanupFailed[] with a manual step for each leftover on the user's account.
+    const seen = [];
+    window.showToast = (message, type = 'info') => { seen.push([type, String(message)]); };
+    const manual = 'On Saucepan, open Settings → Custom providers and delete "Character Library capture spcap_x".';
+    routes.set('/saucepan-capture', () => json({
+        ok: true, sections: [], lore: [], sends: 1,
+        cleanupFailed: [{ what: 'provider', name: 'Character Library capture spcap_x', error: 'HTTP 500', manual }],
+    }));
+    await captureSaucepanCompanion(ID, LINK);
+    assert.ok(seen.some(([type, msg]) => type === 'warning' && msg.includes(manual)), JSON.stringify(seen));
+    seen.length = 0;
+    routes.set('/saucepan-capture', () => json({ ok: false, error: 'Nothing reached the capture endpoint.', cleanupFailed: [{ what: 'chat', id: 'c1', error: 'HTTP 500', manual: 'Delete the chat "Character Library capture".' }] }, 502));
+    await assert.rejects(captureSaucepanCompanion(ID, LINK), /Nothing reached/);
+    assert.ok(seen.some(([, msg]) => msg.includes('Delete the chat')), JSON.stringify(seen));
+});
