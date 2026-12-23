@@ -3942,7 +3942,7 @@ function registerJanitoraiBrowserRoutes(router) {
     // chat message is sent, captured off the wire. Account settings are snapshotted and put back.
     router.post('/janitorai-extract', async (req, res) => {
         if (refuseIfIncomplete(res, JANITOR_LORE_FILE)) return;
-        const { characterId, token: clientToken, refreshToken } = req.body ?? {};
+        const { characterId, token: clientToken, refreshToken, jobId } = req.body ?? {};
         if (typeof characterId !== 'string' || !JANITORAI_UUID_RE.test(characterId)) {
             return res.status(400).json({ error: 'characterId must be a JanitorAI character uuid' });
         }
@@ -3951,8 +3951,13 @@ function registerJanitoraiBrowserRoutes(router) {
                 return res.status(400).json({ error: 'Invalid token' });
             }
         }
+        if (jobId !== undefined && (typeof jobId !== 'string' || !jobId || jobId.length > 64)) {
+            return res.status(400).json({ error: 'Invalid jobId' });
+        }
 
-        const run = startJanitorRun(null, characterId, null);
+        // With a job id, /janitorai-recover-cancel reaches this run like a lore capture, so a card
+        // closed mid-extraction stops driving the account instead of running out its time.
+        const run = startJanitorRun(jobId || null, characterId, null);
         try {
             const endpoint = await resolveBrowserEndpoint(req);
             run.browser = browserDescriptor(req, endpoint);
@@ -5106,7 +5111,7 @@ async function captureJanitoraiPrompt(page, token, detail, { lore = false, trigg
 
 /** The original single-purpose extraction: the hidden card and its opening line. */
 async function extractHiddenDefinition(page, token, detail, run = {}) {
-    const r = await captureJanitoraiPrompt(page, token, detail, { lore: false, run, cancelled: () => !!run.cancelled });
+    const r = await captureJanitoraiPrompt(page, token, detail, { lore: false, run, cancelled: () => janitorRunCancelled(run) });
     return {
         detail,
         definition: r.card,

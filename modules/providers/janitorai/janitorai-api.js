@@ -536,12 +536,24 @@ export async function extractViaBrowser(characterId, endpoint, { signal } = {}) 
     // Refresh token rides along so cl-helper can rebuild a session cookie for the chat UI.
     const token = (await getValidJanitoraiToken()) || '';
     const refreshToken = CoreAPI.getSetting('janitoraiRefreshToken') || '';
-    return callHelper('/janitorai-extract', {
-        ...browserTarget(endpoint),
-        characterId,
-        token: token || undefined,
-        refreshToken: refreshToken || undefined,
-    }, { timeoutMs: 240000, signal });
+    // Aborting the request alone leaves cl-helper driving the account until its run times out;
+    // the job id lets a closed card stop the run itself, as lore capture does.
+    const jobId = `ext_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const onAbort = () => {
+        CoreAPI.apiRequest(`${CL_HELPER_PLUGIN_BASE}/janitorai-recover-cancel`, 'POST', { jobId }).catch(() => {});
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+        return await callHelper('/janitorai-extract', {
+            ...browserTarget(endpoint),
+            characterId,
+            jobId,
+            token: token || undefined,
+            refreshToken: refreshToken || undefined,
+        }, { timeoutMs: 240000, signal });
+    } finally {
+        signal?.removeEventListener('abort', onAbort);
+    }
 }
 
 /** Lorebooks attached to the card whose contents only exist inside the assembled prompt. */

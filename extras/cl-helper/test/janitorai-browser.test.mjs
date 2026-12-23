@@ -343,3 +343,20 @@ test('re-review Minor 4: a restore record older than 7 days is dropped at start'
     assert.deepEqual(st.body.pendingRestore, []);
     assert.equal(readRecord()?.accounts?.['user-9'], undefined);
 });
+
+test('re-review Minor 2: /janitorai-extract takes a job id and stops on /janitorai-recover-cancel', async () => {
+    reset({ promptFor: () => null });   // the "." send is never answered
+    const jobId = 'ext_cancel_1';
+    const running = call(routes, 'POST /janitorai-extract', { body: { characterId: CHAR, token: TOKEN, endpoint: browser.endpoint, jobId } });
+    for (let i = 0; i < 400 && site.sent.length < 1; i++) await new Promise(r => setTimeout(r, 10));
+    assert.equal(site.sent.length, 1, 'the probe was never sent');
+    const c = await call(routes, 'POST /janitorai-recover-cancel', { body: { jobId } });
+    assert.equal(c.body.running, true);
+    const started = Date.now();
+    const r = await running;
+    assert.ok(Date.now() - started < 10000, 'the cancel did not reach the run');
+    assert.equal(r.status, 499, JSON.stringify(r.body));
+    accountIsClean();
+    const bad = await call(routes, 'POST /janitorai-extract', { body: { characterId: CHAR, jobId: 'x'.repeat(65) } });
+    assert.equal(bad.status, 400);
+});
