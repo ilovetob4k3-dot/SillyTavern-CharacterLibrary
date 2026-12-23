@@ -38,7 +38,7 @@ test('sorts come from the option list, in the table order', () => {
         ['scenarios', 'Most scenarios', 'scenario_count', false],
         ['random', 'Random', 'random', false],
     ]);
-    assert.deepEqual(SAUCEPAN_FEATURE_KEYS, ['hideOwned', 'hidePossible', 'openDefinition', 'customProvidersOnly']);
+    assert.deepEqual(SAUCEPAN_FEATURE_KEYS, ['hideOwned', 'hidePossible', 'openDefinition', 'customProvidersOnly', 'nsfw']);
 });
 
 test('defaults from nothing', () => {

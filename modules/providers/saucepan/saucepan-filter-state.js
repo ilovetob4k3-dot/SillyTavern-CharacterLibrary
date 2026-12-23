@@ -54,8 +54,8 @@ export const SAUCEPAN_DEFAULT_STATE = Object.freeze({
     customProvidersOnly: false,
 });
 
-/** The Character Library toggles and Open definition: these persist on their own between visits. */
-export const SAUCEPAN_FEATURE_KEYS = ['hideOwned', 'hidePossible', 'openDefinition', 'customProvidersOnly'];
+/** The Character Library toggles, Open definition and Spicy: these persist on their own between visits. */
+export const SAUCEPAN_FEATURE_KEYS = ['hideOwned', 'hidePossible', 'openDefinition', 'customProvidersOnly', 'nsfw'];
 
 const TAG_KEYS = { inc: 'tags', exc: 'excludedTags', groups: 'anyTags' };
 const MAX_TAGS = 20;

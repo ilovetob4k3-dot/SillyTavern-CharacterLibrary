@@ -376,3 +376,27 @@ test('triList: chosen chips are escaped', () => {
     assert.doesNotMatch(html, /<i>|"x"/);
     assert.match(html, /data-key="&lt;i&gt;/);
 });
+
+test('tagPicker: chosen chips use lookups.tagLabel when given, the slug otherwise', () => {
+    const state = { tags: ['male'], notTags: ['dark'], anyTags: [['elf', 'fae']] };
+    const plain = one(tagSection, state, { tags: [] });
+    // no tagLabel: exactly as before (cardex)
+    assert.equal(one(tagSection, state, { tags: [], tagLabel: undefined }), plain);
+    const names = { male: '♂ Male', elf: 'Elf <3', dark: 'Dark' };
+    const html = one(tagSection, state, { tags: [], tagLabel: (slug) => names[slug] });
+    assert.match(text(html), /Any of Elf &lt;3 or fae/); // escaped; fae has no name, so its slug
+    assert.match(text(html), /\+ ♂ Male/);
+    assert.match(text(html), /− Dark/);
+    // the actions still carry slugs
+    assert.match(tagOf(html, 'data-op="ungroup"', 'data-tag="elf"'), /aria-label="Take Elf &lt;3 out of this group"/);
+    assert.match(tagOf(html, 'data-op="plus"', 'data-tag="male"'), /aria-label="Remove \+ ♂ Male"/);
+    assert.match(tagOf(html, 'data-op="minus"', 'data-tag="dark"'), /aria-label="Remove − Dark"/);
+});
+
+test('tagPicker: the empty-box heading comes from emptyTitle, "Popular tags" by default', () => {
+    assert.match(text(one(tagSection, {}, { tags: [] })), /Popular tags/);
+    const all = { ...tagSection, emptyTitle: 'All tags' };
+    assert.match(text(one(all, {}, { tags: [] })), /All tags/);
+    assert.doesNotMatch(text(one(all, {}, { tags: [] })), /Popular tags/);
+    assert.match(text(one(all, { _ui: { text: { tags: 'elf' } } }, { tags: [] })), /Matching tags/);
+});

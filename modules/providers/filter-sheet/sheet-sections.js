@@ -121,15 +121,16 @@ function triList({ tabs, rowsKey, placeholder }, state, lookups) {
         }).join('') + '</div>');
 }
 
-function tagChosen({ inc, exc, groups }, state) {
+/** The chosen tags' chips; `name` gives a tag's display name (lookups.tagLabel), the slug when it has none. */
+function tagChosen({ inc, exc, groups }, state, name) {
     const groupChips = (getPath(state, groups) || []).map((members, i) =>
         '<span class="fs-chip fs-chip--include fs-chip--group"><span class="fs-group-lead">Any of</span> '
         + members.map((tag, n) => (n ? ' <span class="fs-group-or">or</span> ' : '')
-            + removable('fs-group-member', esc(tag), `Take ${tag} out of this group`, { fsAction: 'tag', op: 'ungroup', tag })).join('')
+            + removable('fs-group-member', esc(name(tag)), `Take ${name(tag)} out of this group`, { fsAction: 'tag', op: 'ungroup', tag })).join('')
         + button('fs-chip-x fs-group-drop', { fsAction: 'tag', op: 'dropGroup', targetGroup: i }, XMARK, ' aria-label="Remove this group"')
         + '</span>');
     const single = (tag, op, mark, tone) =>
-        removable(`fs-chip fs-chip--${tone}`, `${mark} ${esc(tag)}`, `Remove ${mark} ${tag}`, { fsAction: 'tag', op, tag });
+        removable(`fs-chip fs-chip--${tone}`, `${mark} ${esc(name(tag))}`, `Remove ${mark} ${name(tag)}`, { fsAction: 'tag', op, tag });
     const all = [
         ...groupChips,
         ...(getPath(state, inc) || []).map(t => single(t, 'plus', '+', 'include')),
@@ -166,11 +167,12 @@ function tagRow(r, state, lookups) {
 function tagPicker(spec, state, lookups) {
     const rows = lookups.tags || [];
     const typed = uiText(state, 'tags').trim().replace(/^-/, '');
+    const name = (tag) => lookups.tagLabel?.(tag) || tag;
     return section('tagPicker',
         '<div class="fs-title">Tags</div><div class="fs-legend">+ must have · or any of · − must not</div>'
-        + tagChosen(spec, state)
+        + tagChosen(spec, state, name)
         + lookupBox(state, 'tags', 'Find a tag… (-tag excludes)', { fsEnter: 'tags' })
-        + `<div class="fs-rows"><div class="fs-rows-title">${typed ? 'Matching tags' : 'Popular tags'}</div>`
+        + `<div class="fs-rows"><div class="fs-rows-title">${typed ? 'Matching tags' : esc(spec.emptyTitle || 'Popular tags')}</div>`
         + rows.map(r => tagRow(r, state, lookups)).join('')
         + (lookups.tagsMore ? button('fs-more', { fsAction: 'more', key: 'tags' }, esc(lookups.tagsMore)) : '')
         + (rows.length ? '' : '<div class="fs-empty">No tag matches. Enter adds it as typed.</div>')

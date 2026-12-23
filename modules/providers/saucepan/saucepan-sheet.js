@@ -69,7 +69,7 @@ function sections(signedIn) {
         { type: 'group', title: 'Must have', sections: [{ type: 'chipToggles', items: MUST_HAVE }] },
         { type: 'select', key: 'groupChats', label: 'Group chats', options: GROUP_CHATS },
         ...(signedIn ? [{ type: 'select', key: 'creators', label: 'Creators', options: CREATORS }] : []),
-        { type: 'tagPicker', ...TAG_KEYS },
+        { type: 'tagPicker', ...TAG_KEYS, emptyTitle: 'All tags' },
         {
             type: 'group', title: 'Fandoms',
             sections: [
@@ -137,6 +137,7 @@ function lookups(view, ctx, state) {
 
     return {
         tags: matches.slice(0, limit).map(t => ({ ...t, count: null, place: tagPlace(state, TAG_KEYS, t.slug) })),
+        tagLabel: saucepanTagLabel, // the chosen chips' names
         tagsMore: matches.length > limit ? (q ? 'Load more matches' : 'Load more tags') : null,
         // the targets as orTargets gives them, named as the site names them
         tagTargets: (slug) => orTargets(state, TAG_KEYS, slug).map(({ target }) => ({

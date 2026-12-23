@@ -51,7 +51,7 @@ test('state round trip', () => {
     };
     view.applyFilterState(x, { run: false });
     assert.deepEqual(view.getFilterState(), normalizeSaucepanState(x).state);
-    assert.deepEqual(view.getFeatureKeys(), ['hideOwned', 'hidePossible', 'openDefinition', 'customProvidersOnly']);
+    assert.deepEqual(view.getFeatureKeys(), ['hideOwned', 'hidePossible', 'openDefinition', 'customProvidersOnly', 'nsfw']);
 });
 
 test('run:true loads once and reports what was dropped', async () => {
@@ -285,6 +285,68 @@ test('the toolbar keeps Filters and Refresh; the old dropdowns and the NSFW butt
 
 test('Settings > Online offers the 15 sorts', () => {
     assert.deepEqual(view.getSettingsConfig().browseSortOptions.map(o => o.value), SAUCEPAN_SORTS);
+});
+
+test('the sheet’s own tag chips are named from the list, and the empty box lists "All tags"', () => {
+    const spec = view.getSheetSpec();
+    const tags = flat(spec.sections(fresh())).find(s => s.type === 'tagPicker');
+    assert.equal(tags.emptyTitle, 'All tags');
+    const { tagLabel } = spec.lookups(withUi(fresh()));
+    assert.equal(tagLabel('wlw'), SAUCEPAN_TAG_LIST.find(t => t.slug === 'wlw').label);
+    assert.equal(tagLabel('not_listed'), 'not listed');
+});
+
+test('Spicy stays as the user leaves it through Reset and Clear all', () => {
+    view.applyFilterState({ ...fresh(), nsfw: true, tags: ['elf'] }, { run: false });
+    assert.equal(view._resetState().nsfw, true);
+    view._clearAll();
+    assert.equal(view.getFilterState().nsfw, true);
+    assert.deepEqual(view.getFilterState().tags, []);
+    assert.equal(env.store.get('saucepanNsfw'), true);
+    assert.equal(env.store.get('browseSaved').saucepan.features.nsfw, true);
+    view.applyFilterState(fresh(), { run: false });
+});
+
+test('on activate the saucepanNsfw setting and the stored Spicy feature agree; the setting decides', async () => {
+    const saved = env.store.get('browseSaved');
+    try {
+        // first run: no stored Spicy, the setting says on
+        env.store.set('saucepanNsfw', true);
+        env.store.set('browseSaved', { saucepan: { features: { hideOwned: true } } });
+        view.activate(env.fakeEl(), { domRecreated: true });
+        await tick();
+        assert.equal(view.getFilterState().nsfw, true);
+        assert.equal(env.store.get('browseSaved').saucepan.features.nsfw, true);
+        assert.equal(env.store.get('browseSaved').saucepan.features.hideOwned, true);
+        // they disagree: the setting wins, and the feature follows it
+        env.store.set('saucepanNsfw', false);
+        env.store.set('browseSaved', { saucepan: { features: { nsfw: true } } });
+        rec.calls.length = 0;
+        view.activate(env.fakeEl(), { domRecreated: true });
+        await tick();
+        assert.equal(view.getFilterState().nsfw, false);
+        assert.equal(rec.calls[0].sus, false);
+        assert.equal(env.store.get('browseSaved').saucepan.features.nsfw, false);
+    } finally {
+        env.store.set('browseSaved', saved);
+        env.store.set('saucepanNsfw', false);
+    }
+});
+
+test('a legacy default sort in Settings is rewritten once to its new value', async () => {
+    env.store.set('providerDefaults', { saucepan: { sort: 'saucepan_trending', hideOwned: true }, chub: { sort: 'saucepan_new' } });
+    try {
+        view.activate(env.fakeEl(), { domRecreated: true });
+        await tick();
+        assert.deepEqual(env.store.get('providerDefaults'), { saucepan: { sort: 'trending', hideOwned: true }, chub: { sort: 'saucepan_new' } });
+        // a current value is left alone
+        const before = env.store.get('providerDefaults');
+        view.activate(env.fakeEl(), { domRecreated: true });
+        await tick();
+        assert.equal(env.store.get('providerDefaults'), before);
+    } finally {
+        env.store.delete('providerDefaults');
+    }
 });
 
 // Last: once a user is known the session keeps it.

@@ -15,6 +15,7 @@ import {
     normalizeSaucepanState, saucepanSearchBody, saucepanChips,
 } from './saucepan-filter-state.js';
 import { saucepanSheetSpec } from './saucepan-sheet.js';
+import { readFeatures, writeFeatures } from '../saved-browse-state.js';
 import { createPolicyLookup, filterPolicyHits, isOwnHit } from './saucepan-policy.js';
 import CoreAPI from '../../core-api.js';
 import {
@@ -658,6 +659,26 @@ function clearCreatorFilter() {
 
 function getSaucepanFilterState() {
     return normalizeSaucepanState(saucepanState).state;
+}
+
+const settingsStore = { get: (k) => getSetting(k), set: (k, v) => setSetting(k, v) };
+
+/**
+ * Spicy is a stored Feature too; the saucepanNsfw setting decides. Before the Features are applied on
+ * activate, a stored Spicy that is missing (first run) or disagrees is written from the setting.
+ */
+function alignSpicyFeature(providerId) {
+    const features = readFeatures(settingsStore, providerId);
+    const nsfw = getSetting('saucepanNsfw') === true;
+    if (features.nsfw !== nsfw) writeFeatures(settingsStore, providerId, { ...features, nsfw });
+}
+
+/** Settings > Online kept an older default sort: rewrite it once, so Settings shows it, not "Auto". */
+function migrateLegacyDefaultSort(providerId) {
+    const all = getSetting('providerDefaults');
+    const mine = all?.[providerId];
+    const sort = SAUCEPAN_LEGACY_SORTS[mine?.sort];
+    if (sort) setSetting('providerDefaults', { ...all, [providerId]: { ...mine, sort } });
 }
 
 /** Spicy and Content warnings as their settings hold them (their home between visits). */
@@ -1967,6 +1988,7 @@ class SaucepanBrowseView extends BrowseView {
     // -- Lifecycle --
 
     init() {
+        migrateLegacyDefaultSort(this.provider?.id || 'saucepan');
         super.init();
         this.buildLocalLibraryLookup();
         initSaucepanView();
@@ -2005,6 +2027,7 @@ class SaucepanBrowseView extends BrowseView {
             saucepanLastTotal = null;
             // a fresh search; Spicy and Content warnings as their settings left them
             saucepanState = normalizeSaucepanState(contentSettings()).state;
+            alignSpicyFeature(this.provider?.id || 'saucepan');
         }
         super.activate(container, options);
 
