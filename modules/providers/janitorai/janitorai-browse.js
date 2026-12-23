@@ -23,9 +23,8 @@ import {
     getBrowserMode,
     getBrowserEndpoint,
     extractViaBrowser,
-    recoverViaBrowser,
-    recoverPhaseLabel,
-    recoverProgressText,
+    closedLorePlan,
+    loreProgressText,
     stripHtml,
     decodeHtmlEntities,
     tagKey,
@@ -606,6 +605,16 @@ function setImportButtonState(inLibrary, possibleMatch, state = 'ready') {
     const importBtn = document.getElementById('janitoraiImportBtn');
     if (!importBtn) return;
     importBtn.title = '';
+    // Closed and reopened while its import is still stopping: a second tap would start a second
+    // import beside it. importCharacter re-arms the button when the first one ends.
+    if (jaImportsInFlight.has(selectedId())) {
+        importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Waiting for the last import...';
+        importBtn.classList.add('primary');
+        importBtn.classList.remove('secondary', 'warning');
+        importBtn.disabled = true;
+        importBtn.title = 'The last import of this character is still running or stopping';
+        return;
+    }
     if (inLibrary) {
         importBtn.innerHTML = '<i class="fa-solid fa-check"></i> In Library';
         importBtn.classList.add('secondary');
@@ -709,7 +718,7 @@ function endRecoverRun(run) {
 }
 
 // Built once, text-only updates, so the spinner doesnt restart on every poll tick.
-function setRecoverProgress(text) {
+function setRecoverProgress(text, title = 'Extracting, this can take a few minutes') {
     const host = document.getElementById('janitoraiHiddenNotice');
     if (!host) return;
     const line = text || 'Starting...';
@@ -722,7 +731,7 @@ function setRecoverProgress(text) {
         tmp.innerHTML = buildProviderNotice({
             kind: 'info',
             icon: 'fa-solid fa-spinner fa-spin',
-            title: 'Extracting, this can take a few minutes',
+            title,
             message: line,
         });
         bar = tmp.firstElementChild;
@@ -785,52 +794,6 @@ async function recoverDefinitionIntoPreview() {
         clearRecoverProgress();
         showToast(`Could not extract this character: ${err.message}`, 'error', 8000);
         if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-unlock"></i> Extract now'; }
-    }
-}
-
-// The no-proxy sibling of recoverDefinitionIntoPreview. What comes back is model output, so the
-// copy says so and the card carries the same warning into the library.
-async function recoverLockedIntoPreview() {
-    const hit = jaSelectedChar;
-    const charId = hit?.character_id || hit?.id;
-    if (!charId) return;
-    const btn = document.querySelector('#janitoraiHiddenNotice [data-notice-action="tryanyway"]');
-    const setBtn = (label) => { if (btn) btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${label}`; };
-    if (btn) btn.disabled = true;
-    setBtn(recoverPhaseLabel('setup'));
-    setRecoverProgress(recoverProgressText('setup'));
-
-    const run = startRecoverRun(charId, 'preview');
-    try {
-        const rec = await recoverViaBrowser(String(charId), undefined, (phase, detail) => {
-            if (!isRecoverRunLive(run)) return;
-            setBtn(recoverPhaseLabel(phase));
-            setRecoverProgress(recoverProgressText(phase, detail));
-        }, { signal: run.controller.signal });
-        if (!isRecoverRunLive(run)) return;
-        endRecoverRun(run);
-        clearRecoverProgress();
-        if (!rec?.personality) throw new Error('Nothing came back');
-        if (jaSelectedChar && (jaSelectedChar.character_id || jaSelectedChar.id) === charId) {
-            jaSelectedChar._recoveredNoProxy = rec;
-        }
-        const name = hit.name || 'Unknown';
-        populateSectionSecure('janitoraiCharDescriptionSection', 'janitoraiCharDescription', rec.personality, name);
-        if (rec.scenario) populateSection('janitoraiCharScenarioSection', 'janitoraiCharScenario', rec.scenario, name);
-        if (rec.exampleDialogs) populateSection('janitoraiCharExamplesSection', 'janitoraiCharExamples', rec.exampleDialogs, name);
-        if (rec.firstMessage) {
-            populateSection('janitoraiCharFirstMsgSection', 'janitoraiCharFirstMsg', rec.firstMessage, name,
-                (el, text) => { el.dataset.fullContent = text; });
-        }
-        setHiddenNotice(null);
-        showToast('Recovered from the model. Check it before relying on it: this is not the creator file.', 'warning', 9000);
-    } catch (err) {
-        // A cancel is the reader closing the card, which needs no error about it.
-        if (err?.cancelled || !isRecoverRunLive(run)) return;
-        endRecoverRun(run);
-        clearRecoverProgress();
-        showToast(`Could not recover this character: ${err.message}`, 'error', 8000);
-        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i> Try anyway'; }
     }
 }
 
@@ -1107,9 +1070,21 @@ function renderLorebookSummary(detail) {
     // Private and script books: not downloadable, but the import recovers them from the prompt.
     const closed = (detail.scripts || []).filter(s => s && (s.type === 'lorebook' || s.type === 'advanced')
         && (s.is_public === false || s.is_code_public === false || s.type === 'advanced'));
-    const recovering = closed.length && CoreAPI.getSetting('janitoraiClosedLore') !== false && hasBrowserEndpoint();
+    // The import's own rule, so the note never promises a capture the import skips.
+    const plan = closedLorePlan(detail);
+    const rebuild = CoreAPI.getSetting('janitoraiLoreRebuild') !== false;
+    const outcome = plan.want
+        ? (rebuild
+            ? 'importing fires and rebuilds it (takes a minute or more).'
+            : 'importing fires it and keeps the text as switched-off entries (takes a minute or more).')
+        : ({
+            off: 'turn on closed-lorebook recovery in Settings to import it.',
+            'no-browser': 'set up the browser under Settings > Online > JanitorAI to import it.',
+            'no-proxy': 'the creator turned off proxy access, so it cannot be captured.',
+            'rebuild-off': 'a script lorebook needs the LLM rebuild: turn it on in Settings to convert it.',
+        })[plan.reason] || '';
     const closedNote = closed.length
-        ? `<div style="color: var(--text-secondary, #888); margin-top: 6px"><em>${closed.length} closed or script lorebook${closed.length === 1 ? '' : 's'}${recovering ? ': importing fires and rebuilds it (takes a minute or more).' : ': turn on closed-lorebook recovery in Settings to import it.'}</em></div>`
+        ? `<div style="color: var(--text-secondary, #888); margin-top: 6px"><em>${closed.length} closed or script lorebook${closed.length === 1 ? '' : 's'}${outcome ? `: ${outcome}` : '.'}</em></div>`
         : '';
     if (!book && !listed.length && !closed.length) {
         section.style.display = 'none';
@@ -1170,15 +1145,44 @@ function closePreviewModal() {
 // IMPORT
 // ========================================
 
+// Imports still running, by character id. Closing the card cancels its import, but stopping takes
+// a moment; until it has, reopening the card must not offer a second import of the same character.
+const jaImportsInFlight = new Set();
+
+const selectedId = () => String(jaSelectedChar?.character_id || jaSelectedChar?.id || '');
+
+/** Re-arms the open card's Import button from what is known now (after an import elsewhere ends). */
+function refreshImportButton() {
+    const hit = jaSelectedChar;
+    if (!hit || !hit._detail) return;
+    const name = hit._detail.chat_name || hit._detail.name || hit.name || '';
+    const inLib = isCharInLocalLibrary(hit);
+    setImportButtonState(inLib, !inLib && view.isCharPossibleMatch(name, hit._detail.creator_name || hit.creator_name || ''));
+}
+
+// Button-sized labels for the long import's steps; the banner carries the detail.
+function importStepLabel(extra) {
+    if (extra?.phase === 'rebuild') return 'Rebuilding the lorebook...';
+    if (extra?.phase === 'done') return 'Building the card...';
+    if (extra?.kind === 'lore') return 'Capturing the lorebook...';
+    return 'Importing...';
+}
+
 async function importCharacter(hit) {
-    const charId = hit?.character_id || hit?.id;
-    if (!charId) return;
+    const charId = String(hit?.character_id || hit?.id || '');
+    if (!charId || jaImportsInFlight.has(charId)) return;
+    jaImportsInFlight.add(charId);
 
     const importBtn = document.getElementById('janitoraiImportBtn');
-    if (importBtn) {
-        importBtn.disabled = true;
-        importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Checking...';
-    }
+    // One run owns the banner and carries the signal: closing the card aborts it, which reaches
+    // cl-helper too. It is live only while this card is open and this import is its newest job.
+    const run = startRecoverRun(charId, 'import');
+    // Opening or closing a preview moves the detail token, so this tells the preview this import
+    // started in from the same card opened again later.
+    const session = jaDetailToken;
+    const live = () => isRecoverRunLive(run);
+    const setBtn = (html) => { if (importBtn && live()) { importBtn.disabled = true; importBtn.innerHTML = html; } };
+    setBtn('<i class="fa-solid fa-spinner fa-spin"></i> Checking...');
 
     let inheritedGalleryId = null;
 
@@ -1190,6 +1194,7 @@ async function importCharacter(hit) {
         if (jaDetailPromise) {
             try { await jaDetailPromise; } catch { /* ignore */ }
         }
+        if (!live()) return;
 
         const detail = hit._detail || null;
         const charName = detail?.chat_name || detail?.name || hit.name || '';
@@ -1198,24 +1203,27 @@ async function importCharacter(hit) {
         const duplicateMatches = await checkCharacterForDuplicatesAsync({
             name: charName,
             creator: charCreator,
-            fullPath: String(charId),
+            fullPath: charId,
             description: detail?.personality || '',
             first_mes: detail?.first_message || '',
             scenario: detail?.scenario || '',
         });
+        if (!live()) return;
 
         if (duplicateMatches && duplicateMatches.length > 0) {
-            if (importBtn) importBtn.innerHTML = '<i class="fa-solid fa-exclamation-triangle"></i> Duplicate found...';
+            setBtn('<i class="fa-solid fa-exclamation-triangle"></i> Duplicate found...');
 
             const result = await showPreImportDuplicateWarning({
                 name: charName,
                 creator: charCreator,
-                fullPath: String(charId),
+                fullPath: charId,
                 avatarUrl: resolveJanitoraiAvatarUrl(detail || hit) || '/img/ai4.png',
             }, duplicateMatches);
+            if (!live()) return;
 
             if (result.choice === 'skip') {
                 showToast('Import cancelled', 'info');
+                endRecoverRun(run);
                 if (importBtn) {
                     importBtn.disabled = false;
                     importBtn.innerHTML = '<i class="fa-solid fa-download"></i> Import';
@@ -1225,49 +1233,49 @@ async function importCharacter(hit) {
             if (result.choice === 'replace') {
                 const toReplace = duplicateMatches[0].char;
                 inheritedGalleryId = getCharacterGalleryId(toReplace);
-                if (importBtn) importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Replacing...';
+                setBtn('<i class="fa-solid fa-spinner fa-spin"></i> Replacing...');
                 const ok = await deleteCharacter(toReplace, false);
                 if (!ok) console.warn('[JanitoraiBrowse] Could not delete existing character, importing anyway');
             }
         }
 
-        // Import will recover via the model here (a couple of minutes), so step the label through
-        // the phases rather than a bare "Importing".
-        const willRecover = !hit._recoveredNoProxy && isLockedNoProxy(detail, hit);
-        const setBtn = (html) => { if (importBtn) importBtn.innerHTML = html; };
-        setBtn(willRecover
-            ? `<i class="fa-solid fa-spinner fa-spin"></i> ${recoverPhaseLabel('setup')}`
-            : '<i class="fa-solid fa-spinner fa-spin"></i> Importing...');
-        if (willRecover) setRecoverProgress(recoverProgressText('setup'));
-        // Owns the banner so a stale run cannot paint over this one, and carries the signal that
-        // lets closing the card reach the server.
-        const run = willRecover ? startRecoverRun(charId, 'import') : null;
+        // The long imports: a closed-lorebook capture (a minute or more, then the rebuild) or a
+        // hidden-definition extraction. Both show what they are doing and stop when the card closes.
+        const lore = !!detail && closedLorePlan(detail).want;
+        const extract = !!detail && !hit._recoveredDefinition && hasHiddenDefinition(detail)
+            && !isLockedNoProxy(detail, hit) && hasBrowserEndpoint();
+        setBtn(`<i class="fa-solid fa-spinner fa-spin"></i> ${lore ? 'Capturing the lorebook...' : 'Importing...'}`);
+        if (lore) setRecoverProgress(loreProgressText('setup'), 'Importing the closed lorebook, this can take a few minutes');
+        else if (extract) setRecoverProgress('Reading the assembled prompt from JanitorAI.');
 
-        const result = await provider.importCharacter(String(charId), { _detail: detail }, {
-            onProgress: willRecover
-                ? (label, extra) => {
-                    if (run && !isRecoverRunLive(run)) return;
-                    setBtn(`<i class="fa-solid fa-spinner fa-spin"></i> ${label}`);
-                    if (extra?.phase) setRecoverProgress(recoverProgressText(extra.phase, extra.detail));
-                }
-                : undefined,
-            signal: run?.controller?.signal,
+        const result = await provider.importCharacter(charId, { _detail: detail }, {
+            onProgress: (label, extra) => {
+                if (!live()) return;
+                setBtn(`<i class="fa-solid fa-spinner fa-spin"></i> ${importStepLabel(extra)}`);
+                if (label) setRecoverProgress(label, lore ? 'Importing the closed lorebook, this can take a few minutes' : undefined);
+            },
+            signal: run.controller.signal,
             inheritedGalleryId,
             // Already extracted in the preview: reuse it rather than paying for a second run.
             definition: hit._recoveredDefinition || '',
             firstMessage: hit._recoveredFirstMessage || '',
-            // Model output from the no-proxy path; the builder stamps it so the card says so.
-            recovered: hit._recoveredNoProxy || null,
         });
-        if (run) endRecoverRun(run);
-        clearRecoverProgress();
-        if (!result.success) throw new Error(result.error || 'Import failed');
+        const stillOpen = live();
+        if (!result.success) {
+            // The reader closed the card: that is a cancel, not a failure to report. A real
+            // failure is reported below, while this import still owns the card.
+            if (result.cancelled || !stillOpen) return;
+            throw new Error(result.error || 'Import failed');
+        }
+        if (stillOpen) { endRecoverRun(run); clearRecoverProgress(); }
 
         const mediaUrls = result.embeddedMediaUrls || [];
         const galleryPageUrls = result.galleryPageUrls || [];
-        const showSummary = (mediaUrls.length > 0 || galleryPageUrls.length > 0)
+        const showSummary = stillOpen && (mediaUrls.length > 0 || galleryPageUrls.length > 0)
             && getSetting('importMediaAction') !== 'none';
 
+        // A close that came too late to stop it still leaves a card in the library: finish the
+        // bookkeeping, but never touch a preview that now shows something else.
         await finishBrowseImport({
             view,
             summaryArgs: {
@@ -1283,13 +1291,15 @@ async function importCharacter(hit) {
                 }],
             },
             showSummary,
-            closePreview: closePreviewModal,
-            importBtn,
+            closePreview: () => { if (stillOpen && jaDetailToken === session) closePreviewModal(); },
+            importBtn: stillOpen ? importBtn : null,
             characterName: result.characterName,
             avatarFileName: result.fileName,
             markImported: () => markCardAsImported(charId),
         });
     } catch (err) {
+        if (!live()) return;
+        endRecoverRun(run);
         clearRecoverProgress();
         console.error('[JanitoraiBrowse] Import failed:', err);
         showToast(`Import failed: ${err.message}`, 'error');
@@ -1297,6 +1307,10 @@ async function importCharacter(hit) {
             importBtn.disabled = false;
             importBtn.innerHTML = '<i class="fa-solid fa-download"></i> Import';
         }
+    } finally {
+        jaImportsInFlight.delete(charId);
+        // The card may have been reopened while this import was stopping; it can import again now.
+        if (!live() && selectedId() === charId && !jaRecoverRun) refreshImportButton();
     }
 }
 
@@ -1919,7 +1933,6 @@ function initView() {
         // The notice buttons are rebuilt each preview open, so delegate off the container.
         document.getElementById('janitoraiHiddenNotice')?.addEventListener('click', (e) => {
             if (e.target.closest('[data-notice-action="recover"]')) recoverDefinitionIntoPreview();
-            if (e.target.closest('[data-notice-action="tryanyway"]')) recoverLockedIntoPreview();
         });
 
         if (overlay) {
@@ -2094,7 +2107,7 @@ class JanitoraiBrowseView extends BrowseView {
                     <label class="filter-checkbox"><input type="checkbox" id="janitoraiFilterHideOwned"> <i class="fa-solid fa-check"></i> Hide Owned Characters</label>
                     <label class="filter-checkbox"><input type="checkbox" id="janitoraiFilterHidePossible"> <i class="fa-solid fa-check" style="color: #f0a500;"></i> Hide Possible Matches</label>
                     <div class="dropdown-section-title">Definitions:</div>
-                    <label class="filter-checkbox" title="Creators who turn off proxy access make a locked definition unrecoverable by the normal extraction."><input type="checkbox" id="janitoraiFilterHideNoProxy"> <i class="fa-solid fa-lock"></i> Hide No-Proxy Characters</label>
+                    <label class="filter-checkbox" title="Creators who turn off proxy access make a locked definition impossible to extract."><input type="checkbox" id="janitoraiFilterHideNoProxy"> <i class="fa-solid fa-lock"></i> Hide No-Proxy Characters</label>
                 </div>
             </div>
 

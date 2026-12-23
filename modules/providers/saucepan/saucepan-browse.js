@@ -11,7 +11,7 @@
 
 import { BrowseView } from '../browse-view.js';
 import {
-    SAUCEPAN_SORT_OPTIONS, SAUCEPAN_SORTS, SAUCEPAN_FEATURE_KEYS, SAUCEPAN_DEFAULT_STATE, SAUCEPAN_LEGACY_SORTS,
+    SAUCEPAN_SORT_OPTIONS, SAUCEPAN_SORTS, SAUCEPAN_FEATURE_KEYS, SAUCEPAN_LEGACY_SORTS,
     normalizeSaucepanState, saucepanSearchBody, saucepanChips,
 } from './saucepan-filter-state.js';
 import { saucepanSheetSpec } from './saucepan-sheet.js';
@@ -751,20 +751,39 @@ function runChanged(prev, next) {
     }
 }
 
+// Bumped by every apply, so a wait for the sign-in lookup that a later apply replaced does nothing.
+let creatorsGate = 0;
+
+/** Settles once CL knows whether someone is signed in (asking again after a failed lookup). */
+function whenSignInKnown() {
+    ensureSaucepanMe();
+    return saucepanMePending || Promise.resolve();
+}
+
 /** @returns {string[]} what could not be applied */
 function applySaucepanFilterState(raw, { run = false } = {}) {
     const { state, dropped } = normalizeSaucepanState(raw);
-    if (!signedIn() && state.creators !== 'all') {
-        // followed / not followed needs a Saucepan session: never kept or sent without one
-        state.creators = 'all';
-        const order = Object.keys(SAUCEPAN_DEFAULT_STATE);
-        dropped.push('creators');
-        dropped.sort((a, b) => order.indexOf(a) - order.indexOf(b));
-    }
     const prev = saucepanState;
     saucepanState = state;
     storeContentSettings(state);
     syncToolbar();
+    const gate = ++creatorsGate;
+    if (state.creators !== 'all' && !signedIn()) {
+        // Followed / not followed needs a Saucepan session, but a saved search can run before the
+        // sign-in lookup has answered (or after one failed). Keep the filter, search once it is
+        // known, and drop it (saying so) only if there really is no session.
+        whenSignInKnown().then(() => {
+            if (gate !== creatorsGate) return;
+            if (!signedIn() && saucepanState.creators !== 'all') {
+                saucepanState = { ...saucepanState, creators: 'all' };
+                syncToolbar();
+                view?.refreshSheetTop?.();
+                showToast("Couldn't apply: creators (sign in to Saucepan to filter by followed creators)", 'warning', 5000);
+            }
+            if (run) runChanged(prev, saucepanState);
+        });
+        return dropped;
+    }
     if (run) runChanged(prev, state);
     return dropped;
 }
@@ -871,6 +890,18 @@ function setImportButtonState(state, hit) {
     if (!btn) return;
     delete btn.dataset.authNeeded;
     btn.classList.remove('primary', 'secondary', 'warning');
+    // Closed and reopened while its import is still stopping: hold the button until it has
+    // (importSaucepanCharacter restores the state asked for here).
+    if ((state === 'import' || state === 'inLibrary') && hit && saucepanImportsInFlight.has(String(getCharId(hit) || ''))
+        && saucepanImportRun === null) {
+        btn.dataset.waiting = '1';
+        btn.dataset.waitingFor = state;
+        btn.disabled = true;
+        btn.classList.add('secondary');
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Waiting for the last import...';
+        return;
+    }
+    delete btn.dataset.waiting;
     switch (state) {
         case 'loading':
             btn.disabled = true;
@@ -1121,28 +1152,32 @@ function renderExtractionUnavailable({ locked = false, companion = null } = {}) 
                 layout: 'cta',
                 message: "Could not load this character's definition.",
             });
-        el.querySelector('[data-notice-action="capture"]')?.addEventListener('click', async () => {
-            if (!saucepanSelectedChar) return;
-            const btn = el.querySelector('[data-notice-action="capture"]');
-            if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Capturing...'; }
-            try {
-                await importSaucepanCharacter(saucepanSelectedChar, { capture: true });
-            } finally {
-                const again = el.querySelector('[data-notice-action="capture"]');
-                if (again) { again.disabled = false; again.innerHTML = '<i class="fa-solid fa-satellite-dish"></i> Capture & import'; }
-            }
-        });
-        el.querySelector('[data-notice-action="partial"]')?.addEventListener('click', async () => {
-            if (!saucepanSelectedChar) return;
-            const btn = el.querySelector('[data-notice-action="partial"]');
-            if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Importing...'; }
-            try {
-                await importSaucepanCharacter(saucepanSelectedChar, { allowPartial: true });
-            } finally {
-                const again = el.querySelector('[data-notice-action="partial"]');
-                if (again) { again.disabled = false; again.innerHTML = '<i class="fa-solid fa-download"></i> Import anyway'; }
-            }
-        });
+        // Both buttons import this card, so neither may start while the other runs.
+        const NOTICE = {
+            capture: { opts: { capture: true }, idle: '<i class="fa-solid fa-satellite-dish"></i> Capture & import', busy: 'Capturing...' },
+            partial: { opts: { allowPartial: true }, idle: '<i class="fa-solid fa-download"></i> Import anyway', busy: 'Importing...' },
+        };
+        for (const [key, spec] of Object.entries(NOTICE)) {
+            el.querySelector(`[data-notice-action="${key}"]`)?.addEventListener('click', async () => {
+                if (!saucepanSelectedChar) return;
+                const buttons = () => Object.keys(NOTICE).map(k => [k, el.querySelector(`[data-notice-action="${k}"]`)]).filter(([, b]) => b);
+                const setLabel = (label) => {
+                    const btn = el.querySelector(`[data-notice-action="${key}"]`);
+                    if (btn) btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${escapeHtml(label)}`;
+                };
+                for (const [, b] of buttons()) b.disabled = true;
+                setLabel(spec.busy);
+                try {
+                    await importSaucepanCharacter(saucepanSelectedChar, { ...spec.opts, onLabel: setLabel });
+                } finally {
+                    for (const [k, b] of buttons()) { b.disabled = false; b.innerHTML = NOTICE[k].idle; }
+                }
+            });
+        }
+        // Reopened while an import of this card is still stopping: nothing to start yet.
+        if (saucepanImportsInFlight.has(getCharId(saucepanSelectedChar))) {
+            for (const k of ['capture', 'partial']) { const b = el.querySelector(`[data-notice-action="${k}"]`); if (b) b.disabled = true; }
+        }
     }
     setImportButtonState('unavailable');
 }
@@ -1352,6 +1387,9 @@ function cleanupCharModal() {
 function closePreviewModal() {
     saucepanDetailFetchToken++;
     saucepanDetailFetchPromise = null;
+    // Closing the card stops its import: a capture drives the user's Saucepan account, and
+    // cl-helper deletes the throwaway chat and provider as it unwinds.
+    if (saucepanImportRun) { saucepanImportRun.abort(); saucepanImportRun = null; }
     cleanupCharModal();
     const modal = document.getElementById('saucepanCharModal');
     if (modal) modal.classList.add('hidden');
@@ -1362,17 +1400,26 @@ function closePreviewModal() {
 // IMPORT
 // ========================================
 
+// The import the open card owns (closing the card aborts it), and every import still running by
+// character id: one that was cancelled takes a moment to stop, and must not get a twin meanwhile.
+let saucepanImportRun = null;
+const saucepanImportsInFlight = new Set();
+
 async function importSaucepanCharacter(hit, opts = {}) {
-    const charId = getCharId(hit);
-    if (!charId) return;
+    const charId = String(getCharId(hit) || '');
+    if (!charId || saucepanImportsInFlight.has(charId)) return;
+    saucepanImportsInFlight.add(charId);
     // A locked card's main button must fall back to unavailable, never to an armed Import.
     const failState = (opts.allowPartial || opts.capture) ? 'unavailable' : 'import';
+    const session = saucepanDetailFetchToken;
+    const run = new AbortController();
+    saucepanImportRun?.abort();
+    saucepanImportRun = run;
+    const live = () => saucepanImportRun === run && !run.signal.aborted;
 
     const importBtn = document.getElementById('saucepanImportBtn');
-    if (importBtn) {
-        importBtn.disabled = true;
-        importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Checking...';
-    }
+    const setBtn = (html) => { if (importBtn && live()) { importBtn.disabled = true; importBtn.innerHTML = html; } };
+    setBtn('<i class="fa-solid fa-spinner fa-spin"></i> Checking...');
 
     let inheritedGalleryId = null;
 
@@ -1380,6 +1427,7 @@ async function importSaucepanCharacter(hit, opts = {}) {
         if (saucepanDetailFetchPromise) {
             try { await saucepanDetailFetchPromise; } catch { /* ignore */ }
         }
+        if (!live()) return;
 
         // Prefer the natively-extracted V2 for a richer duplicate check.
         const v2 = hit._v2Card?.data || null;
@@ -1389,25 +1437,28 @@ async function importSaucepanCharacter(hit, opts = {}) {
         const duplicateMatches = await checkCharacterForDuplicatesAsync({
             name: charName,
             creator: charCreator,
-            fullPath: String(charId),
+            fullPath: charId,
             description: v2?.description || '',
             first_mes: v2?.first_mes || '',
             scenario: v2?.scenario || '',
         });
+        if (!live()) return;
 
         if (duplicateMatches && duplicateMatches.length > 0) {
-            if (importBtn) importBtn.innerHTML = '<i class="fa-solid fa-exclamation-triangle"></i> Duplicate found...';
+            setBtn('<i class="fa-solid fa-exclamation-triangle"></i> Duplicate found...');
 
             const avatarUrl = resolveSaucepanImageUrl(hit.avatar || '') || '/img/ai4.png';
             const result = await showPreImportDuplicateWarning({
                 name: charName,
                 creator: charCreator,
-                fullPath: String(charId),
+                fullPath: charId,
                 avatarUrl,
             }, duplicateMatches);
+            if (!live()) return;
 
             if (result.choice === 'skip') {
                 showToast('Import cancelled', 'info');
+                saucepanImportRun = null;
                 setImportButtonState(failState, hit);
                 return;
             }
@@ -1415,7 +1466,7 @@ async function importSaucepanCharacter(hit, opts = {}) {
             if (result.choice === 'replace') {
                 const toReplace = duplicateMatches[0].char;
                 inheritedGalleryId = getCharacterGalleryId(toReplace);
-                if (importBtn) importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Replacing...';
+                setBtn('<i class="fa-solid fa-spinner fa-spin"></i> Replacing...');
                 const deleteSuccess = await deleteCharacter(toReplace, false);
                 if (!deleteSuccess) {
                     console.warn('[SaucepanBrowse] Could not delete existing character, proceeding anyway');
@@ -1423,19 +1474,36 @@ async function importSaucepanCharacter(hit, opts = {}) {
             }
         }
 
-        if (importBtn) importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Importing...';
+        setBtn('<i class="fa-solid fa-spinner fa-spin"></i> Importing...');
 
         const provider = CoreAPI.getProvider('saucepan');
         if (!provider?.importCharacter) throw new Error('Saucepan provider not available');
 
-        // The provider re-runs native extraction and downloads the avatar.
-        const result = await provider.importCharacter(charId, hit, { inheritedGalleryId, allowPartial: !!opts.allowPartial, capture: !!opts.capture });
-        if (!result.success) throw new Error(result.error || 'Import failed');
+        // The provider re-runs native extraction and downloads the avatar; a capture (the
+        // notice's, or the default one on import) reports its steps here.
+        const result = await provider.importCharacter(charId, hit, {
+            inheritedGalleryId,
+            allowPartial: !!opts.allowPartial,
+            capture: !!opts.capture,
+            signal: run.signal,
+            onProgress: (label) => {
+                if (!live()) return;
+                setBtn(`<i class="fa-solid fa-spinner fa-spin"></i> ${escapeHtml(label)}`);
+                opts.onLabel?.(label);
+            },
+        });
+        const stillOpen = live();
+        if (!result.success) {
+            // The reader closed the card: a cancel, not a failure to report.
+            if (result.cancelled || !stillOpen) return;
+            throw new Error(result.error || 'Import failed');
+        }
+        if (stillOpen) saucepanImportRun = null;
 
         const mediaUrls = result.embeddedMediaUrls || [];
         const galleryPageUrls = result.galleryPageUrls || [];
         const hasGallery = !!result.hasGallery;
-        const showSummary = (hasGallery || mediaUrls.length > 0 || galleryPageUrls.length > 0)
+        const showSummary = stillOpen && (hasGallery || mediaUrls.length > 0 || galleryPageUrls.length > 0)
             && getSetting('importMediaAction') !== 'none';
 
         const summaryArgs = {
@@ -1460,20 +1528,38 @@ async function importSaucepanCharacter(hit, opts = {}) {
             }] : [],
         };
 
+        // A close that came too late to stop it still leaves a card in the library: finish the
+        // bookkeeping, but never close a preview opened since.
         await finishBrowseImport({
             view,
             summaryArgs,
             showSummary,
-            closePreview: closePreviewModal,
-            importBtn,
+            closePreview: () => { if (stillOpen && saucepanDetailFetchToken === session) closePreviewModal(); },
+            importBtn: stillOpen ? importBtn : null,
             characterName: result.characterName,
             avatarFileName: result.fileName,
             markImported: () => markCardAsImported(charId),
         });
     } catch (err) {
+        if (!live()) return;
+        saucepanImportRun = null;
         console.error('[SaucepanBrowse] Import failed:', err);
         showToast(`Import failed: ${err.message}`, 'error');
         setImportButtonState(failState, hit);
+    } finally {
+        saucepanImportsInFlight.delete(charId);
+        // Reopened while this import was stopping: the card can import again now.
+        if (saucepanDetailFetchToken !== session && saucepanSelectedChar && String(getCharId(saucepanSelectedChar)) === charId) {
+            const b = document.getElementById('saucepanImportBtn');
+            if (b?.dataset.waiting) {
+                delete b.dataset.waiting;
+                setImportButtonState(b.dataset.waitingFor || 'import', saucepanSelectedChar);
+            }
+            for (const k of ['capture', 'partial']) {
+                const nb = document.getElementById('saucepanCharDescription')?.querySelector(`[data-notice-action="${k}"]`);
+                if (nb) nb.disabled = false;
+            }
+        }
     }
 }
 

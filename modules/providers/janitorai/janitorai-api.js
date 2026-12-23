@@ -470,7 +470,8 @@ async function callHelper(route, body, { timeoutMs = 180000, signal = null } = {
     let data = null;
     try { data = await resp.json(); } catch { /* non-JSON body */ }
     if (!resp.ok || data?.ok === false) {
-        throw new Error(data?.error || `cl-helper returned HTTP ${resp.status}`);
+        // The status rides along: 409 is "another run holds the browser", which callers treat apart.
+        throw Object.assign(new Error(data?.error || `cl-helper returned HTTP ${resp.status}`), { status: resp.status });
     }
     return data;
 }
@@ -536,94 +537,6 @@ export async function extractViaBrowser(characterId, endpoint, { signal } = {}) 
     }, { timeoutMs: 240000, signal });
 }
 
-// Button-sized. The detail belongs in the progress banner, not in a control that has to stay short.
-export function recoverPhaseLabel(phase) {
-    return {
-        setup: 'Opening a chat...',
-        definition: 'Extracting...',
-        extras: 'Extracting...',
-        done: 'Building the card...',
-    }[phase] || 'Extracting...';
-}
-
-// Banner-sized: the live count is what distinguishes slow from hung on a multi-minute turn.
-export function recoverProgressText(phase, detail = null) {
-    const base = {
-        setup: 'Opening a throwaway chat with this character.',
-        definition: 'Asking the JanitorAI model to repeat its definition. This is the slow part.',
-        extras: 'Recovering the remaining sections.',
-        done: 'Building the card.',
-    }[phase] || 'Recovering.';
-    if (phase !== 'definition' && phase !== 'extras') return base;
-
-    const bits = [];
-    if (detail?.chars > 0) bits.push(`${detail.chars.toLocaleString()} characters so far`);
-    if (detail?.elapsedMs >= 5000) {
-        const s = Math.round(detail.elapsedMs / 1000);
-        bits.push(`${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} elapsed`);
-    }
-    return bits.length ? `${base} ${bits.join(', ')}.` : base;
-}
-
-/**
- * Best effort for a locked definition whose creator forbids proxies. Returns MODEL OUTPUT under
- * janitorai's own field names; callers must keep it labelled as recovered, never treat it as the
- * creator's file. `onProgress(phase, detail)` receives coarse phases
- * ('setup'|'definition'|'extras'|'done') plus `{chars, elapsedMs}` on every poll tick, for a
- * progress hint; it is best-effort and never blocks the result.
- * @returns {Promise<{personality: string, scenario: string, exampleDialogs: string, firstMessage: string, recovered: string}>}
- */
-export async function recoverViaBrowser(characterId, endpoint, onProgress, { signal } = {}) {
-    const token = (await getValidJanitoraiToken()) || '';
-    const refreshToken = CoreAPI.getSetting('janitoraiRefreshToken') || '';
-    const jobId = `rec_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-
-    // Aborting the POST alone only hangs up on the run; the server keeps driving the account. Tell
-    // it to stop so it deletes the throwaway chat and persona on its way out.
-    const onAbort = () => {
-        CoreAPI.apiRequest(`${CL_HELPER_PLUGIN_BASE}/janitorai-recover-cancel`, 'POST', { jobId })
-            .catch(() => { /* best effort; the run also stops when the page goes */ });
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-
-    // Poll the coarse phase while the long POST runs. Best-effort, stops when it settles.
-    let polling = !!onProgress;
-    const pollLoop = (async () => {
-        const startedAt = Date.now();
-        let phaseAt = startedAt;
-        let last = null;
-        while (polling) {
-            await new Promise(r => setTimeout(r, 2500));
-            if (!polling) break;
-            try {
-                const r = await CoreAPI.apiRequest(
-                    `${CL_HELPER_PLUGIN_BASE}/janitorai-recover-progress?job=${encodeURIComponent(jobId)}`, 'GET');
-                const j = await r.json();
-                if (!j?.phase) continue;
-                if (j.phase !== last) { last = j.phase; phaseAt = Date.now(); }
-                // Every tick, not just on a phase change: a label that never moves reads as a hang.
-                onProgress(j.phase, { chars: j.chars || 0, elapsedMs: Date.now() - phaseAt });
-            } catch { /* progress is a hint, not a requirement */ }
-        }
-    })();
-
-    try {
-        // One turn per field plus continuations, and a single turn can legitimately stream for
-        // minutes: budget for the whole run, not for one turn.
-        return await callHelper('/janitorai-recover', {
-            ...browserTarget(endpoint),
-            characterId,
-            jobId,
-            token: token || undefined,
-            refreshToken: refreshToken || undefined,
-        }, { timeoutMs: 2700000, signal });
-    } finally {
-        polling = false;
-        signal?.removeEventListener('abort', onAbort);
-        await pollLoop.catch(() => {});
-    }
-}
-
 /** Lorebooks attached to the card whose contents only exist inside the assembled prompt. */
 export function hasClosedLorebook(detail) {
     return (Array.isArray(detail?.scripts) ? detail.scripts : []).some(s => s
@@ -634,6 +547,24 @@ export function hasClosedLorebook(detail) {
 /** Advanced (JavaScript) lorebooks whose source is public, which still need an LLM to convert. */
 export function hasScriptLorebook(detail) {
     return (Array.isArray(detail?.scripts) ? detail.scripts : []).some(s => s && s.type === 'advanced' && s.is_public !== false);
+}
+
+/**
+ * Whether importing this card runs the closed-lorebook capture, and if not, why not. The import
+ * and the preview's lorebook note both read this, so the note never promises a capture that the
+ * import will skip.
+ * @returns {{want: boolean, reason: ''|'none'|'off'|'no-browser'|'no-proxy'|'rebuild-off'}}
+ */
+export function closedLorePlan(detail) {
+    const closed = hasClosedLorebook(detail);
+    const script = hasScriptLorebook(detail);
+    if (!closed && !script) return { want: false, reason: 'none' };
+    if (CoreAPI.getSetting('janitoraiClosedLore') === false) return { want: false, reason: 'off' };
+    if (!hasBrowserEndpoint()) return { want: false, reason: 'no-browser' };
+    if (isLockedNoProxy(detail)) return { want: false, reason: 'no-proxy' };
+    // A public script book alone needs the model to convert it; a closed one is captured either way.
+    if (!closed && CoreAPI.getSetting('janitoraiLoreRebuild') === false) return { want: false, reason: 'rebuild-off' };
+    return { want: true, reason: '' };
 }
 
 /** Banner text for a closed-lorebook capture phase. */
@@ -653,7 +584,7 @@ export function loreProgressText(phase, detail = null) {
 /**
  * Captures the card and fires its closed lorebooks (cl-helper /janitorai-lore-capture). Returns
  * the separated card fields, the raw lore text and the context for the rebuild.
- * `onProgress(phase, {chars, elapsedMs})` polls like recoverViaBrowser.
+ * `onProgress(phase, {chars, elapsedMs})` is polled from the shared recover-job progress route.
  */
 export async function captureLoreViaBrowser(characterId, endpoint, onProgress, { signal, trigger } = {}) {
     const token = (await getValidJanitoraiToken()) || '';
@@ -664,11 +595,15 @@ export async function captureLoreViaBrowser(characterId, endpoint, onProgress, {
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     let polling = !!onProgress;
+    // The wait between polls ends early when the capture settles, so neither an answer nor a
+    // cancel sits out the rest of a 2.5 s sleep.
+    let stopPolling = () => {};
+    const stopped = new Promise(r => { stopPolling = r; });
     const pollLoop = (async () => {
         let phaseAt = Date.now();
         let last = null;
         while (polling) {
-            await new Promise(r => setTimeout(r, 2500));
+            await Promise.race([new Promise(r => setTimeout(r, 2500)), stopped]);
             if (!polling) break;
             try {
                 const r = await CoreAPI.apiRequest(
@@ -697,6 +632,7 @@ export async function captureLoreViaBrowser(characterId, endpoint, onProgress, {
         }, { timeoutMs: 2700000, signal });
     } finally {
         polling = false;
+        stopPolling();
         signal?.removeEventListener('abort', onAbort);
         await pollLoop.catch(() => {});
     }
@@ -835,20 +771,17 @@ export function buildV2FromJanitorai(detail, opts = {}) {
         ...(detail.custom_tags || []).map(t => (typeof t === 'string' ? t : t?.name || '')),
     ].map(t => decodeHtmlEntities(t)).filter(Boolean);
 
-    // A no-proxy recovery arrives under janitorai's own field names and is MODEL OUTPUT, so it
-    // lands on its own branch: every field comes from the recovery, and the card is stamped.
-    const rec = opts.recovered || null;
-    const description = rec?.personality || opts.definition || detail.personality || '';
+    const description = opts.definition || detail.personality || '';
     // Padded with nulls and invisible-character placeholders that would import as blank greetings.
-    // A LOCKED card strips greetings from the standalone character endpoint, so a no-proxy recovery
+    // A locked card strips greetings from the standalone character endpoint, so an extraction
     // supplies them from the chat read instead; ordinary hidden cards keep first_messages[] ungated.
     const greetingSource = (detail.first_messages && detail.first_messages.length)
         ? detail.first_messages
-        : (rec?.firstMessages || (opts.alternateGreetings ? [opts.firstMessage || '', ...opts.alternateGreetings] : []));
+        : (opts.alternateGreetings ? [opts.firstMessage || '', ...opts.alternateGreetings] : []);
     const rawGreetings = greetingSource
         .map(g => (typeof g === 'string' ? g : g?.first_message || g?.message || ''))
         .filter(g => g && /[\p{L}\p{N}]/u.test(g));
-    const firstMes = detail.first_message || opts.firstMessage || rec?.firstMessage || rawGreetings[0] || '';
+    const firstMes = detail.first_message || opts.firstMessage || rawGreetings[0] || '';
     const altGreetings = rawGreetings.filter(g => g !== firstMes);
 
     return {
@@ -858,9 +791,9 @@ export function buildV2FromJanitorai(detail, opts = {}) {
             name: decodeHtmlEntities(detail.chat_name || detail.name || 'Unknown'),
             description,
             personality: '',
-            scenario: detail.scenario || opts.scenario || rec?.scenario || '',
+            scenario: detail.scenario || opts.scenario || '',
             first_mes: firstMes,
-            mes_example: detail.example_dialogs || opts.exampleDialogs || rec?.exampleDialogs || '',
+            mes_example: detail.example_dialogs || opts.exampleDialogs || '',
             system_prompt: '',
             post_history_instructions: '',
             creator_notes: decodeHtmlEntities(detail.description || ''),
@@ -875,11 +808,6 @@ export function buildV2FromJanitorai(detail, opts = {}) {
                     creatorName: decodeHtmlEntities(detail.creator_name || '') || null,
                     definitionHidden: hasHiddenDefinition(detail) || undefined,
                     extracted: opts.definition ? true : undefined,
-                    // Provenance travels with the card: this text came from the site's model, not
-                    // the creator's file, so update checks can refuse to diff it and a later real
-                    // extraction can supersede it.
-                    recovered: rec ? 'jllm' : undefined,
-                    recoveredAt: rec ? new Date().toISOString() : undefined,
                 },
             },
             character_book: extractCharacterBookFromScripts(detail) || undefined,

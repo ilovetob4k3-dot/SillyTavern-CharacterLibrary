@@ -787,12 +787,18 @@ export async function captureSaucepanCompanion(companionId, link, { queries = []
     if (!link) throw new Error('Add your capture endpoint link under Settings > Online > Saucepan.');
     await tryPushSavedToken().catch(() => {});
     const jobId = `spcap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const cancelled = () => Object.assign(new Error('Cancelled'), { cancelled: true });
+    if (signal?.aborted) throw cancelled();
+    // Hanging up alone leaves cl-helper driving the account; tell it to stop and clean up.
     const onAbort = () => { _apiRequest(`${CL_HELPER_PLUGIN_BASE}/janitorai-recover-cancel`, 'POST', { jobId }).catch(() => {}); };
     signal?.addEventListener('abort', onAbort, { once: true });
     let polling = !!onProgress;
+    // The wait between polls ends when the capture settles, so a cancel does not sit it out.
+    let stopPolling = () => {};
+    const stopped = new Promise(r => { stopPolling = r; });
     const poll = (async () => {
         while (polling) {
-            await new Promise(r => setTimeout(r, 2000));
+            await Promise.race([new Promise(r => setTimeout(r, 2000)), stopped]);
             if (!polling) break;
             try {
                 const r = await _apiRequest(`${CL_HELPER_PLUGIN_BASE}/janitorai-recover-progress?job=${encodeURIComponent(jobId)}`);
@@ -802,11 +808,17 @@ export async function captureSaucepanCompanion(companionId, link, { queries = []
         }
     })();
     try {
-        const resp = await _apiRequest(`${CL_HELPER_PLUGIN_BASE}/saucepan-capture`, 'POST', {
-            companionId, jobId,
-            queries: queries.filter(Boolean),
-            endpoint: link.endpoint, captureKey: link.captureKey, readKey: link.readKey,
-        });
+        let resp;
+        try {
+            resp = await _apiRequest(`${CL_HELPER_PLUGIN_BASE}/saucepan-capture`, 'POST', {
+                companionId, jobId,
+                queries: queries.filter(Boolean),
+                endpoint: link.endpoint, captureKey: link.captureKey, readKey: link.readKey,
+            }, signal ? { signal } : {});
+        } catch (e) {
+            if (signal?.aborted) throw cancelled();
+            throw e;
+        }
         let data = null;
         try { data = await resp.json(); } catch { /* not JSON */ }
         if (resp.status === 404 && !data) throw new Error('cl-helper is too old for capture; import the updated cl-helper.');
@@ -818,14 +830,26 @@ export async function captureSaucepanCompanion(companionId, link, { queries = []
         return data;
     } finally {
         polling = false;
+        stopPolling();
         signal?.removeEventListener('abort', onAbort);
         await poll.catch(() => {});
     }
 }
 
+// Saucepan's own section headings, matched as cl-helper's SECTION_RE (saucepan-lore.js) matches
+// them: any case, runs of spaces or tabs between words. The two lists must stay the same.
+const SAUCEPAN_SECTIONS = [
+    'instructions', 'writing style', 'roleplay card', 'user description', 'lore', 'scenario',
+    'example dialogue', 'example dialogues', 'example messages', 'examples', 'dialogue examples',
+    'example conversation', 'example conversations',
+];
+const sectionHeading = (names) => `\\[ (?:${names.map(n => n.replace(/ /g, '[ \\t]+')).join('|')}) \\][ \\t]*$`;
+const USER_DESCRIPTION_RE = new RegExp(
+    `^${sectionHeading(['user description'])}\\n?[\\s\\S]*?(?=^${sectionHeading(SAUCEPAN_SECTIONS)}|(?![\\s\\S]))`, 'gim');
+
 /** The prompt minus the "[ User Description ]" section, which is the chatter's persona, not the card. */
-function stripUserDescription(system) {
-    return String(system || '').replace(/^\[ User Description \][ \t]*\n[\s\S]*?(?=^\[ (?:Lore|Instructions|Writing Style|Roleplay Card|Scenario|Example[^\]\n]*) \][ \t]*$|(?![\s\S]))/m, '');
+export function stripUserDescription(system) {
+    return String(system || '').replace(USER_DESCRIPTION_RE, '');
 }
 
 const captureSection = (capture, ...names) => {
@@ -843,12 +867,17 @@ const captureSection = (capture, ...names) => {
 export function applySaucepanCapture(card, capture, { fillDefinition = false } = {}) {
     const d = card.data;
     const squash = (t) => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    // The fields this capture wrote: the import's message and later update checks read it.
+    const filled = [];
     const fill = (field, value) => {
         if (!value) return;
         const have = squash(d[field]);
         // What the model received wins over a shorter copy of itself (a preview of a locked field).
         const fuller = have && value.length > String(d[field]).length && squash(value).includes(have.slice(0, 400));
-        if (fillDefinition || !have || fuller) d[field] = value;
+        if ((fillDefinition || !have || fuller) && d[field] !== value) {
+            d[field] = value;
+            filled.push(field);
+        }
     };
     fill('description', captureSection(capture, 'Roleplay Card'));
     fill('system_prompt', captureSection(capture, 'Instructions'));
@@ -859,7 +888,10 @@ export function applySaucepanCapture(card, capture, { fillDefinition = false } =
     const turnExamples = greetings.includes(squashed(capture.exampleDialogue)) ? '' : (capture.exampleDialogue || '');
     fill('mes_example', captureSection(capture, 'Example Dialogue', 'Example Dialogues', 'Example Messages', 'Examples', 'Dialogue Examples', 'Example Conversation', 'Example Conversations') || turnExamples);
     fill('scenario', captureSection(capture, 'Scenario'));
-    if (!String(d.first_mes || '').trim() && capture.greeting) d.first_mes = capture.greeting;
+    if (!String(d.first_mes || '').trim() && capture.greeting) {
+        d.first_mes = capture.greeting;
+        filled.push('first_mes');
+    }
 
     const lore = Array.isArray(capture.lore) ? capture.lore : [];
     d.extensions = d.extensions || {};
@@ -869,6 +901,7 @@ export function applySaucepanCapture(card, capture, { fillDefinition = false } =
             capturedAt: new Date().toISOString(),
             sends: capture.sends || 0,
             requests: capture.requests || 0,
+            filled,
             sections: (capture.sections || [])
                 .filter(s => !/^user description$/i.test(s.label))
                 .map(s => ({ label: s.label, text: s.text, ...(s.variants?.length ? { variants: s.variants } : {}) })),

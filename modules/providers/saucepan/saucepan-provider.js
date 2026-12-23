@@ -36,6 +36,34 @@ import {
 
 let api = null;
 
+// What a capture can write into a card (applySaucepanCapture): for a card captured before the
+// capture recorded what it filled, all of these count as filled.
+const CAPTURE_FILLABLE = ['description', 'system_prompt', 'post_history_instructions', 'mes_example', 'scenario'];
+
+/** The fields a capture wrote into this card, or null when it was never captured. */
+function capturedFields(extensions) {
+    const cap = extensions?.saucepan?.capture;
+    if (!cap) return null;
+    return Array.isArray(cap.filled) ? cap.filled.filter(f => typeof f === 'string') : CAPTURE_FILLABLE;
+}
+
+/** The import's message about a capture, from what it actually filled. */
+function captureReport(card, capture, extractResult) {
+    const filled = card.data.extensions?.saucepan?.capture?.filled || [];
+    const chunks = capture.lore?.length || 0;
+    const sends = capture.sends || 0;
+    const over = `${chunks} lore chunk${chunks === 1 ? '' : 's'} over ${sends} message${sends === 1 ? '' : 's'}`;
+    const locked = !!(extractResult.partial || extractResult.defLocked);
+    if (locked && !String(card.data.description || '').trim()) {
+        return {
+            type: 'warning',
+            message: `Saucepan capture: no definition came back (Saucepan's prompt had no "[ Roleplay Card ]" section), so the card has no description. Got ${over}; the captured prompt is kept with the card.`,
+        };
+    }
+    const definition = locked && filled.includes('description') ? 'the locked definition and ' : '';
+    return { type: 'success', message: `Captured ${definition}${over}` };
+}
+
 /** Pull gallery portraits off a companion detail object. */
 function extractSaucepanPortraits(companion) {
     const portraits = companion?.portraits;
@@ -126,11 +154,15 @@ class SaucepanProvider extends ProviderBase {
         // Native namespace.
         const sp = extensions?.saucepan;
         if (sp?.id) {
+            const captured = capturedFields(extensions);
             return {
                 providerId: 'saucepan',
                 id: sp.id,
                 fullPath: String(sp.id),
                 linkedAt: sp.linkedAt || null,
+                // Native extraction never returns what a capture wrote, so an update check must
+                // treat those fields as unknown rather than offer to blank them.
+                ...(captured ? { capturedFields: captured } : {}),
             };
         }
         // Deliberately NO claim on extensions.datacat, even for saucepan-sourced rows:
@@ -214,12 +246,11 @@ class SaucepanProvider extends ProviderBase {
                 result._lorebookUnavailable = true;
                 // A failed companion leg means greetings, profile notes and tagline are all
                 // unread, not empty; an empty remote must never propose blanking local values.
+                const unavailable = new Set(linkInfo.capturedFields || []);
                 if (extractResult.greetingsUnavailable) {
-                    result._unavailableFields = new Set([
-                        'first_mes', 'alternate_greetings',
-                        'creator_notes', 'extensions.saucepan.tagline',
-                    ]);
+                    for (const f of ['first_mes', 'alternate_greetings', 'creator_notes', 'extensions.saucepan.tagline']) unavailable.add(f);
                 }
+                if (unavailable.size) result._unavailableFields = unavailable;
             }
             return result;
         } catch (e) {
@@ -443,8 +474,8 @@ class SaucepanProvider extends ProviderBase {
             if (!characterCard?.data) throw new Error('Failed to build character card (empty definition)');
             if (capture) {
                 applySaucepanCapture(characterCard, capture, { fillDefinition: !!(extractResult.partial || extractResult.defLocked) });
-                const chunks = capture.lore?.length || 0;
-                api?.showToast?.(`Captured ${extractResult.partial ? 'the locked definition and ' : ''}${chunks} lore chunk${chunks === 1 ? '' : 's'} over ${capture.sends} message${capture.sends === 1 ? '' : 's'}`, 'success', 6000);
+                const report = captureReport(characterCard, capture, extractResult);
+                api?.showToast?.(report.message, report.type, report.type === 'success' ? 6000 : 10000);
             }
 
             const characterName = characterCard.data.name || hit.name || 'Unnamed';
@@ -483,6 +514,8 @@ class SaucepanProvider extends ProviderBase {
             const hasGallery = companion ? extractSaucepanPortraits(companion).length > 0
                 : (hit.portrait_count || 0) > 0;
 
+            if (options.signal?.aborted) throw Object.assign(new Error('Cancelled'), { cancelled: true });
+
             return await importFromPng({
                 characterCard, imageBuffer,
                 fileName: `saucepan_${slugify(characterName)}.png`,
@@ -494,8 +527,10 @@ class SaucepanProvider extends ProviderBase {
                 api,
             });
         } catch (error) {
-            console.error(`[SaucepanProvider] importCharacter failed for ${identifier}:`, error);
-            return { success: false, error: error.message };
+            // Closing the preview aborts the signal: a cancel, which callers keep quiet about.
+            const cancelled = !!(error?.cancelled || options?.signal?.aborted);
+            if (!cancelled) console.error(`[SaucepanProvider] importCharacter failed for ${identifier}:`, error);
+            return { success: false, error: cancelled ? 'Cancelled' : error.message, cancelled };
         }
     }
 
