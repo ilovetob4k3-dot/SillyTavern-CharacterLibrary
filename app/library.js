@@ -29381,7 +29381,8 @@ window.registerOverlay?.({ id: 'bulkLocalizeModal',         tier: 7, close: _hid
 window.registerOverlay?.({ id: 'bulkLocalizeSummaryModal',  tier: 7, close: _hideClModalVisible('bulkLocalizeSummaryModal') });
 window.registerOverlay?.({ id: 'bulkAutoLinkModal',         tier: 7, close: _hideClModalVisible('bulkAutoLinkModal') });
 window.registerOverlay?.({ id: 'charDuplicatesModal',       tier: 7, close: () => closeCharDuplicatesModal() });
-window.registerOverlay?.({ id: 'preImportDuplicateModal',   tier: 7, close: _hideClModalVisible('preImportDuplicateModal') });
+// Back/Escape is the user's Skip: hiding the dialog without answering left its import waiting forever.
+window.registerOverlay?.({ id: 'preImportDuplicateModal',   tier: 7, close: () => resolvePreImportChoice('skip') });
 window.registerOverlay?.({ id: 'providerLinkModal',         tier: 7, close: _hideClModalVisible('providerLinkModal') });
 
 // Static .confirm-modal in HTML (uses .hidden toggle, not .visible).
