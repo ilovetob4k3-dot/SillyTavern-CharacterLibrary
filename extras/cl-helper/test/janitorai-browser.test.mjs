@@ -279,3 +279,67 @@ test('re-review Minor 7: a public card that writes its name literally keeps its 
         site.detail = detail;
     }
 });
+
+// ------------------------------------------------------------------- second wave: replay per field
+
+/** Runs a capture that dies at the trigger, leaving the account in capture mode and a record. */
+async function killedRun() {
+    site.die = (method, text) => method === 'SEND' && text !== '.';
+    const r = await lore({ trigger: { extra: 'Frostfang' } });
+    assert.equal(r.status, 502);
+    site.die = () => false;
+    return readRecord().accounts['user-1'];
+}
+
+test('re-review Minor 3: the replay leaves a source the user switched themselves, and puts back what is still capture mode', async () => {
+    reset();
+    const rec = await killedRun();
+    site.settings.source = 'janitor';   // the user picked another API by hand; the dead preset and context 0 stay
+    const r = await lore({ trigger: { extra: 'Frostfang' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(site.settings, { ...ORIGINAL, source: 'janitor' });
+    assert.ok(!site.presets.some(p => p.id === rec.preset.id), 'dead preset left');
+    assert.ok(r.body.steps.some(s => /left the API source as you set it/.test(s)), r.body.steps.join('\n'));
+});
+
+test('re-review Minor 3: a context length still at 0 is put back even after the user re-selected their own preset', async () => {
+    reset();
+    await killedRun();
+    site.settings.selected_proxy_config_id = 'user-preset';   // re-selected by hand; source proxy and context 0 stay
+    const r = await lore({ trigger: { extra: 'Frostfang' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    accountIsClean();
+});
+
+test('re-review Minor 4: a new run keeps what a partly replayed record could not delete', async () => {
+    reset();
+    const rec = await killedRun();
+    const oldPersona = rec.personaId;
+    const oldChat = rec.chatIds[0];
+    assert.ok(oldPersona && oldChat);
+    site.fail = (method, path) => method === 'DELETE' && (path === `/hampter/personas/${oldPersona}` || path === `/hampter/chats/${oldChat}`);
+    const r = await lore({ trigger: { extra: 'Frostfang' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.ok(r.body.restoreFailed, 'the leftovers must be reported');
+    const kept = readRecord().accounts['user-1'];
+    assert.ok(kept.chatIds.includes(oldChat), JSON.stringify(kept));
+    assert.ok(kept.leftovers.personas.some(p => p.id === oldPersona), JSON.stringify(kept));
+    site.fail = () => false;
+    const again = await lore({ trigger: { extra: 'Frostfang' } });
+    assert.equal(again.status, 200);
+    accountIsClean();
+    assert.equal(readRecord()?.accounts?.['user-1'], undefined);
+});
+
+test('re-review Minor 4: a restore record older than 7 days is dropped at start', async () => {
+    mkdirSync(join(DATA, '_cl-helper'), { recursive: true });
+    const old = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    writeFileSync(RECORD, JSON.stringify({ accounts: { 'user-9': {
+        at: old, account: 'user-9', characterId: CHAR, browser: null, settings: { source: 'openai', presetKey: 'selected_proxy_config_id', presetValue: null, generation: { context_length: 1 } },
+        switched: true, sentinel: 'OLD', personaId: null, preset: { name: 'x', id: 'p' }, profile: null, chatIds: [],
+    } } }));
+    const fresh = await loadPluginFrom(copyPlugin(join(tempDir(), 'cl-helper')));
+    const st = await call(fresh.routes, 'GET /janitorai-managed/status');
+    assert.deepEqual(st.body.pendingRestore, []);
+    assert.equal(readRecord()?.accounts?.['user-9'], undefined);
+});

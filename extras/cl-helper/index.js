@@ -4351,11 +4351,23 @@ async function sendChatMessage(page, text, step, cancelled = () => false) {
 // No token is stored: the replay uses the next run's token, or the browser's own session.
 
 const JAI_RESTORE_FILE = 'janitorai-restore.json';
+// Matches Saucepan's: a record no run could put back in a week is given up (and said so).
+const JAI_RESTORE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 let _jaiRestore = {};   // account (JWT sub) -> record
 
 async function jaiRestoreLoad() {
     const s = await readState(JAI_RESTORE_FILE, null);
-    _jaiRestore = s?.accounts && typeof s.accounts === 'object' ? s.accounts : {};
+    const all = s?.accounts && typeof s.accounts === 'object' ? s.accounts : {};
+    _jaiRestore = {};
+    let dropped = 0;
+    for (const [account, rec] of Object.entries(all)) {
+        if (rec && typeof rec === 'object' && Number(rec.at) > Date.now() - JAI_RESTORE_MAX_AGE_MS) _jaiRestore[account] = rec;
+        else dropped++;
+    }
+    if (dropped) {
+        console.warn(`[cl-helper] gave up on ${dropped} JanitorAI restore record(s) older than 7 days; check that account's API settings, personas and proxy presets by hand.`);
+        await jaiRestoreSave().catch(() => {});
+    }
 }
 const jaiRestoreSave = () => writeState(JAI_RESTORE_FILE, { accounts: _jaiRestore });
 
@@ -4387,8 +4399,15 @@ function jaiManualSteps(rec, failed) {
             + `${rec.settings?.presetValue ? ' and select your own proxy preset again' : ''}`
             + `${typeof g.context_length === 'number' ? `, and set the context length back to ${g.context_length}` : ''}.`);
     }
-    if (failed.includes('preset')) out.push(`In JanitorAI API settings, delete the proxy preset named "${rec.preset?.name || '(random letters)'}".`);
-    if (failed.includes('persona')) out.push(`In JanitorAI, delete the persona named "${rec.sentinel}".`);
+    const quoted = (names) => names.map(n => `"${n || '(random letters)'}"`).join(', ');
+    if (failed.includes('preset')) {
+        const names = [...(rec.preset && !rec.preset.deleted ? [rec.preset.name] : []), ...(rec.leftovers?.presets || []).map(p => p.name)];
+        out.push(`In JanitorAI API settings, delete the proxy ${names.length > 1 ? 'presets' : 'preset'} named ${quoted(names.length ? names : [''])}.`);
+    }
+    if (failed.includes('persona')) {
+        const names = [...(rec.personaId ? [rec.sentinel] : []), ...(rec.leftovers?.personas || []).map(p => p.name)];
+        out.push(`In JanitorAI, delete the ${names.length > 1 ? 'personas' : 'persona'} named ${quoted(names.length ? names : [rec.sentinel])}.`);
+    }
     if (failed.includes('chats')) out.push(`In JanitorAI, delete the chats with this character that start with "." (${rec.chatIds.length} left).`);
     if (failed.includes('profile')) {
         out.push(rec.profile?.name
@@ -4403,7 +4422,8 @@ function jaiOutstanding(rec) {
     const out = [];
     if (rec.switched) out.push('settings');
     if (rec.preset && !rec.preset.deleted && (rec.preset.id || rec.switched)) out.push('preset');
-    if (rec.personaId) out.push('persona');
+    if (rec.personaId || rec.leftovers?.personas?.length) out.push('persona');
+    if (rec.leftovers?.presets?.length && !out.includes('preset')) out.push('preset');
     if (rec.chatIds?.length) out.push('chats');
     if (rec.profile) out.push('profile');
     return out;
@@ -4421,15 +4441,13 @@ function jaiRestoreFailed(rec, failed) {
 async function replayJanitoraiRestore(page, token, rec, step) {
     const failed = [];
     step(`replaying an earlier run's restore (from ${new Date(rec.at).toISOString()})`);
-    for (const chatId of [...(rec.chatIds || [])]) {
-        const st = await page.evaluate(jaiDeleteExpr(`/hampter/chats/${chatId}`, token)).catch(() => 0);
-        if (jaiDeleted(st)) rec.chatIds = rec.chatIds.filter(c => c !== chatId);
-    }
+    await deleteJaiLeftovers(page, token, rec);
     if (rec.chatIds?.length) failed.push('chats');
     if (rec.personaId) {
         const st = await page.evaluate(jaiDeleteExpr(`/hampter/personas/${rec.personaId}`, token)).catch(() => 0);
         if (jaiDeleted(st)) rec.personaId = null; else failed.push('persona');
     }
+    if (rec.leftovers?.personas?.length && !failed.includes('persona')) failed.push('persona');
     const cur = await page.evaluate(janitoraiCall('GET', '/hampter/api-settings', null, token)).catch(() => null);
     if (!cur || cur.status >= 400) {
         if (rec.switched) failed.push('settings');
@@ -4437,34 +4455,50 @@ async function replayJanitoraiRestore(page, token, rec, step) {
     } else {
         const presets = Array.isArray(cur.data?.proxy_configs) ? cur.data.proxy_configs : [];
         const presetId = rec.preset?.id || presets.find(x => x?.name && x.name === rec.preset?.name)?.id || null;
+        const selection = resolveSelectedPresetKey(cur.data).value;
+        let stillSelected = !!presetId && selection === presetId;
         if (rec.switched) {
-            if (presetId && resolveSelectedPresetKey(cur.data).value === presetId) {
-                const put = await page.evaluate(janitoraiCall('PATCH', '/hampter/api-settings', {
-                    source: rec.settings.source, [rec.settings.presetKey]: rec.settings.presetValue, generation_settings: rec.settings.generation,
-                }, token)).catch(() => null);
-                step(`replay settings HTTP ${put?.status ?? 'failed'}`);
-                if (put && put.status < 400) rec.switched = false; else failed.push('settings');
-            } else {
-                step('replay: the settings no longer point at the capture preset; leaving them as they are');
-                rec.switched = false;
-            }
+            // Field by field: put back only what still shows the capture's own value, and leave
+            // anything the user has set since, whatever it is.
+            const patch = {};
+            const left = [];
+            const source = resolveSettingsSource(cur.data);
+            if (source === 'proxy' && rec.settings.source !== 'proxy') patch.source = rec.settings.source;
+            else if (source !== rec.settings.source) left.push('the API source');
+            if (stillSelected) patch[rec.settings.presetKey] = rec.settings.presetValue;
+            else if ((selection ?? null) !== (rec.settings.presetValue ?? null)) left.push('the selected preset');
+            const gen = (cur.data?.legacy_config || cur.data?.settings || {}).generation_settings;
+            const ctx = gen && typeof gen === 'object' ? gen.context_length : undefined;
+            if (ctx === 0 && rec.settings.generation?.context_length !== 0) patch.generation_settings = rec.settings.generation;
+            else if (ctx !== rec.settings.generation?.context_length) left.push('the context length');
+            if (Object.keys(patch).length) {
+                const put = await page.evaluate(janitoraiCall('PATCH', '/hampter/api-settings', patch, token)).catch(() => null);
+                step(`replay settings (${Object.keys(patch).join(', ')}) HTTP ${put?.status ?? 'failed'}`);
+                if (put && put.status < 400) { rec.switched = false; if (presetKeyIn(patch, rec)) stillSelected = false; }
+                else failed.push('settings');
+            } else rec.switched = false;
+            if (left.length) step(`replay: left ${left.join(', ')} as you set ${left.length === 1 ? 'it' : 'them'} after the capture`);
         }
         if (rec.preset && !rec.preset.deleted) {
             if (!presetId) rec.preset.deleted = true;   // never made, or already gone
-            else if (failed.includes('settings')) failed.push('preset');   // still selected: keep it until the switch back works
+            else if (stillSelected) failed.push('preset');   // still selected: keep it until the switch back works
             else {
                 const st = await page.evaluate(jaiDeleteExpr(`/hampter/api-settings/proxy-configs/${presetId}`, token)).catch(() => 0);
                 if (jaiDeleted(st)) rec.preset = { ...rec.preset, id: presetId, deleted: true }; else failed.push('preset');
             }
         }
     }
+    if (rec.leftovers?.presets?.length && !failed.includes('preset')) failed.push('preset');
     if (rec.profile) {
         const prof = await page.evaluate(janitoraiCall('GET', '/hampter/profiles/mine', null, token)).catch(() => null);
         if (!prof || prof.status >= 400) failed.push('profile');
         else if (prof.data?.name === rec.sentinel) {
             const put = await page.evaluate(janitoraiCall('PATCH', '/hampter/profiles/mine', { name: rec.profile.name, profile: rec.profile.profile }, token)).catch(() => null);
             if (!put || put.status >= 400) failed.push('profile'); else rec.profile = null;
-        } else rec.profile = null;
+        } else {
+            step('replay: the profile name was changed since; left as it is');
+            rec.profile = null;
+        }
     }
     const account = rec.account;
     if (!failed.length) {
@@ -4476,6 +4510,48 @@ async function replayJanitoraiRestore(page, token, rec, step) {
     }
     await jaiRestoreSave().catch(e => console.warn('[cl-helper] could not save the JanitorAI restore record:', e.message));
     return { failed, blocking: failed.includes('settings') || failed.includes('profile') };
+}
+
+const presetKeyIn = (patch, rec) => Object.prototype.hasOwnProperty.call(patch, rec.settings.presetKey);
+
+/**
+ * Deletes what earlier runs left behind and a later one carried over (rec.leftovers), plus any
+ * chats on record. Each one that goes is taken off the record.
+ */
+async function deleteJaiLeftovers(page, token, rec) {
+    for (const chatId of [...(rec.chatIds || [])]) {
+        const st = await page.evaluate(jaiDeleteExpr(`/hampter/chats/${chatId}`, token)).catch(() => 0);
+        if (jaiDeleted(st)) rec.chatIds = rec.chatIds.filter(c => c !== chatId);
+    }
+    const left = rec.leftovers;
+    if (!left) return;
+    for (const p of [...(left.personas || [])]) {
+        const st = await page.evaluate(jaiDeleteExpr(`/hampter/personas/${p.id}`, token)).catch(() => 0);
+        if (jaiDeleted(st)) left.personas = left.personas.filter(x => x.id !== p.id);
+    }
+    for (const p of [...(left.presets || [])]) {
+        const st = await page.evaluate(jaiDeleteExpr(`/hampter/api-settings/proxy-configs/${p.id}`, token)).catch(() => 0);
+        if (jaiDeleted(st)) left.presets = left.presets.filter(x => x.id !== p.id);
+    }
+}
+
+/**
+ * What a record that was only partly put back still owes, to carry into the next run's record
+ * instead of losing it when that record replaces this one. Settings and profile are not carried:
+ * a run never starts while those are outstanding.
+ */
+function jaiCarryOver(earlier) {
+    const fresh = (x) => Number(x?.at) > Date.now() - JAI_RESTORE_MAX_AGE_MS;
+    if (!earlier) return { chatIds: [], leftovers: { personas: [], presets: [] } };
+    const at = earlier.at;
+    const personas = [...(earlier.leftovers?.personas || [])];
+    if (earlier.personaId) personas.push({ id: earlier.personaId, name: earlier.sentinel, at });
+    const presets = [...(earlier.leftovers?.presets || [])];
+    if (earlier.preset?.id && !earlier.preset.deleted) presets.push({ id: earlier.preset.id, name: earlier.preset.name, at });
+    return {
+        chatIds: [...(earlier.chatIds || [])],
+        leftovers: { personas: personas.filter(fresh), presets: presets.filter(fresh) },
+    };
 }
 
 /**
@@ -4540,10 +4616,13 @@ async function withExtractionSession(page, token, detail, body, run = {}) {
     // No fixed affix, so a persona left behind by a failed run reads as noise rather than a marker.
     const userSentinel = randomHex(12).toUpperCase();
     const presetName = randomHex(8);
+    // What a partly replayed earlier record could not delete rides along, so it is not forgotten.
+    const carried = jaiCarryOver(_jaiRestore[account]);
     const rec = {
         at: Date.now(), account, characterId: String(detail?.id || ''), browser: run.browser || null,
         settings: { source: prevSource, presetKey, presetValue: selected.value, generation: restoreGeneration },
-        switched: false, sentinel: userSentinel, personaId: null, preset: { name: presetName, id: null }, profile: null, chatIds: [],
+        switched: false, sentinel: userSentinel, personaId: null, preset: { name: presetName, id: null }, profile: null,
+        chatIds: carried.chatIds, leftovers: carried.leftovers,
     };
     // Written before the first change; if it cannot be written, nothing is changed.
     _jaiRestore[account] = rec;
@@ -4636,23 +4715,23 @@ async function withExtractionSession(page, token, detail, body, run = {}) {
         return await body({ personaId, userSentinel, step, record: rec, save });
     } finally {
         const failed = [];
-        // Chats the body could not delete itself (a dead page) get one more try here.
-        for (const chatId of [...rec.chatIds]) {
-            const st = await page.evaluate(jaiDeleteExpr(`/hampter/chats/${chatId}`, token)).catch(() => 0);
-            if (jaiDeleted(st)) rec.chatIds = rec.chatIds.filter(c => c !== chatId);
-        }
+        // Chats the body could not delete itself (a dead page), and what earlier runs left, get
+        // one more try here.
+        await deleteJaiLeftovers(page, token, rec);
         if (rec.chatIds.length) failed.push('chats');
         if (personaId) {
             const st = await page.evaluate(jaiDeleteExpr(`/hampter/personas/${personaId}`, token)).catch(() => 0);
             step(`persona delete HTTP ${st || 'failed'}`);
             if (jaiDeleted(st)) rec.personaId = null; else failed.push('persona');
         }
+        if (rec.leftovers.personas.length && !failed.includes('persona')) failed.push('persona');
         if (proxyId) {
             const st = await page.evaluate(jaiDeleteExpr(`/hampter/api-settings/proxy-configs/${proxyId}`, token)).catch(() => 0);
             step(`preset delete HTTP ${st || 'failed'}`);
             // The id stays on record: a later replay compares the selection against it.
             if (jaiDeleted(st)) rec.preset.deleted = true; else failed.push('preset');
         }
+        if (rec.leftovers.presets.length && !failed.includes('preset')) failed.push('preset');
         if (rec.switched) {
             const restored = await page.evaluate(janitoraiCall('PATCH', '/hampter/api-settings', {
                 source: prevSource,
