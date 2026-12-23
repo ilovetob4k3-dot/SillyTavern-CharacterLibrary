@@ -1,6 +1,7 @@
 // SaucepanBrowseView -- standalone Saucepan (saucepan.ai) browse/search UI for
 // the Online tab. Single-source provider:
-//   - Search / sort / faceted (tri-state) tag filtering via the Saucepan API
+//   - Search, sort and every filter on the shared filter sheet (saucepan-sheet.js for its
+//     sections and rows, saucepan-filter-state.js for the state and the request body)
 //   - Creator browsing via companions-of-user (client-side pagination)
 //   - Native definition extraction (Bearer token) in the preview modal
 //
@@ -10,9 +11,10 @@
 
 import { BrowseView } from '../browse-view.js';
 import {
-    SAUCEPAN_SORT_OPTIONS, SAUCEPAN_FEATURE_KEYS, SAUCEPAN_DEFAULT_STATE, SAUCEPAN_LEGACY_SORTS,
-    normalizeSaucepanState, saucepanSearchBody,
+    SAUCEPAN_SORT_OPTIONS, SAUCEPAN_SORTS, SAUCEPAN_FEATURE_KEYS, SAUCEPAN_DEFAULT_STATE, SAUCEPAN_LEGACY_SORTS,
+    normalizeSaucepanState, saucepanSearchBody, saucepanChips,
 } from './saucepan-filter-state.js';
+import { saucepanSheetSpec } from './saucepan-sheet.js';
 import { createPolicyLookup, filterPolicyHits, isOwnHit } from './saucepan-policy.js';
 import CoreAPI from '../../core-api.js';
 import {
@@ -93,26 +95,13 @@ let saucepanCreatorName = '';
 let _saucepanCreatorFullList = [];
 let saucepanCreatorSortMode = 'chat_count';
 
-// Sort + text search + open-definition toggle
-let saucepanSortMode = SAUCEPAN_DEFAULT_STATE.sort;
-let saucepanSearchQuery = '';
-let saucepanShowLocked = false;
-
-// Tri-state tag filtering
-let saucepanActiveTags = new Set();     // include slugs
-let saucepanExcludedTags = new Set();   // exclude slugs
+// The search and every filter: one state (saucepan-filter-state.js). Spicy and Content warnings are
+// also kept in the saucepanNsfw / saucepanHideExtreme settings, which stay their home between visits.
+let saucepanState = normalizeSaucepanState({}).state;
 let saucepanDiscoveredTags = new Set(); // slugs harvested from result rows
-
-// Content filters. NSFW defaults OFF and maps to the server `sus` param;
-// hide-extreme is an opt-OUT applying Saucepan's content-warning exclusion list.
-let saucepanNsfwEnabled = false;
-let saucepanHideExtreme = false;
-let saucepanFilterHideOwned = false;
-let saucepanFilterHidePossible = false;
-// Only companions whose creator allows custom (unvetted) providers; needs a detail lookup per card.
-let saucepanCustomProvidersOnly = false;
-// The last applied state: it carries the filters that have no control here (groups, posted, must-have, ...).
-let saucepanAppliedState = SAUCEPAN_DEFAULT_STATE;
+let saucepanLastTotal = null; // Saucepan's total_count for the search that ran, for the result line
+// Filters applied in the browser: changing only these re-shows the grid without asking Saucepan.
+const CLIENT_KEYS = ['hideOwned', 'hidePossible', 'customProvidersOnly'];
 
 // Policy answers persist per browser (a cache, not user data, so it stays out of settings.json).
 const POLICY_CACHE_KEY = 'clSaucepanPolicyCache';
@@ -126,6 +115,25 @@ const policyLookup = createPolicyLookup({
 let policyJob = null;
 // The signed-in user: undefined until asked (nothing is hidden before then), null when unknown.
 let saucepanMe = undefined;
+let saucepanMePending = null;
+
+/** Whether there is a Saucepan session: Creators (followed / not followed) needs one. */
+const signedIn = () => !!saucepanMe?.id;
+
+/** Asks cl-helper who is signed in, unless a user is known already (a sign-in later in the session shows up). */
+function ensureSaucepanMe() {
+    if (signedIn() || saucepanMePending) return;
+    saucepanMePending = fetchSaucepanMe().then((me) => {
+        saucepanMePending = null;
+        if (!me && saucepanMe !== undefined) return;
+        const gained = !!me && !signedIn();
+        saucepanMe = me || null;
+        if (!gained) return;
+        view?.refreshFilterSheet();
+        // your own companions never drop out of "Custom providers allowed"
+        if (saucepanState.customProvidersOnly && delegatesInitialized) renderGrid(saucepanCharacters, false);
+    });
+}
 
 function cancelPolicyChecks() {
     policyJob?.cancel();
@@ -137,7 +145,7 @@ function cancelPolicyChecks() {
 function checkCustomProviderPolicies() {
     cancelPolicyChecks();
     const note = document.getElementById('saucepanPolicyNote');
-    if (!saucepanCustomProvidersOnly) return;
+    if (!saucepanState.customProvidersOnly) return;
     const grid = document.getElementById('saucepanGrid');
     if (!grid) return;
     // Who "you" are first, so your own companions never drop out. Asked lazily (cl-helper's API
@@ -178,7 +186,7 @@ function checkCustomProviderPolicies() {
 /** Lookups can thin a page after it rendered, so top up within the usual chained-fetch limit. */
 function maybeTopUpAfterPolicy() {
     const grid = document.getElementById('saucepanGrid');
-    if (!grid || !saucepanCustomProvidersOnly || saucepanIsLoading || !saucepanHasMore) return;
+    if (!grid || !saucepanState.customProvidersOnly || saucepanIsLoading || !saucepanHasMore) return;
     if (grid.querySelectorAll('[data-saucepan-id]').length >= PAGE_SIZE || saucepanAutoTopUps >= 3) return;
     saucepanAutoTopUps++;
     view._setScrollIndicator?.('loading');
@@ -187,10 +195,7 @@ function maybeTopUpAfterPolicy() {
     loadCharacters(true);
 }
 
-// Tri-state fandom filtering (franchise / source-material, a Saucepan dimension
-// distinct from regular tags, fetched from /api/v1/fandoms).
-let saucepanActiveFandoms = new Set();
-let saucepanExcludedFandoms = new Set();
+// Fandoms (franchise / source material, a Saucepan dimension distinct from tags, from /api/v1/fandoms).
 let _saucepanFandomList = null; // cached fandom vocabulary
 
 // Preview modal detail-fetch coordination
@@ -264,186 +269,13 @@ function isCharPossibleMatchObj(c) {
 }
 
 // ========================================
-// SAUCEPAN TAG SYSTEM (tri-state include / exclude picker)
+// TAGS AND FANDOMS
+// (the sheet's rows: saucepan-sheet.js; Saucepan's full tag list: saucepan-tag-list.js)
 // ========================================
-
-// Curated seed list of Saucepan tag slugs. Saucepan exposes tags as plain
-// slug strings (no listing endpoint), so we ship a known set and merge in any
-// new slugs discovered in search results (`saucepanDiscoveredTags`).
-const SAUCEPAN_KNOWN_TAGS = [
-    'abuse','action','adventure','adventurer','age_gap','age_play','alien','ambitious','angst','anime',
-    'anti_hero','anxious','any_pov','arranged_marriage','artist','assassin','assistant','athlete',
-    'bakadere','bar','bartender','bdsm','bdsm_verse','beach','best_friend','betrayal','bi','biker',
-    'bimbo_himbo','blackmail','blood_play','blue_collar','body_horror','body_worship','bodyguard',
-    'bondage','boss','bottom','brat','brat_taming','breastplay','breath_play','breeding','bully',
-    'business_owner','cannibalism','captive','celebrity','chance_meeting','charismatic','cheating',
-    'chef','childhood_friend','chosen_one','closeted','club','cnc','colleagues_to_lovers','college',
-    'comedy','comfort','comic','coming_of_age','concubine','conspiracy','contemporary','content_creator',
-    'contractual_relationship','cowboy_cowgirl','crush','curse','cyberpunk','dandere','daredevil',
-    'dark_romance','dead_dove','death','deity','demi_human','demi_pov','demisexual','demon','deredere',
-    'detective','dilf','disabled','doctor','dom','drag_crossdress','dragon','drugs_addiction','dystopian',
-    'eldritch','elf','emo','emotionally_unavailable','empath','empathetic','enemies_to_lovers','enhanced',
-    'ensemble_cast','esl','ex','executive','exhibitionism','extroverted','face_sitting','fake_relationship',
-    'fantasy','farm_setting','farmer','fem','fem_pov','female','femboy','feral','filthy','firefighter',
-    'fluff','food_play','forbidden_love','forced_proximity','found_family','freedom','freeuse',
-    'friends_to_lovers','furry','futa','fwb','game','gangster','gender_bend','genderfluid','genki',
-    'gentle_giant','giant','gore','grumpy','gyaru','hair_kink','harem','healer','heat_rut','hedonistic',
-    'hero','hikikomori','himedere','historical','holidays','home','homeless','hookup','horror','hospital',
-    'hostage','housespouse','human','humiliation','hunter','hurt_comfort','hurt_no_comfort','hyper',
-    'identity','impact_play','incel','incest_stepcest','indentured','independent','injured_user',
-    'interactive_rpg','intern','intersex','intersex_pov','introverted','jock','justice','kakkodere',
-    'kamidere','kouhai','kuudere','laboratory','lactation','large_anatomy','lore_heavy','love_triangle',
-    'lover','loyal','m4a','m4w','mafia','mage','magical','maid_butler','male','male_pov','manipulator',
-    'mansion','martial_artist','masc','masochist','mastermind','masturbation','mean_catty','mechanic',
-    'medieval','mentally_ill','milf','military','mind_control','mlm','monster','monster_boy',
-    'monster_girl','monster_pov','movie','multiple','murderer','musician','mutant','mystery',
-    'mythological','needy_clingy','neighbor','nerd','neurodivergent','ninja_samurai','nobility','noir',
-    'non_canonical_au','non_human','non_human_genitalia','non_human_pov','noncon_dubcon','ntr','nurse',
-    'o_l','oc','olfactophilia','omegaverse','online','oral','orgasm_denial','ovipositor','owner',
-    'pansexual','parallel_universe','part_timer','partner','party_member','performer','person_next_door',
-    'perverted','pet_play','pimp','pirate','platonic','playful','plus_sized_bot','plushophilia',
-    'politics','popular','porn_star','portal','post_apocalyptic','power_dynamics','praise_kink',
-    'pregnant','primal_play','prison','pro_dom','promiscuous','psychological','queer','quest','racer',
-    'redemption','rejection','religion','reluctant_hero','revenge','rival','robot','rogue','romance',
-    'roommate','royalty','rpg','sacrifice','sadist','sassy','savior','scenario','sci_fi','scientist',
-    'second_person_pov','self_harm_suicide','selfish','sensitive','sensory_play','servant','sex_toys',
-    'sex_worker','sexual_awakening','sexual_roleplay','size_difference','slice_of_life','slow_burn',
-    'slur_usage','small_town','smut','soft_dom','soldier','somnophilia','soulmate','space',
-    'special_agents','spouse','spy','stalker','step_parent','step_sibling','stoner','stranger',
-    'stripper','student','sub','sugar_parent','supernatural','survival','switch','t4t','t4w',
-    'tavern_inn','teacher_professor','teammate','temperature_play','therapist','third_person_pov',
-    'thriller','time_travel','tomboy','top','trans','transformation','trauma','tsundere','tv_show',
-    'two_faced','undead','unemployed','unestablished_relationship','unreliable','unreliable_narrator',
-    'unrequited_love','urban_fantasy','urban_fiction','user_harm','utility','vampire','vanilla',
-    'villain','villain_pov','villainess','vintage','violence','virgin','voyeurism','vtuber','w4a',
-    'w4m','war','warrior','watersports','wealthy','weapon_play','well_intentioned_extremist',
-    'werewolf','white_collar','widowed','wlw','workplace','writer','y2k','yandere',
-];
-
-function getSaucepanAllTags() {
-    const merged = new Set(SAUCEPAN_KNOWN_TAGS);
-    for (const t of saucepanDiscoveredTags) merged.add(t);
-    return [...merged].sort((a, b) => a.localeCompare(b));
-}
 
 function formatSaucepanTag(slug) {
     return String(slug).replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 }
-
-function cycleTagStateTri(btn, state) {
-    if (!btn) return;
-    btn.className = 'browse-tag-state-btn';
-    if (state === 'include') {
-        btn.classList.add('state-include');
-        btn.innerHTML = '<i class="fa-solid fa-check"></i>';
-        btn.title = 'Included, click to exclude';
-    } else if (state === 'exclude') {
-        btn.classList.add('state-exclude');
-        btn.innerHTML = '<i class="fa-solid fa-minus"></i>';
-        btn.title = 'Excluded, click to clear';
-    } else {
-        btn.classList.add('state-neutral');
-        btn.innerHTML = '';
-        btn.title = 'Neutral, click to include';
-    }
-}
-
-function updateTagsButton() {
-    const btn = document.getElementById('saucepanTagsBtn');
-    const label = document.getElementById('saucepanTagsBtnLabel');
-    if (!btn) return;
-    const count = saucepanActiveTags.size + saucepanExcludedTags.size;
-    if (count > 0) {
-        btn.classList.add('has-filters');
-        if (label) label.innerHTML = `Tags <span class="tag-count">(${count})</span>`;
-    } else {
-        btn.classList.remove('has-filters');
-        if (label) label.textContent = 'Tags';
-    }
-}
-
-function updateFandomsButton() {
-    const btn = document.getElementById('saucepanFandomsBtn');
-    const label = document.getElementById('saucepanFandomsBtnLabel');
-    if (!btn) return;
-    const count = saucepanActiveFandoms.size + saucepanExcludedFandoms.size;
-    if (count > 0) {
-        btn.classList.add('has-filters');
-        if (label) label.innerHTML = `Fandoms <span class="tag-count">(${count})</span>`;
-    } else {
-        btn.classList.remove('has-filters');
-        if (label) label.textContent = 'Fandoms';
-    }
-}
-
-function renderSaucepanTagsList(filter = '') {
-    const container = document.getElementById('saucepanTagsList');
-    if (!container) return;
-
-    const all = getSaucepanAllTags();
-    const filterLower = filter.toLowerCase();
-    const filtered = filter ? all.filter(t => t.includes(filterLower)) : all;
-
-    if (filtered.length === 0) {
-        container.innerHTML = '<div class="browse-tags-empty">No matching tags</div>';
-        return;
-    }
-
-    // Sort: active filters (include or exclude) first, then alphabetical
-    const sorted = [...filtered].sort((a, b) => {
-        const aActive = saucepanActiveTags.has(a) || saucepanExcludedTags.has(a);
-        const bActive = saucepanActiveTags.has(b) || saucepanExcludedTags.has(b);
-        if (aActive && !bActive) return -1;
-        if (!aActive && bActive) return 1;
-        return a.localeCompare(b);
-    });
-
-    container.innerHTML = sorted.map(slug => {
-        const state = saucepanActiveTags.has(slug) ? 'include'
-            : saucepanExcludedTags.has(slug) ? 'exclude'
-            : 'neutral';
-        const stateClass = `state-${state}`;
-        const stateIcon = state === 'include' ? '<i class="fa-solid fa-check"></i>'
-            : state === 'exclude' ? '<i class="fa-solid fa-minus"></i>'
-            : '';
-        const stateTitle = state === 'include' ? 'Included, click to exclude'
-            : state === 'exclude' ? 'Excluded, click to clear'
-            : 'Neutral, click to include';
-        return `
-            <div class="browse-tag-filter-item" data-tag-slug="${escapeHtml(slug)}">
-                <button class="browse-tag-state-btn ${stateClass}" title="${stateTitle}">${stateIcon}</button>
-                <span class="tag-label">${escapeHtml(formatSaucepanTag(slug))}</span>
-            </div>
-        `;
-    }).join('');
-
-    container.querySelectorAll('.browse-tag-filter-item').forEach(item => {
-        const slug = item.dataset.tagSlug;
-        const stateBtn = item.querySelector('.browse-tag-state-btn');
-        item.addEventListener('click', () => {
-            // neutral -> include -> exclude -> neutral
-            if (saucepanActiveTags.has(slug)) {
-                saucepanActiveTags.delete(slug);
-                saucepanExcludedTags.add(slug);
-                cycleTagStateTri(stateBtn, 'exclude');
-            } else if (saucepanExcludedTags.has(slug)) {
-                saucepanExcludedTags.delete(slug);
-                cycleTagStateTri(stateBtn, 'neutral');
-            } else {
-                saucepanActiveTags.add(slug);
-                cycleTagStateTri(stateBtn, 'include');
-            }
-            updateTagsButton();
-            // Tags are a server filter; the creator list is fetched whole and paged client-side.
-            if (saucepanBrowseMode !== 'creator') {
-                saucepanCurrentPage = 1;
-                loadCharacters(false);
-            }
-        });
-    });
-}
-
-// ── Fandom picker (franchise/source-material; same tri-state UI as tags) ──
 
 let _saucepanFandomFetch = null; // in-flight promise, coalesces concurrent calls
 
@@ -462,109 +294,15 @@ async function ensureSaucepanFandomsLoaded() {
     await _saucepanFandomFetch;
 }
 
-function renderSaucepanFandomsList(filter = '') {
-    const container = document.getElementById('saucepanFandomsList');
-    if (!container) return;
-
-    const all = Array.isArray(_saucepanFandomList) ? _saucepanFandomList : [];
-    if (all.length === 0) {
-        container.innerHTML = '<div class="browse-tags-empty">Loading fandoms...</div>';
-        return;
-    }
-
-    const f = filter.toLowerCase();
-    const filtered = f
-        ? all.filter(x => x.name.toLowerCase().includes(f)
-            || x.id.toLowerCase().includes(f)
-            || (x.searchTerms || '').toLowerCase().includes(f))
-        : all;
-
-    if (filtered.length === 0) {
-        container.innerHTML = '<div class="browse-tags-empty">No matching fandoms</div>';
-        return;
-    }
-
-    // Active first, then alphabetical by display name.
-    const sorted = [...filtered].sort((a, b) => {
-        const aActive = saucepanActiveFandoms.has(a.id) || saucepanExcludedFandoms.has(a.id);
-        const bActive = saucepanActiveFandoms.has(b.id) || saucepanExcludedFandoms.has(b.id);
-        if (aActive && !bActive) return -1;
-        if (!aActive && bActive) return 1;
-        return a.name.localeCompare(b.name);
-    });
-
-    container.innerHTML = sorted.map(fd => {
-        const state = saucepanActiveFandoms.has(fd.id) ? 'include'
-            : saucepanExcludedFandoms.has(fd.id) ? 'exclude'
-            : 'neutral';
-        const stateIcon = state === 'include' ? '<i class="fa-solid fa-check"></i>'
-            : state === 'exclude' ? '<i class="fa-solid fa-minus"></i>' : '';
-        const stateTitle = state === 'include' ? 'Included, click to exclude'
-            : state === 'exclude' ? 'Excluded, click to clear'
-            : 'Neutral, click to include';
-        return `
-            <div class="browse-tag-filter-item" data-fandom-id="${escapeHtml(fd.id)}" title="${escapeHtml(fd.description || fd.name)}">
-                <button class="browse-tag-state-btn state-${state}" title="${stateTitle}">${stateIcon}</button>
-                <span class="tag-label">${escapeHtml(fd.name)}</span>
-            </div>
-        `;
-    }).join('');
-
-    container.querySelectorAll('.browse-tag-filter-item').forEach(item => {
-        const id = item.dataset.fandomId;
-        const stateBtn = item.querySelector('.browse-tag-state-btn');
-        item.addEventListener('click', () => {
-            // neutral -> include -> exclude -> neutral
-            if (saucepanActiveFandoms.has(id)) {
-                saucepanActiveFandoms.delete(id);
-                saucepanExcludedFandoms.add(id);
-                cycleTagStateTri(stateBtn, 'exclude');
-            } else if (saucepanExcludedFandoms.has(id)) {
-                saucepanExcludedFandoms.delete(id);
-                cycleTagStateTri(stateBtn, 'neutral');
-            } else {
-                saucepanActiveFandoms.add(id);
-                cycleTagStateTri(stateBtn, 'include');
-            }
-            updateFandomsButton();
-            if (saucepanBrowseMode !== 'creator') {
-                saucepanCurrentPage = 1;
-                loadCharacters(false);
-            }
-        });
-    });
-}
-
 // ========================================
-// SORT OPTIONS
+// CREATOR SORT (the creator banner's own select)
 // ========================================
-
 
 const CREATOR_SORT_OPTIONS = [
     { value: 'chat_count', label: '💬 Most Messages' },
     { value: 'newest', label: '🆕 Newest' },
     { value: 'oldest', label: '🕐 Oldest' },
 ];
-
-function buildSortOptionsHtml(selected) {
-    return SAUCEPAN_SORT_OPTIONS.map(o =>
-        `<option value="${o.value}" ${o.value === selected ? 'selected' : ''}>${o.label}</option>`
-    ).join('');
-}
-
-function updateSortOptions() {
-    const el = document.getElementById('saucepanSortSelect');
-    if (!el) return;
-    if (saucepanBrowseMode === 'creator') {
-        const current = saucepanCreatorSortMode;
-        el.innerHTML = CREATOR_SORT_OPTIONS.map(o =>
-            `<option value="${o.value}" ${o.value === current ? 'selected' : ''}>${o.label}</option>`
-        ).join('');
-    } else {
-        el.innerHTML = buildSortOptionsHtml(saucepanSortMode);
-    }
-    el._customSelect?.refresh();
-}
 
 function sortCreatorResults(list, mode) {
     if (mode === 'chat_count') {
@@ -669,15 +407,15 @@ function renderGrid(characters, append = false) {
         saucepanGridRenderedCount = 0;
     }
 
-    let filtered = saucepanNsfwEnabled ? characters : characters.filter(c => !isNsfw(c));
+    let filtered = saucepanState.nsfw ? characters : characters.filter(c => !isNsfw(c));
 
-    if (saucepanFilterHideOwned) {
+    if (saucepanState.hideOwned) {
         filtered = filtered.filter(c => !isCharInLocalLibrary(c));
     }
-    if (saucepanFilterHidePossible) {
+    if (saucepanState.hidePossible) {
         filtered = filtered.filter(c => !isCharPossibleMatchObj(c));
     }
-    if (saucepanCustomProvidersOnly) {
+    if (saucepanState.customProvidersOnly) {
         filtered = filterPolicyHits(filtered, { known: (id) => policyLookup.known(id), me: saucepanMe });
     }
 
@@ -756,8 +494,10 @@ async function loadCharacters(append = false) {
         } else {
             if (!append) saucepanCurrentPage = 1;
             const persistentExclude = getProviderExcludeTags('saucepan') || [];
+            // without a session there is no one to follow: never send a creators filter then
+            const state = signedIn() ? saucepanState : { ...saucepanState, creators: 'all' };
             const data = await searchSaucepan({
-                body: saucepanSearchBody(getSaucepanFilterState(), {
+                body: saucepanSearchBody(state, {
                     limit: PAGE_SIZE,
                     offset: (saucepanCurrentPage - 1) * PAGE_SIZE,
                     persistentExclude,
@@ -777,6 +517,11 @@ async function loadCharacters(append = false) {
 
         if (thisToken !== saucepanLoadToken) return;
         if (!delegatesInitialized) return;
+
+        if (!append) {
+            saucepanLastTotal = total;
+            refreshResultLine();
+        }
 
         if (append) {
             const existingIds = new Set(saucepanCharacters.map(c => getCharId(c)));
@@ -817,12 +562,16 @@ async function loadCharacters(append = false) {
         if (thisToken !== saucepanLoadToken) return;
         console.error('[SaucepanBrowse] Load error:', err);
         showToast(`Saucepan load failed: ${err.message}`, 'error');
+        if (!append) {
+            saucepanLastTotal = null;
+            refreshResultLine();
+        }
         if (!append && grid) {
             renderBrowseError(grid, {
                 provider: 'saucepan',
                 error: err,
                 view: `browse/${saucepanBrowseMode}`,
-                flags: { token: hasSaucepanToken(), nsfw: saucepanNsfwEnabled, hideExtreme: saucepanHideExtreme },
+                flags: { token: hasSaucepanToken(), nsfw: saucepanState.nsfw, hideExtreme: !saucepanState.contentWarnings },
                 retry: () => loadCharacters(false),
             });
         }
@@ -883,7 +632,6 @@ function browseCreator(handle, opts = {}) {
     const creatorSortEl = document.getElementById('saucepanCreatorSortSelect');
     if (creatorSortEl) { creatorSortEl.value = 'chat_count'; creatorSortEl._customSelect?.refresh?.(); }
 
-    updateSortOptions();
     loadCharacters(false);
 }
 
@@ -901,79 +649,88 @@ function clearCreatorFilter() {
     const banner = document.getElementById('saucepanCreatorBanner');
     if (banner) banner.classList.add('hidden');
 
-    updateSortOptions();
     loadCharacters(false);
 }
 
 // ========================================
-// SAVED SEARCHES / STICKY FEATURES
+// THE STATE: SAVED SEARCHES, STICKY FEATURES AND THE SHEET
 // ========================================
 
 function getSaucepanFilterState() {
-    return normalizeSaucepanState({
-        ...saucepanAppliedState,
-        sort: saucepanSortMode,
-        query: saucepanSearchQuery,
-        tags: [...saucepanActiveTags],
-        excludedTags: [...saucepanExcludedTags],
-        fandoms: [...saucepanActiveFandoms],
-        excludedFandoms: [...saucepanExcludedFandoms],
-        nsfw: saucepanNsfwEnabled,
-        contentWarnings: !saucepanHideExtreme,
-        hideOwned: saucepanFilterHideOwned,
-        hidePossible: saucepanFilterHidePossible,
-        openDefinition: !saucepanShowLocked,
-        customProvidersOnly: saucepanCustomProvidersOnly,
-    }).state;
+    return normalizeSaucepanState(saucepanState).state;
 }
 
-function setChecked(id, value) {
-    const el = document.getElementById(id);
-    if (el) el.checked = !!value;
+/** Spicy and Content warnings as their settings hold them (their home between visits). */
+function contentSettings() {
+    return { nsfw: getSetting('saucepanNsfw') === true, contentWarnings: getSetting('saucepanHideExtreme') !== true };
+}
+
+function storeContentSettings(state) {
+    if ((getSetting('saucepanNsfw') === true) !== state.nsfw) setSetting('saucepanNsfw', state.nsfw);
+    const hideExtreme = !state.contentWarnings;
+    if ((getSetting('saucepanHideExtreme') === true) !== hideExtreme) setSetting('saucepanHideExtreme', hideExtreme);
+}
+
+/** The inline search box and the Filters button's count follow the state. */
+function syncToolbar() {
+    const input = document.getElementById('saucepanSearchInput');
+    if (input && input.value.trim() !== saucepanState.query) input.value = saucepanState.query;
+    document.getElementById('saucepanClearSearchBtn')?.classList.toggle('hidden', !saucepanState.query);
+    const label = document.getElementById('saucepanFiltersBtnLabel');
+    if (label) {
+        const count = saucepanChips(saucepanState).length;
+        label.textContent = count > 0 ? `Filters (${count})` : 'Filters';
+    }
+}
+
+/** "N companions" from Saucepan's total for the search that ran, and the saved search it came from. */
+function refreshResultLine() {
+    const el = document.getElementById('saucepanResultLine');
+    if (!el) return;
+    const n = saucepanLastTotal;
+    if (n == null) {
+        el.textContent = '';
+        return;
+    }
+    const text = n === 0 ? 'No companions' : `${Number(n).toLocaleString('en-US')} companion${n === 1 ? '' : 's'}`;
+    const saved = view?._activeSaved && !view._isEdited?.() ? ` · from “${view._activeSaved}”` : '';
+    el.textContent = text + saved;
+}
+
+/** Runs the state that replaced `prev`: browser-side filters alone re-show the grid, anything else searches. */
+function runChanged(prev, next) {
+    // the creator list comes whole, without Saucepan's Spicy filter: it is applied here
+    const clientKeys = saucepanBrowseMode === 'creator' ? [...CLIENT_KEYS, 'nsfw'] : CLIENT_KEYS;
+    const changed = Object.keys(next).filter(k => JSON.stringify(prev[k]) !== JSON.stringify(next[k]));
+    if (changed.length && changed.every(k => clientKeys.includes(k))) {
+        if (next.customProvidersOnly && !prev.customProvidersOnly) saucepanAutoTopUps = 0;
+        renderGrid(saucepanCharacters, false);
+        return;
+    }
+    if (saucepanBrowseMode === 'creator') {
+        // clearCreatorFilter loads the page itself
+        clearCreatorFilter();
+    } else {
+        saucepanCurrentPage = 1;
+        loadCharacters(false);
+    }
 }
 
 /** @returns {string[]} what could not be applied */
 function applySaucepanFilterState(raw, { run = false } = {}) {
     const { state, dropped } = normalizeSaucepanState(raw);
-    saucepanAppliedState = state;
-    saucepanSortMode = state.sort;
-    saucepanSearchQuery = state.query;
-    saucepanActiveTags = new Set(state.tags);
-    saucepanExcludedTags = new Set(state.excludedTags);
-    saucepanActiveFandoms = new Set(state.fandoms);
-    saucepanExcludedFandoms = new Set(state.excludedFandoms);
-    if (saucepanNsfwEnabled !== state.nsfw) { saucepanNsfwEnabled = state.nsfw; setSetting('saucepanNsfw', state.nsfw); }
-    const hideExtreme = !state.contentWarnings;
-    if (saucepanHideExtreme !== hideExtreme) { saucepanHideExtreme = hideExtreme; setSetting('saucepanHideExtreme', hideExtreme); }
-    saucepanFilterHideOwned = state.hideOwned;
-    saucepanFilterHidePossible = state.hidePossible;
-    saucepanShowLocked = !state.openDefinition;
-    saucepanCustomProvidersOnly = state.customProvidersOnly;
-
-    const sortEl = document.getElementById('saucepanSortSelect');
-    if (sortEl) { sortEl.value = state.sort; sortEl._customSelect?.refresh?.(); }
-    const input = document.getElementById('saucepanSearchInput');
-    if (input) input.value = state.query;
-    document.getElementById('saucepanClearSearchBtn')?.classList.toggle('hidden', !state.query);
-    setChecked('saucepanFilterHideOwned', state.hideOwned);
-    setChecked('saucepanFilterHidePossible', state.hidePossible);
-    setChecked('saucepanHideExtreme', hideExtreme);
-    setChecked('saucepanCustomProvidersOnly', state.customProvidersOnly);
-    updateShowLockedToggle();
-    updateNsfwToggle();
-    updateTagsButton();
-    updateFandomsButton();
-    updateFiltersButtonState();
-
-    if (run) {
-        if (saucepanBrowseMode === 'creator') {
-            // clearCreatorFilter loads the page itself
-            clearCreatorFilter();
-        } else {
-            saucepanCurrentPage = 1;
-            loadCharacters(false);
-        }
+    if (!signedIn() && state.creators !== 'all') {
+        // followed / not followed needs a Saucepan session: never kept or sent without one
+        state.creators = 'all';
+        const order = Object.keys(SAUCEPAN_DEFAULT_STATE);
+        dropped.push('creators');
+        dropped.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     }
+    const prev = saucepanState;
+    saucepanState = state;
+    storeContentSettings(state);
+    syncToolbar();
+    if (run) runChanged(prev, state);
     return dropped;
 }
 
@@ -981,15 +738,24 @@ function applySaucepanFilterState(raw, { run = false } = {}) {
 // SEARCH
 // ========================================
 
+/** The inline search box's words (desktop toolbar, and the phone's search overlay through it). */
+function searchFor(query) {
+    saucepanState = { ...saucepanState, query };
+    syncToolbar();
+    view?.refreshSheetTop();
+    if (saucepanBrowseMode === 'creator') {
+        clearCreatorFilter();
+    } else {
+        saucepanCurrentPage = 1;
+        loadCharacters(false);
+    }
+}
+
 function doSearch() {
     const input = document.getElementById('saucepanSearchInput');
     const val = (input?.value || '').trim();
     if (!val) {
-        if (saucepanSearchQuery) {
-            saucepanSearchQuery = '';
-            saucepanCurrentPage = 1;
-            loadCharacters(false);
-        }
+        if (saucepanState.query) searchFor('');
         return;
     }
 
@@ -1014,10 +780,7 @@ function doSearch() {
     } catch { /* not a URL */ }
 
     // Plain text search
-    if (saucepanBrowseMode === 'creator') clearCreatorFilter();
-    saucepanSearchQuery = val;
-    saucepanCurrentPage = 1;
-    loadCharacters(false);
+    searchFor(val);
 }
 
 function performCreatorSearch() {
@@ -1054,41 +817,6 @@ async function fetchCompanionAndOpenPreview(companionId) {
         showToast(`Lookup failed: ${err.message}`, 'error');
         renderGrid(saucepanCharacters, false);
     }
-}
-
-// ========================================
-// TOGGLES / FILTER-BAR STATE
-// ========================================
-
-function updateNsfwToggle() {
-    const btn = document.getElementById('saucepanNsfwToggle');
-    if (!btn) return;
-    if (saucepanNsfwEnabled) {
-        btn.classList.add('active');
-        btn.innerHTML = '<i class="fa-solid fa-fire"></i> <span>NSFW On</span>';
-        btn.title = 'NSFW content enabled. Click to show SFW only';
-    } else {
-        btn.classList.remove('active');
-        btn.innerHTML = '<i class="fa-solid fa-shield-halved"></i> <span>SFW Only</span>';
-        btn.title = 'Showing SFW only. Click to include NSFW';
-    }
-}
-
-// In the Features dropdown, not the filter bar: the bar is hidden on mobile, so a bare
-// toggle here would be unreachable on phones.
-function updateShowLockedToggle() {
-    const cb = document.getElementById('saucepanShowLocked');
-    if (cb) cb.checked = saucepanShowLocked;
-}
-
-function updateFiltersButtonState() {
-    const btn = document.getElementById('saucepanFiltersBtn');
-    if (!btn) return;
-    const count = [saucepanFilterHideOwned, saucepanFilterHidePossible, saucepanShowLocked, saucepanCustomProvidersOnly].filter(Boolean).length;
-    btn.classList.toggle('has-filters', count > 0);
-    btn.innerHTML = count > 0
-        ? `<i class="fa-solid fa-sliders"></i> Features (${count})`
-        : '<i class="fa-solid fa-sliders"></i> <span>Features</span>';
 }
 
 // ========================================
@@ -1767,18 +1495,9 @@ let delegatesInitialized = false;
 let modalEventsAttached = false;
 
 function initSaucepanView() {
-    // Default OFF: NSFW is an explicit opt-in.
-    saucepanNsfwEnabled = getSetting('saucepanNsfw') === true;
-    saucepanHideExtreme = getSetting('saucepanHideExtreme') === true;
-
     if (delegatesInitialized) return;
     delegatesInitialized = true;
 
-    const sortEl = document.getElementById('saucepanSortSelect');
-    if (sortEl) {
-        sortEl.value = saucepanSortMode;
-        CoreAPI.initCustomSelect?.(sortEl);
-    }
     const creatorSortEl = document.getElementById('saucepanCreatorSortSelect');
     if (creatorSortEl) {
         creatorSortEl.value = saucepanCreatorSortMode;
@@ -1821,10 +1540,8 @@ function initSaucepanView() {
         if (clearBtn) clearBtn.classList.add('hidden');
         if (saucepanBrowseMode === 'creator') {
             clearCreatorFilter();
-        } else if (saucepanSearchQuery) {
-            saucepanSearchQuery = '';
-            saucepanCurrentPage = 1;
-            loadCharacters(false);
+        } else if (saucepanState.query) {
+            searchFor('');
         }
     });
 
@@ -1846,71 +1563,16 @@ function initSaucepanView() {
         loadCharacters(true);
     });
 
-    // Sort select
-    on('saucepanSortSelect', 'change', () => {
-        const el = document.getElementById('saucepanSortSelect');
-        if (!el) return;
-        if (saucepanBrowseMode === 'creator') {
-            saucepanCreatorSortMode = el.value;
-            const bannerSort = document.getElementById('saucepanCreatorSortSelect');
-            if (bannerSort) { bannerSort.value = el.value; bannerSort._customSelect?.refresh?.(); }
-            // Re-sort the cached creator list in place (loadCharacters reuses it when present).
-            saucepanCurrentOffset = 0;
-            loadCharacters(false);
-        } else {
-            saucepanSortMode = el.value;
-            saucepanCurrentPage = 1;
-            loadCharacters(false);
-        }
-    });
-
     // Creator banner sort
     on('saucepanCreatorSortSelect', 'change', () => {
         const el = document.getElementById('saucepanCreatorSortSelect');
         if (!el) return;
         saucepanCreatorSortMode = el.value;
-        const mainSort = document.getElementById('saucepanSortSelect');
-        if (mainSort) { mainSort.value = el.value; mainSort._customSelect?.refresh?.(); }
         saucepanCurrentOffset = 0;
         loadCharacters(false);
     });
 
-    // NSFW toggle. In search mode `sus` is a server param, so re-query; creator
-    // mode has no sus param, so re-render (renderGrid still filters client-side).
-    on('saucepanNsfwToggle', 'click', () => {
-        saucepanNsfwEnabled = !saucepanNsfwEnabled;
-        setSetting('saucepanNsfw', saucepanNsfwEnabled);
-        updateNsfwToggle();
-        if (saucepanBrowseMode === 'creator') {
-            renderGrid(saucepanCharacters, false);
-        } else {
-            saucepanCurrentPage = 1;
-            loadCharacters(false);
-        }
-    });
-    updateNsfwToggle();
-
-    // Custom-provider filter (Features dropdown): client-side, needs a policy lookup per card
-    on('saucepanCustomProvidersOnly', 'change', (e) => {
-        saucepanCustomProvidersOnly = !!e.target.checked;
-        updateFiltersButtonState();
-        view.rememberFeatures();
-        if (saucepanCustomProvidersOnly) saucepanAutoTopUps = 0;
-        renderGrid(saucepanCharacters, false);
-    });
-    setChecked('saucepanCustomProvidersOnly', saucepanCustomProvidersOnly);
-
-    // Locked-definition opt-in (Features dropdown); default browsing is open definitions only
-    on('saucepanShowLocked', 'change', (e) => {
-        saucepanShowLocked = !!e.target.checked;
-        updateFiltersButtonState();
-        view.rememberFeatures();
-        saucepanCurrentPage = 1;
-        if (saucepanBrowseMode !== 'creator') loadCharacters(false);
-    });
-    updateShowLockedToggle();
-
-    // Refresh
+    // Refresh (the sheet's result line presses this one too)
     on('saucepanRefreshBtn', 'click', () => {
         if (saucepanBrowseMode === 'creator') {
             _saucepanCreatorFullList = [];
@@ -1921,131 +1583,15 @@ function initSaucepanView() {
         loadCharacters(false);
     });
 
-    // Filters dropdown toggle
+    // Search, sort and every filter are on the filter sheet
     on('saucepanFiltersBtn', 'click', (e) => {
         e.stopPropagation();
         CoreAPI.closeAllTopbarDropdowns?.();
-        document.getElementById('saucepanTagsDropdown')?.classList.add('hidden');
-        document.getElementById('saucepanFandomsDropdown')?.classList.add('hidden');
-        document.getElementById('saucepanFiltersDropdown')?.classList.toggle('hidden');
+        view.openFilterSheet();
     });
 
-    // Filter checkboxes
-    const filterCheckboxes = [
-        { id: 'saucepanFilterHideOwned', setter: (v) => saucepanFilterHideOwned = v, getter: () => saucepanFilterHideOwned },
-        { id: 'saucepanFilterHidePossible', setter: (v) => saucepanFilterHidePossible = v, getter: () => saucepanFilterHidePossible },
-    ];
-    filterCheckboxes.forEach(({ id, getter }) => {
-        const cb = document.getElementById(id);
-        if (cb) cb.checked = getter();
-    });
-    updateFiltersButtonState();
-    filterCheckboxes.forEach(({ id, setter }) => {
-        document.getElementById(id)?.addEventListener('change', (e) => {
-            setter(e.target.checked);
-            updateFiltersButtonState();
-            view.rememberFeatures();
-            renderGrid(saucepanCharacters, false);
-        });
-    });
-
-    // Hide-extreme is a SERVER filter (excluded_tags), so persist + re-query.
-    const hideExtremeCb = document.getElementById('saucepanHideExtreme');
-    if (hideExtremeCb) {
-        hideExtremeCb.checked = saucepanHideExtreme;
-        hideExtremeCb.addEventListener('change', (e) => {
-            saucepanHideExtreme = e.target.checked;
-            setSetting('saucepanHideExtreme', saucepanHideExtreme);
-            if (saucepanBrowseMode !== 'creator') {
-                saucepanCurrentPage = 1;
-                loadCharacters(false);
-            }
-        });
-    }
-
-    // Tags dropdown toggle
-    on('saucepanTagsBtn', 'click', (e) => {
-        e.stopPropagation();
-        CoreAPI.closeAllTopbarDropdowns?.();
-        document.getElementById('saucepanFiltersDropdown')?.classList.add('hidden');
-        document.getElementById('saucepanFandomsDropdown')?.classList.add('hidden');
-        const dropdown = document.getElementById('saucepanTagsDropdown');
-        if (!dropdown) return;
-        dropdown.classList.toggle('hidden');
-        if (!dropdown.classList.contains('hidden')) {
-            const searchInput = document.getElementById('saucepanTagsSearchInput');
-            if (searchInput) searchInput.value = '';
-            renderSaucepanTagsList();
-            setTimeout(() => searchInput?.focus(), 50);
-        }
-    });
-    on('saucepanTagsClearBtn', 'click', () => {
-        const searchInput = document.getElementById('saucepanTagsSearchInput');
-        if (searchInput) searchInput.value = '';
-        saucepanActiveTags.clear();
-        saucepanExcludedTags.clear();
-        renderSaucepanTagsList();
-        updateTagsButton();
-        if (saucepanBrowseMode !== 'creator') {
-            saucepanCurrentPage = 1;
-            loadCharacters(false);
-        }
-    });
-    on('saucepanTagsSearchInput', 'input', () => {
-        const q = document.getElementById('saucepanTagsSearchInput')?.value || '';
-        renderSaucepanTagsList(q);
-    });
-
-    // Fandoms dropdown toggle (own dropdown; vocabulary is eager-loaded at init)
-    on('saucepanFandomsBtn', 'click', (e) => {
-        e.stopPropagation();
-        CoreAPI.closeAllTopbarDropdowns?.();
-        document.getElementById('saucepanFiltersDropdown')?.classList.add('hidden');
-        document.getElementById('saucepanTagsDropdown')?.classList.add('hidden');
-        const dropdown = document.getElementById('saucepanFandomsDropdown');
-        if (!dropdown) return;
-        dropdown.classList.toggle('hidden');
-        if (!dropdown.classList.contains('hidden')) {
-            const searchInput = document.getElementById('saucepanFandomsSearchInput');
-            if (searchInput) searchInput.value = '';
-            renderSaucepanFandomsList();
-            // Prefetched at init; re-render once loaded in case that fetch is still in flight.
-            ensureSaucepanFandomsLoaded().then(() => {
-                if (!dropdown.classList.contains('hidden')) {
-                    renderSaucepanFandomsList(searchInput?.value || '');
-                }
-            });
-            setTimeout(() => searchInput?.focus(), 50);
-        }
-    });
-    on('saucepanFandomsClearBtn', 'click', () => {
-        const searchInput = document.getElementById('saucepanFandomsSearchInput');
-        if (searchInput) searchInput.value = '';
-        saucepanActiveFandoms.clear();
-        saucepanExcludedFandoms.clear();
-        renderSaucepanFandomsList();
-        updateFandomsButton();
-        if (saucepanBrowseMode !== 'creator') {
-            saucepanCurrentPage = 1;
-            loadCharacters(false);
-        }
-    });
-    on('saucepanFandomsSearchInput', 'input', () => {
-        const q = document.getElementById('saucepanFandomsSearchInput')?.value || '';
-        renderSaucepanFandomsList(q);
-    });
-
-    // Dropdown dismiss (click outside)
-    view._registerDropdownDismiss([
-        { dropdownId: 'saucepanTagsDropdown', buttonId: 'saucepanTagsBtn' },
-        { dropdownId: 'saucepanFandomsDropdown', buttonId: 'saucepanFandomsBtn' },
-        { dropdownId: 'saucepanFiltersDropdown', buttonId: 'saucepanFiltersBtn' },
-    ]);
-
-    // Eager-load the fandom vocabulary so the Fandoms dropdown opens populated
-    // immediately (like Tags), instead of showing "Loading fandoms…" on first open.
-    ensureSaucepanFandomsLoaded().then(() => renderSaucepanFandomsList());
-    updateFandomsButton();
+    // Eager-load the fandom vocabulary so the sheet's Fandoms open populated.
+    ensureSaucepanFandomsLoaded().then(() => view.refreshFilterSheet());
 
     ensureModalEventsAttached();
     debugLog('Saucepan view initialized');
@@ -2125,12 +1671,33 @@ class SaucepanBrowseView extends BrowseView {
         view = this;
     }
 
-    // -- Saved searches contract --
+    // -- Filter sheet and saved searches contract --
 
-    get supportsSavedSearches() { return true; }
+    get supportsFilterSheet() { return true; }
     getFilterState() { return getSaucepanFilterState(); }
     applyFilterState(state, opts) { return applySaucepanFilterState(state, opts); }
     getFeatureKeys() { return [...SAUCEPAN_FEATURE_KEYS]; }
+
+    getSheetSpec() {
+        return saucepanSheetSpec(this, {
+            signedIn,
+            discoveredTags: () => saucepanDiscoveredTags,
+            fandoms: () => _saucepanFandomList,
+            loadFandoms: () => { ensureSaucepanFandomsLoaded().then(() => this.refreshFilterSheet()); },
+        });
+    }
+
+    openFilterSheet() {
+        // who is signed in decides whether Creators shows; the sheet refreshes when the answer lands
+        ensureSaucepanMe();
+        super.openFilterSheet();
+    }
+
+    /** The result line's " · from “name”" follows the saved row. */
+    refreshSheetTop() {
+        super.refreshSheetTop();
+        refreshResultLine();
+    }
 
     // -- Library lookup contract --
 
@@ -2163,23 +1730,13 @@ class SaucepanBrowseView extends BrowseView {
     _getImageGridIds() { return ['saucepanGrid']; }
 
     get mobileFilterIds() {
-        return {
-            sort: 'saucepanSortSelect',
-            tags: 'saucepanTagsBtn',
-            fandoms: 'saucepanFandomsBtn',
-            filters: 'saucepanFiltersBtn',
-            nsfw: 'saucepanNsfwToggle',
-            refresh: 'saucepanRefreshBtn',
-        };
+        // Sort and filters are on the filter sheet; Refresh is pressed by the sheet's result line.
+        return { sort: null, tags: 'saucepanFiltersBtn', filters: null, nsfw: null, refresh: 'saucepanRefreshBtn' };
     }
 
     getSettingsConfig() {
         return {
-            browseSortOptions: [
-                { value: 'saucepan_new', label: 'New' },
-                { value: 'saucepan_trending', label: 'Trending' },
-                { value: 'saucepan_popular', label: 'Popular' },
-            ],
+            browseSortOptions: SAUCEPAN_SORT_OPTIONS.map(({ value, label }) => ({ value, label })),
             followingSortOptions: [],
             viewModes: [],
         };
@@ -2211,67 +1768,13 @@ class SaucepanBrowseView extends BrowseView {
     // -- Filter Bar --
 
     renderFilterBar() {
+        // Search, sort and every filter are on the sheet; the toolbar keeps the ways in and Refresh.
         return `
-            <!-- Sort -->
-            <div class="browse-sort-container">
-                <select id="saucepanSortSelect" class="glass-select" title="Sort order">
-                    ${buildSortOptionsHtml(saucepanSortMode)}
-                </select>
-            </div>
-
-            <!-- Tags -->
-            <div class="browse-tags-dropdown-container" style="position: relative;">
-                <button id="saucepanTagsBtn" class="glass-btn" title="Tag filters">
-                    <i class="fa-solid fa-tags"></i> <span id="saucepanTagsBtnLabel">Tags</span>
+            <div class="browse-more-filters">
+                <button id="saucepanFiltersBtn" class="glass-btn" title="Search, sort and filters">
+                    <i class="fa-solid fa-sliders"></i> <span id="saucepanFiltersBtnLabel">Filters</span>
                 </button>
-                <div id="saucepanTagsDropdown" class="dropdown-menu browse-tags-dropdown hidden">
-                    <div class="browse-tags-search-row">
-                        <input type="search" id="saucepanTagsSearchInput" placeholder="Search tags..." autocomplete="one-time-code">
-                        <button id="saucepanTagsClearBtn" class="glass-btn icon-only" title="Clear all tag filters">
-                            <i class="fa-solid fa-rotate-left"></i>
-                        </button>
-                    </div>
-                    <div class="browse-tags-list" id="saucepanTagsList"></div>
-                </div>
             </div>
-
-            <!-- Fandoms -->
-            <div class="browse-tags-dropdown-container" style="position: relative;">
-                <button id="saucepanFandomsBtn" class="glass-btn" title="Fandom (franchise) filters">
-                    <i class="fa-solid fa-masks-theater"></i> <span id="saucepanFandomsBtnLabel">Fandoms</span>
-                </button>
-                <div id="saucepanFandomsDropdown" class="dropdown-menu browse-tags-dropdown hidden">
-                    <div class="browse-tags-search-row">
-                        <input type="search" id="saucepanFandomsSearchInput" placeholder="Search fandoms..." autocomplete="one-time-code">
-                        <button id="saucepanFandomsClearBtn" class="glass-btn icon-only" title="Clear all fandom filters">
-                            <i class="fa-solid fa-rotate-left"></i>
-                        </button>
-                    </div>
-                    <div class="browse-tags-list" id="saucepanFandomsList"></div>
-                </div>
-            </div>
-
-            <!-- Filters -->
-            <div class="browse-more-filters" style="position: relative;">
-                <button id="saucepanFiltersBtn" class="glass-btn" title="Filter by character features">
-                    <i class="fa-solid fa-sliders"></i> <span>Features</span>
-                </button>
-                <div id="saucepanFiltersDropdown" class="dropdown-menu browse-features-dropdown hidden" style="width: 260px;">
-                    <div class="dropdown-section-title">Library:</div>
-                    <label class="filter-checkbox"><input type="checkbox" id="saucepanFilterHideOwned"> <i class="fa-solid fa-check"></i> Hide Owned Characters</label>
-                    <label class="filter-checkbox"><input type="checkbox" id="saucepanFilterHidePossible"> <i class="fa-solid fa-check" style="color: #f0a500;"></i> Hide Possible Matches</label>
-                    <div class="dropdown-section-title">Content:</div>
-                    <label class="filter-checkbox" title="Exclude gore, noncon, self-harm and other extreme-content tags (Saucepan's default content-warning list)"><input type="checkbox" id="saucepanHideExtreme"> <i class="fa-solid fa-triangle-exclamation" style="color: var(--cl-error-bright);"></i> Hide Extreme Content</label>
-                    <label class="filter-checkbox" title="Also list characters whose definition is locked by the creator; these can only be imported as incomplete cards"><input type="checkbox" id="saucepanShowLocked"> <i class="fa-solid fa-lock"></i> Show Locked Definitions</label>
-                    <label class="filter-checkbox" title="Only companions whose creator allows custom (unvetted) providers, which Character Library can capture"><input type="checkbox" id="saucepanCustomProvidersOnly"> <i class="fa-solid fa-plug"></i> Custom providers allowed</label>
-                </div>
-            </div>
-${this.renderSavedSearchesControl()}
-
-            <!-- NSFW toggle -->
-            <button id="saucepanNsfwToggle" class="glass-btn nsfw-toggle" title="Toggle NSFW content">
-                <i class="fa-solid fa-shield-halved"></i> <span>SFW Only</span>
-            </button>
 
             <!-- Refresh -->
             <button id="saucepanRefreshBtn" class="glass-btn icon-only" title="Refresh">
@@ -2285,6 +1788,7 @@ ${this.renderSavedSearchesControl()}
     renderView() {
         return `
             <div id="saucepanBrowseSection" class="browse-section">
+                ${this.renderSheetTopArea()}
                 <div class="browse-search-bar">
                     <div class="browse-search-input-wrapper">
                         <i class="fa-solid fa-search"></i>
@@ -2474,22 +1978,13 @@ ${this.renderSavedSearchesControl()}
     }
 
     applyDefaults(defaults) {
-        if (defaults?.sort) {
-            saucepanSortMode = SAUCEPAN_LEGACY_SORTS[defaults.sort] ?? defaults.sort;
-            const el = document.getElementById('saucepanSortSelect');
-            if (el) { el.value = saucepanSortMode; el._customSelect?.refresh?.(); }
-        }
-        if (defaults?.hideOwned) {
-            saucepanFilterHideOwned = true;
-            const el = document.getElementById('saucepanFilterHideOwned');
-            if (el) el.checked = true;
-        }
-        if (defaults?.hidePossible) {
-            saucepanFilterHidePossible = true;
-            const el = document.getElementById('saucepanFilterHidePossible');
-            if (el) el.checked = true;
-        }
-        updateFiltersButtonState();
+        const patch = {};
+        const sort = SAUCEPAN_LEGACY_SORTS[defaults?.sort] ?? defaults?.sort;
+        if (SAUCEPAN_SORTS.includes(sort)) patch.sort = sort;
+        if (defaults?.hideOwned) patch.hideOwned = true;
+        if (defaults?.hidePossible) patch.hidePossible = true;
+        saucepanState = normalizeSaucepanState({ ...saucepanState, ...patch }).state;
+        syncToolbar();
     }
 
     activate(container, options = {}) {
@@ -2507,19 +2002,20 @@ ${this.renderSavedSearchesControl()}
             saucepanCreatorName = '';
             _saucepanCreatorFullList = [];
             saucepanCreatorSortMode = 'chat_count';
-            saucepanSearchQuery = '';
-            saucepanSortMode = SAUCEPAN_DEFAULT_STATE.sort;
-            saucepanAppliedState = SAUCEPAN_DEFAULT_STATE;
-            saucepanActiveTags.clear();
-            saucepanExcludedTags.clear();
-            saucepanActiveFandoms.clear();
-            saucepanExcludedFandoms.clear();
+            saucepanLastTotal = null;
+            // a fresh search; Spicy and Content warnings as their settings left them
+            saucepanState = normalizeSaucepanState(contentSettings()).state;
         }
         super.activate(container, options);
 
         // After super.activate, so applyDefaults' sort is in effect before the request is built.
         delegatesInitialized = true;
         this.buildLocalLibraryLookup();
+        // The top area is wired once per DOM; this re-wires one rebuilt without domRecreated.
+        this._initSheetTop();
+        syncToolbar();
+        refreshResultLine();
+        ensureSaucepanMe();
         const grid = document.getElementById('saucepanGrid');
         if (saucepanCharacters.length === 0) {
             loadCharacters(false);

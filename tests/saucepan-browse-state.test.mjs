@@ -1,17 +1,38 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installBrowseEnv, recordingApi } from './helpers/browse-env.mjs';
+import { installBrowseEnv } from './helpers/browse-env.mjs';
 
 const env = installBrowseEnv({ browseSaved: { saucepan: { features: { showLocked: true } } } });
 await import('../modules/core-api.js');
 const api = await import('../modules/providers/saucepan/saucepan-api.js');
-const rec = recordingApi('/api/v1/search');
-api.setApiRequest(rec.fn);
-const { normalizeSaucepanState } = await import('../modules/providers/saucepan/saucepan-filter-state.js');
+
+// What Saucepan (through cl-helper) answers, per path; a test may replace any of these.
+const replies = {
+    search: () => ({ companions: [], total_count: 0 }),
+    me: () => ({}),
+    fandoms: () => [],
+};
+const rec = { calls: [] }; // the bodies POSTed to /api/v1/search
+api.setApiRequest(async (url, method = 'GET', body) => {
+    const u = String(url);
+    let data = {};
+    if (u.includes('/api/v1/search')) { rec.calls.push(body); data = replies.search(body); }
+    else if (u.includes('saucepan-me')) data = replies.me();
+    else if (u.includes('/api/v1/fandoms')) data = replies.fandoms();
+    return { ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) };
+});
+
+const { normalizeSaucepanState, SAUCEPAN_SORTS } = await import('../modules/providers/saucepan/saucepan-filter-state.js');
+const { SAUCEPAN_TAG_LIST } = await import('../modules/providers/saucepan/saucepan-tag-list.js');
 const view = (await import('../modules/providers/saucepan/saucepan-browse.js')).default;
 // As provider-registry.js does at registration
 view.provider = { id: 'saucepan', name: 'Saucepan' };
 const tick = () => new Promise(r => setTimeout(r, 30));
+const fresh = () => normalizeSaucepanState({}).state;
+const withUi = (state, ui = {}) => ({ ...state, _ui: ui });
+/** Every section, groups opened up, in screen order. */
+const flat = (sections) => sections.flatMap(s => s.type === 'group' ? [s, ...flat(s.sections)] : [s]);
+const sectionKeys = (sections) => flat(sections).flatMap(s => s.items ? s.items.map(i => i.key) : [s.key]).filter(Boolean);
 
 test('activate applies saved features before the first load', async () => {
     rec.calls.length = 0;
@@ -50,7 +71,7 @@ test('searchSaucepan posts a given body as is', async () => {
     assert.deepEqual(rec.calls[0], body);
 });
 
-test('the view sends the whole state, including filters it has no control for yet', async () => {
+test('the view sends the whole state, Any-of groups included', async () => {
     rec.calls.length = 0;
     view.applyFilterState({ sort: 'name_asc', must: { music: true }, anyTags: [['a', 'b']] }, { run: true });
     await tick();
@@ -63,4 +84,219 @@ test('the view sends the whole state, including filters it has no control for ye
 test('a legacy default sort from Settings is mapped', () => {
     view.applyDefaults({ sort: 'saucepan_popular' });
     assert.equal(view.getFilterState().sort, 'popular');
+});
+
+// ── The filter sheet ──
+
+test('Saucepan is a filter sheet source, its sections in the designed order', () => {
+    assert.equal(view.supportsFilterSheet, true);
+    const spec = view.getSheetSpec();
+    assert.equal(spec.defaultLine, 'New (Unfiltered) · open definitions');
+    const name = (s) => s.type === 'group' ? `group:${s.title}` : s.key ? `${s.type}:${s.key}` : s.type;
+    // signed out: no Creators
+    assert.deepEqual(spec.sections(fresh()).map(name), [
+        'search:query', 'select:sort', 'dateRange:posted', 'group:Content', 'group:Must have',
+        'select:groupChats', 'tagPicker', 'group:Fandoms', 'group:Character Library', 'saved',
+    ]);
+    const tags = flat(spec.sections(fresh())).find(s => s.type === 'tagPicker');
+    assert.deepEqual([tags.inc, tags.exc, tags.groups], ['tags', 'excludedTags', 'anyTags']);
+});
+
+test('the sort help line explains the two News', () => {
+    const sort = view.getSheetSpec().sections(fresh()).find(s => s.key === 'sort');
+    assert.deepEqual(sort.options.map(o => o.value), SAUCEPAN_SORTS);
+    assert.match(sort.help({ ...fresh(), sort: 'new' }), /New filters releases to reduce spam/);
+    assert.match(sort.help({ ...fresh(), sort: 'new_unfiltered' }), /Shows every new companion/);
+    assert.equal(sort.help({ ...fresh(), sort: 'popular' }), null);
+});
+
+test('the sheet holds every filter, wired to the state', () => {
+    const keys = sectionKeys(view.getSheetSpec().sections(fresh()));
+    for (const k of ['query', 'sort', 'posted', 'contentWarnings', 'nsfw', 'extraSpicy', 'must.portraits', 'must.collections',
+        'must.lorebooks', 'must.playbooks', 'must.music', 'must.scenarios', 'openDefinition', 'groupChats',
+        'matchAllFandoms', 'hideOwned', 'hidePossible', 'customProvidersOnly']) {
+        assert.ok(keys.includes(k), k);
+    }
+    const fandoms = flat(view.getSheetSpec().sections(fresh())).find(s => s.type === 'triList');
+    assert.equal(fandoms.rowsKey, 'fandoms');
+});
+
+test('signed out: no Creators section, and no creator_follow_filter is sent', async () => {
+    const spec = view.getSheetSpec();
+    assert.ok(!sectionKeys(spec.sections(fresh())).includes('creators'));
+    // the sheet's own reduce puts it back, too
+    assert.equal(spec.reduce(fresh(), { type: 'set', key: 'creators', value: 'following' }).creators, 'all');
+    rec.calls.length = 0;
+    view.applyFilterState({ creators: 'following' }, { run: true });
+    await tick();
+    assert.equal(rec.calls.length, 1);
+    assert.equal('creator_follow_filter' in rec.calls[0], false);
+    assert.equal(view.getFilterState().creators, 'all');
+});
+
+test('the sticky openDefinition feature applies before the first load', async () => {
+    const saved = env.store.get('browseSaved');
+    env.store.set('browseSaved', { saucepan: { features: { openDefinition: false, hideOwned: true } } });
+    try {
+        rec.calls.length = 0;
+        view.activate(env.fakeEl(), { domRecreated: true });
+        await tick();
+        assert.equal(rec.calls.length, 1);
+        assert.equal(rec.calls[0].open_definition_only, false);
+        assert.equal(view.getFilterState().hideOwned, true);
+    } finally {
+        env.store.set('browseSaved', saved);
+    }
+});
+
+test('tag rows: Saucepan’s list in its order, 8 at a time, no counts', () => {
+    const spec = view.getSheetSpec();
+    const st = withUi(fresh());
+    const first = spec.lookups(st);
+    assert.deepEqual(first.tags.map(r => r.slug), SAUCEPAN_TAG_LIST.slice(0, 8).map(t => t.slug));
+    assert.equal(first.tags[0].label, SAUCEPAN_TAG_LIST[0].label);
+    assert.equal(first.tags[0].count, null);
+    assert.equal(first.tagsMore, 'Load more tags');
+    spec.onMore('tags');
+    assert.equal(spec.lookups(st).tags.length, 16);
+});
+
+test('tag rows: typed text matches the label or the slug; a new word starts at 8 again', () => {
+    const spec = view.getSheetSpec();
+    const rows = spec.lookups(withUi(fresh(), { text: { tags: 'lesbian' } })).tags;
+    assert.ok(rows.some(r => r.slug === 'wlw' && r.label === SAUCEPAN_TAG_LIST.find(t => t.slug === 'wlw').label), JSON.stringify(rows));
+    assert.ok(rows.every(r => /lesbian/i.test(r.label) || r.slug.includes('lesbian')));
+    // slug words, typed with spaces, and a leading minus
+    assert.ok(spec.lookups(withUi(fresh(), { text: { tags: '-slow burn' } })).tags.some(r => r.slug === 'slow_burn'));
+    const a = withUi(fresh(), { text: { tags: 'a' } });
+    spec.lookups(a);
+    spec.onMore('tags');
+    assert.equal(spec.lookups(a).tags.length, 16);
+    assert.equal(spec.lookups(a).tagsMore, 'Load more matches');
+    assert.equal(spec.lookups(withUi(fresh(), { text: { tags: 'e' } })).tags.length, 8);
+    // the row knows where the tag sits
+    assert.equal(spec.lookups(withUi({ ...fresh(), excludedTags: ['wlw'] }, { text: { tags: 'lesbian' } }))
+        .tags.find(r => r.slug === 'wlw').place, 'exc');
+});
+
+test('tag rows include tags seen in results, named from the slug', async () => {
+    replies.search = () => ({ companions: [{ id: 'c1', name: 'X', tags: ['brand_new_tag'] }], total_count: 1 });
+    try {
+        view.applyFilterState({ query: 'seen tags' }, { run: true });
+        await tick();
+        const rows = view.getSheetSpec().lookups(withUi(fresh(), { text: { tags: 'brand new' } })).tags;
+        assert.deepEqual(rows.map(r => [r.slug, r.label]), [['brand_new_tag', 'brand new tag']]);
+    } finally {
+        replies.search = () => ({ companions: [], total_count: 0 });
+    }
+});
+
+test('or-with targets and chips use the site’s tag names', () => {
+    const spec = view.getSheetSpec();
+    const st = { ...fresh(), tags: ['wlw'], fandoms: [] };
+    const wlw = SAUCEPAN_TAG_LIST.find(t => t.slug === 'wlw').label;
+    assert.deepEqual(spec.lookups(withUi(st)).tagTargets('mlm').map(t => t.label), [wlw]);
+    assert.equal(spec.chips(st).find(c => c.id === 'tag:wlw').label, `+ ${wlw}`);
+    assert.equal(spec.chips({ ...fresh(), tags: ['not_a_listed_tag'] }).find(c => c.id === 'tag:not_a_listed_tag').label, '+ not a listed tag');
+});
+
+test('fandoms: rows from Saucepan’s list, filtered; a chip ✕ removes; chips show names', async () => {
+    replies.fandoms = () => [
+        { id: 'bg3', display_name: "Baldur's Gate 3" },
+        { id: 'ow', display_name: 'Overwatch', search_terms: 'blizzard' },
+        { id: 'hk', display_name: 'Hollow Knight' },
+    ];
+    const spec = view.getSheetSpec();
+    const st = { ...fresh(), fandoms: ['bg3'], excludedFandoms: ['ow'] };
+    spec.lookups(withUi(st)); // asks for the list if it isn't here yet
+    await tick();
+    const all = spec.lookups(withUi(st));
+    assert.deepEqual(all.fandoms.map(r => [r.value, r.label, r.state]),
+        [['bg3', "Baldur's Gate 3", 'inc'], ['hk', 'Hollow Knight', undefined], ['ow', 'Overwatch', 'exc']]);
+    assert.deepEqual(spec.lookups(withUi(st, { text: { fandoms: 'BLIZZ' } })).fandoms.map(r => r.value), ['ow']);
+    // chips cover every choice, whatever the rows show, and their ✕ removes
+    assert.deepEqual(spec.lookups(withUi(st, { text: { fandoms: 'hollow' } })).chosen.fandoms, [
+        { key: 'fandoms:remove', value: 'bg3', label: "Baldur's Gate 3", state: 'inc' },
+        { key: 'fandoms:remove', value: 'ow', label: 'Overwatch', state: 'exc' },
+    ]);
+    const after = spec.reduce(withUi(st), { type: 'toggle', key: 'fandoms:remove', value: 'ow' });
+    assert.deepEqual([after.fandoms, after.excludedFandoms], [['bg3'], []]);
+    // a row cycles include → exclude → off
+    const cycled = spec.reduce(withUi(st), { type: 'toggle', key: 'fandoms', value: 'bg3' });
+    assert.deepEqual([cycled.fandoms, cycled.excludedFandoms], [[], ['ow', 'bg3']]);
+    const labels = spec.chips(st).map(c => c.label);
+    assert.ok(labels.includes("+ Baldur's Gate 3") && labels.includes('− Overwatch'), labels.join(' | '));
+});
+
+test('Spicy and Content warnings are kept in the existing settings', () => {
+    view.applyFilterState({ ...fresh(), nsfw: true, contentWarnings: false }, { run: false });
+    assert.equal(env.store.get('saucepanNsfw'), true);
+    assert.equal(env.store.get('saucepanHideExtreme'), true);
+    view.applyFilterState(fresh(), { run: false });
+    assert.equal(env.store.get('saucepanNsfw'), false);
+    assert.equal(env.store.get('saucepanHideExtreme'), false);
+});
+
+test('a Character Library switch re-shows the grid without asking Saucepan again', async () => {
+    view.applyFilterState(fresh(), { run: true });
+    await tick();
+    rec.calls.length = 0;
+    view.applyFilterState({ ...fresh(), hideOwned: true }, { run: true });
+    await tick();
+    assert.equal(rec.calls.length, 0);
+    view.applyFilterState({ ...fresh(), hideOwned: true, nsfw: true }, { run: true });
+    await tick();
+    assert.equal(rec.calls.length, 1);
+});
+
+test('the result line shows Saucepan’s total for the search that ran', async () => {
+    const line = env.fakeEl();
+    env.elements.set('saucepanResultLine', line);
+    try {
+        replies.search = () => ({ companions: [], total_count: 1234 });
+        view.applyFilterState({ ...fresh(), query: 'result line' }, { run: true });
+        await tick();
+        assert.equal(line.textContent, '1,234 companions');
+        replies.search = () => ({ companions: [], total_count: 1 });
+        view.applyFilterState({ ...fresh(), query: 'one' }, { run: true });
+        await tick();
+        assert.equal(line.textContent, '1 companion');
+    } finally {
+        replies.search = () => ({ companions: [], total_count: 0 });
+        env.elements.delete('saucepanResultLine');
+    }
+});
+
+test('the footer has no live count', () => {
+    assert.equal(view.getSheetSpec().countText, undefined);
+});
+
+test('the toolbar keeps Filters and Refresh; the old dropdowns and the NSFW button are gone', () => {
+    const bar = view.renderFilterBar();
+    for (const id of ['saucepanFiltersBtn', 'saucepanRefreshBtn']) assert.match(bar, new RegExp(`id="${id}"`));
+    for (const id of ['saucepanTagsBtn', 'saucepanFandomsBtn', 'saucepanFiltersDropdown', 'saucepanNsfwToggle', 'saucepanSortSelect']) {
+        assert.doesNotMatch(bar, new RegExp(`id="${id}"`), id);
+    }
+    assert.equal(view.mobileFilterIds.refresh, 'saucepanRefreshBtn');
+    const page = view.renderView();
+    assert.ok(page.indexOf('id="saucepanSheetTop"') < page.indexOf('id="saucepanSearchInput"'));
+    for (const id of ['saucepanCreatorBanner', 'saucepanCreatorSearchInput', 'saucepanPolicyNote']) assert.match(page, new RegExp(`id="${id}"`));
+});
+
+test('Settings > Online offers the 15 sorts', () => {
+    assert.deepEqual(view.getSettingsConfig().browseSortOptions.map(o => o.value), SAUCEPAN_SORTS);
+});
+
+// Last: once a user is known the session keeps it.
+test('signed in: Creators shows and is sent', async () => {
+    replies.me = () => ({ id: 'u1', handle: 'me' });
+    view.activate(env.fakeEl(), {});
+    await tick();
+    const spec = view.getSheetSpec();
+    const creators = spec.sections(fresh()).find(s => s.key === 'creators');
+    assert.deepEqual(creators?.options.map(o => o.value), ['all', 'following', 'not_following']);
+    rec.calls.length = 0;
+    view.applyFilterState({ ...fresh(), creators: 'following' }, { run: true });
+    await tick();
+    assert.equal(rec.calls[0].creator_follow_filter, 'following');
 });

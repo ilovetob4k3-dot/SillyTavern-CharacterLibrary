@@ -192,9 +192,17 @@ function postedText({ preset, from, to }) {
     return b ? `Posted until ${b}` : null;
 }
 
-/** One chip per difference from the defaults. A patch holds whole values: it is not deep-merged. @returns {Chip[]} */
-export function saucepanChips(state) {
+/**
+ * One chip per difference from the defaults. A patch holds whole values: it is not deep-merged.
+ * @param {object} state
+ * @param {{tagLabel?: (slug: string) => string|undefined, fandomLabel?: (id: string) => string|undefined}} [names]
+ *   the site's names for tags and fandoms; without one (or for a value it doesn't know) the slug or id shows
+ * @returns {Chip[]}
+ */
+export function saucepanChips(state, { tagLabel, fandomLabel } = {}) {
     const s = normalizeSaucepanState(state).state;
+    const tag = (slug) => tagLabel?.(slug) || slug;
+    const fandom = (id) => fandomLabel?.(id) || id;
     const chips = [];
     const add = (id, label, patch, tone = 'neutral') => chips.push({ id, label, tone, patch });
     const without = (key, value) => ({ [key]: s[key].filter(v => v !== value) });
@@ -203,11 +211,11 @@ export function saucepanChips(state) {
     };
 
     if (s.query) add('query', `“${s.query}”`, { query: '' });
-    for (const t of s.tags) add(`tag:${t}`, `+ ${t}`, without('tags', t), 'include');
-    s.anyTags.forEach((g, i) => add(`group:${i}`, `Any of ${g.join(' or ')}`, { anyTags: s.anyTags.filter((_, n) => n !== i) }, 'include'));
-    for (const t of s.excludedTags) add(`excludedTag:${t}`, `− ${t}`, without('excludedTags', t), 'exclude');
-    for (const f of s.fandoms) add(`fandom:${f}`, `+ ${f}`, without('fandoms', f), 'include');
-    for (const f of s.excludedFandoms) add(`excludedFandom:${f}`, `− ${f}`, without('excludedFandoms', f), 'exclude');
+    for (const t of s.tags) add(`tag:${t}`, `+ ${tag(t)}`, without('tags', t), 'include');
+    s.anyTags.forEach((g, i) => add(`group:${i}`, `Any of ${g.map(tag).join(' or ')}`, { anyTags: s.anyTags.filter((_, n) => n !== i) }, 'include'));
+    for (const t of s.excludedTags) add(`excludedTag:${t}`, `− ${tag(t)}`, without('excludedTags', t), 'exclude');
+    for (const f of s.fandoms) add(`fandom:${f}`, `+ ${fandom(f)}`, without('fandoms', f), 'include');
+    for (const f of s.excludedFandoms) add(`excludedFandom:${f}`, `− ${fandom(f)}`, without('excludedFandoms', f), 'exclude');
     flag('matchAllFandoms', 'Match all fandoms');
     const posted = postedText(s.posted);
     if (posted) add('posted', posted, { posted: { ...SAUCEPAN_DEFAULT_STATE.posted } });

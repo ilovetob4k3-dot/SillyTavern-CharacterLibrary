@@ -261,3 +261,16 @@ test('unknown actions change nothing', () => {
     assert.equal(act(s, { type: 'author', op: 'toggle' }), s);
     assert.equal(act(s, { type: 'toggle', key: 'fandoms' }), s);
 });
+
+test('chips can name tags and fandoms; without names they show slugs and ids', () => {
+    const state = make({ tags: ['wlw'], anyTags: [['elf', 'orc']], excludedTags: ['gore'], fandoms: ['bg3'], excludedFandoms: ['ow'] });
+    const names = {
+        tagLabel: (slug) => slug.toUpperCase(),
+        fandomLabel: (id) => ({ bg3: "Baldur's Gate 3", ow: 'Overwatch' })[id],
+    };
+    assert.deepEqual(saucepanChips(state, names).slice(0, 5).map(c => c.label),
+        ['+ WLW', 'Any of ELF or ORC', '− GORE', "+ Baldur's Gate 3", '− Overwatch']);
+    assert.deepEqual(saucepanChips(state).slice(0, 5).map(c => c.label), ['+ wlw', 'Any of elf or orc', '− gore', '+ bg3', '− ow']);
+    // a resolver with no name for a value falls back to it
+    assert.equal(saucepanChips(make({ fandoms: ['x'] }), { fandomLabel: () => undefined })[0].label, '+ x');
+});
