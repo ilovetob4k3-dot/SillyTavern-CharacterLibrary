@@ -7,6 +7,8 @@
 // CL's shared fetchWithProxy is not used: one blocked request there marks the whole site as needing
 // SillyTavern's proxy for the rest of the session, which breaks cardex when that proxy is off.
 import { readJsonClassified, proxyEncode } from '../provider-utils.js';
+// cardex-filters.js imports from here too, so its exports are used only inside functions
+import { normalizeCardexState, cardexParams as stateParams } from './cardex-filters.js';
 
 export const CARDEX_SITE = 'https://cardex.zip';
 const API = `${CARDEX_SITE}/api/v1`;
@@ -64,6 +66,8 @@ export const CARDEX_NSFW = Object.freeze([
 // cardex refuses pages past 417 (24 a page, so about ten thousand results)
 export const CARDEX_PAGE_SIZE = 24;
 const CARDEX_MAX_PAGE = 417;
+const CARDEX_MAX_SEMANTIC_PAGE = 10;
+const LOOKUP_LIMIT = 50;
 
 /** A search with nothing set: what a fresh view and "Clear filters" start from. */
 export function emptyCardexSearch() {
@@ -144,6 +148,7 @@ export function encodeValue(v) {
     return encodeURIComponent(v).replace(/%2C/gi, ',').replace(/%7C/gi, '|');
 }
 
+// The v1 builder: requests are now built by cardex-filters.js; this goes with the v1 view.
 function cardexParams(search, page) {
     const s = normalizeCardexSearch(search);
     const p = {};
@@ -167,9 +172,9 @@ function cardexParams(search, page) {
     return Object.keys(p).sort().map(k => `${encodeURIComponent(k)}=${encodeValue(p[k])}`).join('&');
 }
 
-/** The same search on the website, for "Open on cardex" and for sharing. */
+/** The same search on the website, for "Open on cardex" and for sharing. Takes a v2 state or a v1 search. */
 export function cardexSearchPageUrl(search) {
-    const qs = cardexParams(search, 1);
+    const qs = stateParams(normalizeCardexState(search).state, 1);
     return `${CARDEX_SITE}/search${qs ? `?${qs}` : ''}`;
 }
 
@@ -198,7 +203,7 @@ export function cardexOriginOf(value) {
 
 /**
  * A search result as the browse view reads it; null without a slug.
- * @returns {{id: string, slug: string, name: string, author: string, authorSource: string, tags: string[], tagline: string, nsfw: boolean, kind: string, tokens: number|null, popularity: number|null, thumb: string|null, image: string|null, updatedAt: string|null}|null}
+ * @returns {{id: string, slug: string, name: string, author: string, authorSource: string, authorHandle: string, tags: string[], tagline: string, nsfw: boolean, kind: string, tokens: number|null, popularity: number|null, thumb: string|null, image: string|null, updatedAt: string|null}|null}
  */
 export function normalizeCardexItem(raw) {
     const slug = cardexSlugOf(raw?.slug);
@@ -208,6 +213,7 @@ export function normalizeCardexItem(raw) {
         slug,
         name: String(raw.name ?? '').trim(),
         author: String(raw.creator?.name ?? '').trim(),
+        authorHandle: raw.creator?.handle ?? '',
         authorSource: String(raw.creator?.source ?? ''),
         tags: Array.isArray(raw.tags) ? raw.tags.map(t => String(t ?? '').trim()).filter(Boolean) : [],
         tagline: typeof raw.tagline === 'string' ? raw.tagline : '',
@@ -268,19 +274,81 @@ async function cardexFetch(url, { signal = null } = {}) {
 }
 
 /**
- * One page of results.
+ * One page of results, for a v2 state or a v1 search.
  * @returns {Promise<{rows: Object[], hasMore: boolean, unknownTags: string[]}>}
  */
 export async function searchCardex(search, page = 1, { signal = null } = {}) {
-    const qs = cardexParams(search, page);
+    const state = normalizeCardexState(search).state;
+    const qs = stateParams(state, page);
+    // semantic search (which needs words) stops far earlier, and a later page would repeat the last
+    const maxPage = state.mode === 'semantic' && state.q ? CARDEX_MAX_SEMANTIC_PAGE : CARDEX_MAX_PAGE;
     const resp = await cardexFetch(`${API}/search${qs ? `?${qs}` : ''}`, { signal });
     const body = await readJsonClassified(resp);
     const items = Array.isArray(body?.items) ? body.items : [];
     return {
         rows: items.map(normalizeCardexItem).filter(Boolean),
-        hasMore: body?.has_more === true && page < CARDEX_MAX_PAGE,
+        hasMore: body?.has_more === true && page < maxPage,
         unknownTags: Array.isArray(body?.unknown_tags) ? body.unknown_tags.map(String) : [],
     };
+}
+
+async function fetchJson(path, signal) {
+    const resp = await cardexFetch(`${API}${path}`, { signal });
+    return readJsonClassified(resp);
+}
+
+function lookupQuery(q, cursor) {
+    const parts = [];
+    if (q) parts.push(`q=${encodeURIComponent(q)}`);
+    parts.push(`limit=${LOOKUP_LIMIT}`);
+    if (cursor) parts.push(`cursor=${encodeURIComponent(cursor)}`);
+    return parts.join('&');
+}
+
+/**
+ * Tags matching `q`, or without it the most-used tags. Pass `next` back as `cursor` for more.
+ * `matched` is the alias that matched, when the tag was found through one.
+ * @returns {Promise<{tags: {slug: string, label: string, count: number, matched: string|null}[], next: string|number|null}>}
+ */
+export async function fetchCardexTags({ q = '', cursor = null, signal = null } = {}) {
+    const text = String(q ?? '').trim();
+    // the most-used list takes no cursor, only a page number (200 a page)
+    const path = text ? `/tags?${lookupQuery(text, cursor)}` : `/tags${cursor > 1 ? `?page=${cursor}` : ''}`;
+    const body = await fetchJson(path, signal);
+    const tags = (Array.isArray(body?.tags) ? body.tags : []).filter(t => t?.slug).map(t => ({
+        slug: String(t.slug),
+        label: String(t.label ?? t.slug),
+        count: Number(t.card_count) || 0,
+        matched: t.via_alias && t.matched_label ? String(t.matched_label) : null,
+    }));
+    let next = body?.next ?? null;
+    if (!text) next = body?.page < body?.pages ? body.page + 1 : null;
+    return { tags, next };
+}
+
+/**
+ * Authors matching `q`, or without it those with the most cards. Pass `next` back as `cursor` for more.
+ * @returns {Promise<{authors: {id: string, name: string, source: string, count: number}[], next: string|null}>}
+ */
+export async function fetchCardexAuthors({ q = '', cursor = null, signal = null } = {}) {
+    const body = await fetchJson(`/search/authors?${lookupQuery(String(q ?? '').trim(), cursor)}`, signal);
+    const authors = (Array.isArray(body?.authors) ? body.authors : []).filter(a => a?.source && a?.handle).map(a => ({
+        id: `${a.source}/${a.handle}`,
+        name: String(a.display_name || a.handle),
+        source: String(a.source),
+        count: Number(a.card_count) || 0,
+    }));
+    return { authors, next: body?.next ?? null };
+}
+
+/**
+ * How many results a search has; `capped` means cardex stopped counting there.
+ * @returns {Promise<{total: number|null, capped: boolean}>}
+ */
+export async function fetchCardexCount(state, { signal = null } = {}) {
+    const qs = stateParams(normalizeCardexState(state).state, 1); // page 1 writes no `page`
+    const body = await fetchJson(`/search/count${qs ? `?${qs}` : ''}`, signal);
+    return { total: Number.isFinite(body?.total) ? body.total : null, capped: body?.capped === true };
 }
 
 /**
