@@ -48,7 +48,6 @@ export const CARDEX_SORTS = Object.freeze([
     { value: 'tokens_desc', label: 'Most Tokens' },
     { value: 'tokens_asc', label: 'Fewest Tokens' },
 ]);
-const SORT_VALUES = new Set(CARDEX_SORTS.map(s => s.value));
 
 export const CARDEX_KINDS = Object.freeze([
     { value: 'both', label: 'Characters & lorebooks' },
@@ -69,107 +68,14 @@ const CARDEX_MAX_PAGE = 417;
 const CARDEX_MAX_SEMANTIC_PAGE = 10;
 const LOOKUP_LIMIT = 50;
 
-/** A search with nothing set: what a fresh view and "Clear filters" start from. */
-export function emptyCardexSearch() {
-    return {
-        q: '',
-        sort: 'newest',
-        tags: [],
-        anyTags: [],     // groups: [['knight','soldier'], ['elf','fairy']] = (knight OR soldier) AND (elf OR fairy)
-        notTags: [],
-        source: [],
-        notSource: [],
-        nsfw: 'include',
-        kind: 'both',
-        minTokens: null,
-        maxTokens: null,
-        excludeForks: false,
-        author: '',
-    };
-}
-
 // a tag as cardex keys it: lowercase, spaces as hyphens
 export function cardexTagSlug(text) {
     return String(text ?? '').trim().toLowerCase().replace(/\s+/g, '-');
 }
 
-/** "female, oc" -> ['female', 'oc'] */
-export function parseTagList(text) {
-    return [...new Set(String(text ?? '').split(',').map(cardexTagSlug).filter(Boolean))];
-}
-
-/** "knight|soldier, elf|fairy" -> [['knight','soldier'], ['elf','fairy']] */
-export function parseTagGroups(text) {
-    return String(text ?? '').split(',')
-        .map(group => [...new Set(group.split('|').map(cardexTagSlug).filter(Boolean))])
-        .filter(group => group.length > 0);
-}
-
-export function tagListText(tags) { return (tags || []).join(', '); }
-export function tagGroupsText(groups) { return (groups || []).map(g => g.join('|')).join(', '); }
-
-function finiteToken(v) {
-    const n = Number(v);
-    return v === '' || v == null || !Number.isFinite(n) || n < 0 ? null : Math.floor(n);
-}
-
-/** A stored or typed search made safe: unknown keys dropped, every field its expected shape. */
-export function normalizeCardexSearch(raw) {
-    const s = { ...emptyCardexSearch(), ...(raw && typeof raw === 'object' ? raw : {}) };
-    const list = (v) => Array.isArray(v) ? [...new Set(v.map(cardexTagSlug).filter(Boolean))] : [];
-    return {
-        q: String(s.q ?? '').slice(0, 500),
-        sort: SORT_VALUES.has(s.sort) ? s.sort : 'newest',
-        tags: list(s.tags),
-        anyTags: Array.isArray(s.anyTags) ? s.anyTags.map(list).filter(g => g.length) : [],
-        notTags: list(s.notTags),
-        source: Array.isArray(s.source) ? s.source.filter(v => SOURCE_VALUES.has(v)) : [],
-        notSource: Array.isArray(s.notSource) ? s.notSource.filter(v => SOURCE_VALUES.has(v)) : [],
-        nsfw: CARDEX_NSFW.some(n => n.value === s.nsfw) ? s.nsfw : 'include',
-        kind: CARDEX_KINDS.some(k => k.value === s.kind) ? s.kind : 'both',
-        minTokens: finiteToken(s.minTokens),
-        maxTokens: finiteToken(s.maxTokens),
-        excludeForks: s.excludeForks === true,
-        author: String(s.author ?? '').trim().slice(0, 200),
-    };
-}
-
-/** How many filters (beyond the text and the sort) a search sets: the Filters button's badge. */
-export function countCardexFilters(search) {
-    const s = normalizeCardexSearch(search);
-    return [
-        s.tags.length, s.anyTags.length, s.notTags.length, s.source.length, s.notSource.length,
-        s.nsfw !== 'include', s.kind !== 'both', s.minTokens != null, s.maxTokens != null, s.excludeForks, !!s.author,
-    ].filter(Boolean).length;
-}
-
 // cardex's own query-string writer: keys sorted, lists joined by ",", any-of groups by "|"
 export function encodeValue(v) {
     return encodeURIComponent(v).replace(/%2C/gi, ',').replace(/%7C/gi, '|');
-}
-
-// The v1 builder: requests are now built by cardex-filters.js; this goes with the v1 view.
-function cardexParams(search, page) {
-    const s = normalizeCardexSearch(search);
-    const p = {};
-    if (s.q) p.q = s.q;
-    if (s.author) p.author = s.author;
-    if (s.tags.length) p.tags = [...s.tags].sort().slice(0, 20).join(',');
-    if (s.anyTags.length) p.any_tags = s.anyTags.map(g => g.join('|')).join(',');
-    if (s.notTags.length) p.not_tags = s.notTags.join(',');
-    if (s.source.length && s.source.length < SOURCE_VALUES.size) p.source = s.source.join(',');
-    if (s.notSource.length) p.not_source = s.notSource.join(',');
-    if (s.nsfw !== 'include') p.nsfw = s.nsfw;
-    if (s.kind !== 'both') p.kind = s.kind;
-    let [min, max] = [s.minTokens, s.maxTokens];
-    if (min != null && max != null && min > max) [min, max] = [max, min];
-    if (min != null) p.min_tokens = String(min);
-    if (max != null) p.max_tokens = String(max);
-    if (s.excludeForks) p.exclude_forks = 'true';
-    // relevance only means something with words to rank by
-    p.sort = s.sort === 'relevance' && !s.q ? 'newest' : s.sort;
-    if (page > 1) p.page = String(Math.min(page, CARDEX_MAX_PAGE));
-    return Object.keys(p).sort().map(k => `${encodeURIComponent(k)}=${encodeValue(p[k])}`).join('&');
 }
 
 /** The same search on the website, for "Open on cardex" and for sharing. Takes a v2 state or a v1 search. */

@@ -8,13 +8,43 @@ const env = installBrowseEnv({
     cardexRestoreLast: false,
 });
 const requests = [];
-globalThis.fetch = async (url) => {
-    requests.push(String(url));
-    return { ok: true, status: 200, json: async () => ({ results: [], items: [], total: 0 }), text: async () => '{}' };
+const toasts = [];
+globalThis.showToast = (message) => toasts.push(String(message));
+
+// What cardex answers, per endpoint; a test may replace any of these.
+const replies = {
+    tags: () => ({ tags: [], next: null }),
+    authors: () => ({ authors: [], next: null }),
+    count: () => ({ total: 0, capped: false }),
+    search: () => ({ items: [], has_more: false }),
 };
+// A held request waits until its release is called, to answer out of order.
+const gates = [];
+function hold(match) {
+    let release;
+    const promise = new Promise(r => { release = r; });
+    gates.push({ match, promise });
+    return release;
+}
+function answer(url) {
+    if (url.includes('/search/count')) return replies.count(url);
+    if (url.includes('/search/authors')) return replies.authors(url);
+    if (url.includes('/tags')) return replies.tags(url);
+    return replies.search(url);
+}
+globalThis.fetch = async (url) => {
+    const u = String(url);
+    requests.push(u);
+    const at = gates.findIndex(g => g.match(u));
+    if (at >= 0) await gates.splice(at, 1)[0].promise;
+    const body = answer(u);
+    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+};
+
 await import('../modules/core-api.js');
-const { listSearches } = await import('../modules/providers/saved-browse-state.js');
-const { normalizeCardexSearch } = await import('../modules/providers/cardex/cardex-api.js');
+const { listSearches, saveSearch } = await import('../modules/providers/saved-browse-state.js');
+const { normalizeCardexState } = await import('../modules/providers/cardex/cardex-filters.js');
+const { cardexSheetTiming } = await import('../modules/providers/cardex/cardex-sheet.js');
 const { CARDEX_ID } = await import('../modules/providers/cardex/cardex-provider.js');
 const cardexProvider = (await import('../modules/providers/cardex/cardex-provider.js')).default;
 const view = (await import('../modules/providers/cardex/cardex-browse.js')).default;
@@ -22,6 +52,16 @@ const view = (await import('../modules/providers/cardex/cardex-browse.js')).defa
 view.provider = cardexProvider;
 const store = { get: (k) => env.store.get(k), set: (k, v) => env.store.set(k, v) };
 const tick = () => new Promise(r => setTimeout(r, 30));
+cardexSheetTiming.lookupMs = 0;
+cardexSheetTiming.countMs = 0;
+
+const searches = () => requests.filter(u => /\/api\/v1\/search(\?|$)/.test(u));
+const lastSearch = () => searches().at(-1);
+const fresh = () => normalizeCardexState({}).state;
+const withUi = (state, ui = {}) => ({ ...state, _ui: ui });
+const noUi = ({ _ui, ...state }) => state;
+/** Every section, groups opened up, in screen order. */
+const flat = (sections) => sections.flatMap(s => s.type === 'group' ? [s, ...flat(s.sections)] : [s]);
 
 test('old presets appear in the Saved list and features apply before the first load', async () => {
     view.activate(env.fakeEl(), { domRecreated: true });
@@ -32,24 +72,285 @@ test('old presets appear in the Saved list and features apply before the first l
     const st = view.getFilterState();
     assert.equal(st.excludeForks, true);
     assert.equal(st.hideOwned, true);
-    assert.equal(requests.length, 1);
-    assert.equal(view.getSearchModes && view.renderSavedSearchesControl().includes('id="cardexzipSavedBtn"'), true);
+    assert.equal(searches().length, 1);
+    assert.match(lastSearch(), /exclude_forks=true/);
+    // the sheet's top area replaces the old Saved button
+    assert.equal(view.renderSavedSearchesControl(), '');
+    assert.match(view.renderSheetTopArea(), /id="cardexzipSheetTop"/);
+});
+
+test('cardex is a filter sheet source', () => {
+    assert.equal(view.supportsFilterSheet, true);
+    const spec = view.getSheetSpec();
+    assert.equal(spec.defaultLine, 'Newest added · all cards');
+    assert.deepEqual(spec.sections(fresh()).map(s => s.type === 'group' ? `group:${s.title}` : s.type), [
+        'search', 'segmented', 'group:Search in', 'select', 'tagPicker', 'authorPicker',
+        'group:Filters', 'group:Cards', 'group:Character Library', 'saved',
+    ]);
 });
 
 test('state round trip', () => {
-    const x = { ...normalizeCardexSearch({ q: 'elf', sort: 'newest', tags: ['knight'], excludeForks: true }), hideOwned: true, hidePossible: false };
-    view.applyFilterState(x, { run: false });
+    const x = { ...normalizeCardexState({ q: 'elf', sort: 'newest', tags: ['knight'], excludeForks: true }).state, hideOwned: true, hidePossible: false };
+    assert.deepEqual(view.applyFilterState(x, { run: false }), []);
     assert.deepEqual(view.getFilterState(), x);
     assert.deepEqual(view.getFeatureKeys(), ['hideOwned', 'hidePossible', 'excludeForks']);
 });
 
-test('typed but not yet run text is part of the saved state', () => {
-    const input = env.fakeEl();
-    input.value = '  knight ';
-    env.elements.set('cdxSearchInput', input);
+test('a v1 saved state loads, saying what it dropped', async () => {
+    const dropped = view.applyFilterState({ q: 'wlw', tags: ['omegaverse'], author: 'Bob' }, { run: true });
+    await tick();
+    assert.deepEqual(dropped, ['author']);
+    assert.match(lastSearch(), /[?&]q=wlw(&|$)/);
+    assert.match(lastSearch(), /[?&]tags=omegaverse(&|$)/);
+    assert.doesNotMatch(lastSearch(), /author/);
+});
+
+test('a v1 saved search tells what it dropped once per name', async () => {
+    saveSearch(store, CARDEX_ID, 'old one', { q: 'elf', author: 'Bob' });
+    toasts.length = 0;
+    view.runSavedSearch('old one');
+    view.runSavedSearch('old one');
+    await tick();
+    const told = toasts.filter(t => t.includes('old one') && /author/i.test(t));
+    assert.equal(told.length, 1);
+    assert.match(lastSearch(), /[?&]q=elf(&|$)/);
+});
+
+test('rememberLast keeps the v2 state, and a v1 last search still starts', async () => {
+    view.applyFilterState({ ...fresh(), q: 'witch', authors: ['chub/abc'] }, { run: true });
+    await tick();
+    const last = env.store.get('cardexLastSearch');
+    assert.deepEqual(last.authors, ['chub/abc']);
+    assert.equal(last.q, 'witch');
+
+    env.store.set('cardexRestoreLast', true);
+    env.store.set('cardexLastSearch', { q: 'dragon', author: 'chub/xyz', tags: ['scaly'] });
     try {
-        assert.equal(view.getFilterState().q, 'knight');
+        view.deactivate();
+        view.activate(env.fakeEl(), { domRecreated: true });
+        await tick();
+        const st = view.getFilterState();
+        assert.equal(st.q, 'dragon');
+        assert.deepEqual(st.authors, ['chub/xyz']);
+        assert.deepEqual(st.tags, ['scaly']);
     } finally {
-        env.elements.delete('cdxSearchInput');
+        env.store.set('cardexRestoreLast', false);
     }
+});
+
+test('cardex hides short cards unless the default chip is removed', async () => {
+    view.applyFilterState(fresh(), { run: true });
+    await tick();
+    assert.doesNotMatch(lastSearch(), /min_tokens/);
+    const chip = view.getSheetSpec().chips(view.getFilterState()).find(c => c.label === 'Under 300 tokens hidden (default)');
+    assert.ok(chip);
+    view._removeChip(chip.id);
+    await tick();
+    assert.match(lastSearch(), /[?&]min_tokens=0(&|$)/);
+});
+
+test('a tag added in the sheet is searched once the sheet commits', async () => {
+    view.applyFilterState(fresh(), { run: false });
+    const spec = view.getSheetSpec();
+    const next = spec.reduce(withUi(view.getFilterState()), { type: 'tag', op: 'plus', tag: 'elf' });
+    view._applyFromTop(noUi(next));
+    await tick();
+    assert.match(lastSearch(), /[?&]tags=elf(&|$)/);
+});
+
+test('tag lookups: an older reply never replaces a newer one', async () => {
+    const spec = view.getSheetSpec();
+    replies.tags = (u) => ({ tags: [{ slug: u.includes('q=elf&') ? 'elf' : 'elder', label: 'x', card_count: 3 }], next: 'c2' });
+    const releaseFirst = hold(u => u.includes('/tags?q=el&'));
+    const releaseSecond = hold(u => u.includes('/tags?q=elf&'));
+    spec.onLookup('tags', 'el');
+    await tick();
+    spec.onLookup('tags', 'elf');
+    await tick();
+    releaseSecond();
+    await tick();
+    releaseFirst();
+    await tick();
+    const st = withUi(fresh(), { text: { tags: 'elf' } });
+    const lookups = spec.lookups(st);
+    assert.deepEqual(lookups.tags.map(r => r.slug), ['elf']);
+    assert.equal(lookups.tags[0].place, null);
+    assert.equal(lookups.tagsMore, 'Load more matches');
+    assert.equal(typeof lookups.tagTargets, 'function');
+});
+
+test('tag lookups: Load more follows next and the box text drops a leading minus', async () => {
+    const spec = view.getSheetSpec();
+    replies.tags = (u) => u.includes('cursor=c2')
+        ? { tags: [{ slug: 'elf-girl', card_count: 1 }], next: null }
+        : { tags: [{ slug: 'elf', card_count: 3 }], next: 'c2' };
+    requests.length = 0;
+    spec.onLookup('tags', '-elf');
+    await tick();
+    assert.ok(requests.some(u => u.includes('/tags?q=elf&limit=50')));
+    spec.onMore('tags');
+    await tick();
+    assert.ok(requests.some(u => u.includes('/tags?q=elf&limit=50&cursor=c2')));
+    const lookups = spec.lookups(withUi(view.getFilterState()));
+    assert.deepEqual(lookups.tags.map(r => r.slug), ['elf', 'elf-girl']);
+    assert.equal(lookups.tagsMore, null);
+});
+
+test('Enter uses the tag an alias leads to, and the typed word otherwise', async () => {
+    const spec = view.getSheetSpec();
+    replies.tags = (u) => u.includes('q=sapphic&')
+        ? { tags: [{ slug: 'wlw', label: 'wlw', card_count: 5, via_alias: true, matched_label: 'sapphic' }], next: null }
+        : { tags: [], next: null };
+    spec.onLookup('tags', 'sapphic');
+    await tick();
+    const base = withUi({ ...fresh() }, { text: { tags: 'sapphic' } });
+    assert.deepEqual(spec.reduce(base, { type: 'enter', key: 'tags', value: 'sapphic' }).tags, ['wlw']);
+
+    spec.onLookup('tags', '-sapphic');
+    await tick();
+    assert.deepEqual(spec.reduce(base, { type: 'enter', key: 'tags', value: '-sapphic' }).notTags, ['wlw']);
+
+    // a lookup for another word does not count
+    assert.deepEqual(spec.reduce(base, { type: 'enter', key: 'tags', value: 'sapph' }).tags, ['sapph']);
+});
+
+test('author lookups: an older reply never replaces a newer one, and chosen authors keep their names', async () => {
+    const spec = view.getSheetSpec();
+    replies.authors = (u) => u.includes('q=ann&')
+        ? { authors: [{ source: 'chub', handle: 'ann_b', display_name: 'Ann B', card_count: 9 }], next: null }
+        : { authors: [{ source: 'janitorai', handle: 'an', display_name: 'An', card_count: 2 }], next: null };
+    const releaseFirst = hold(u => u.includes('/search/authors?q=an&'));
+    const releaseSecond = hold(u => u.includes('/search/authors?q=ann&'));
+    spec.onLookup('authors', 'an');
+    await tick();
+    spec.onLookup('authors', 'ann');
+    await tick();
+    releaseSecond();
+    await tick();
+    releaseFirst();
+    await tick();
+    let rows = spec.lookups(withUi({ ...fresh(), authors: ['chub/ann_b'] })).authors;
+    assert.deepEqual(rows, [{ id: 'chub/ann_b', name: 'Ann B', site: 'Chub', count: 9, on: true }]);
+
+    // a chosen author no longer among the rows is listed first, under its known name
+    spec.onLookup('authors', 'zzz');
+    replies.authors = () => ({ authors: [], next: null });
+    await tick();
+    rows = spec.lookups(withUi({ ...fresh(), authors: ['chub/ann_b'] })).authors;
+    assert.deepEqual(rows.map(r => [r.id, r.name, r.site, r.on]), [['chub/ann_b', 'Ann B', 'Chub', true]]);
+});
+
+test('countText answers from its cache, then from cardex when the state changes', async () => {
+    const spec = view.getSheetSpec();
+    let total = 1234;
+    let capped = false;
+    replies.count = () => ({ total, capped });
+    const st = { ...fresh(), q: 'count me' };
+    requests.length = 0;
+    const first = spec.countText(st);
+    assert.notEqual(typeof first, 'string');
+    assert.equal(await first, '1,234');
+    assert.equal(requests.filter(u => u.includes('/search/count')).length, 1);
+    total = 9;
+    assert.equal(spec.countText({ ...st }), '1,234');
+    assert.equal(requests.filter(u => u.includes('/search/count')).length, 1);
+
+    total = 100000;
+    capped = true;
+    assert.equal(await spec.countText({ ...st, q: 'count me too' }), '100,000+');
+});
+
+test('countText: an older count never lands over a newer one', async () => {
+    const spec = view.getSheetSpec();
+    replies.count = (u) => ({ total: u.includes('q=older') ? 1 : 2, capped: false });
+    const releaseOld = hold(u => u.includes('/search/count') && u.includes('q=older'));
+    const older = spec.countText({ ...fresh(), q: 'older' });
+    await tick();
+    const newer = spec.countText({ ...fresh(), q: 'newer' });
+    assert.equal(await newer, '2');
+    releaseOld();
+    assert.equal(await older, ''); // superseded: settles at once, and the sheet ignores it
+    await tick();
+    assert.equal(spec.countText({ ...fresh(), q: 'newer' }), '2');
+    assert.equal(spec.countText({ ...fresh(), q: 'older' }), '1');
+});
+
+test('the result line shows the count of the search that ran', async () => {
+    const line = env.fakeEl();
+    env.elements.set('cardexzipResultLine', line);
+    try {
+        replies.count = () => ({ total: 42, capped: false });
+        view.applyFilterState({ ...fresh(), q: 'result line' }, { run: true });
+        await tick();
+        assert.equal(line.textContent, '42 cards');
+    } finally {
+        env.elements.delete('cardexzipResultLine');
+    }
+});
+
+test('filterByAuthor searches that source/handle', async () => {
+    toasts.length = 0;
+    view.filterByAuthor({ author: 'Bob B', authorSource: 'chub', authorHandle: 'bobb' });
+    await tick();
+    const st = view.getFilterState();
+    assert.deepEqual(st.authors, ['chub/bobb']);
+    assert.equal(st.authorMode, 'any');
+    assert.match(lastSearch(), /[?&]author=chub\/bobb(&|$)/);
+    assert.ok(toasts.includes('Showing cards by Bob B'));
+    const rows = view.getSheetSpec().lookups(withUi(st)).authors;
+    assert.equal(rows[0].name, 'Bob B');
+    // the strip's chip names the author too, not the handle
+    const chip = view.getSheetSpec().chips(st).find(c => c.id === 'author:chub/bobb');
+    assert.equal(chip.label, 'By Bob B');
+    assert.equal(view.getSheetSpec().chips({ ...st, authorMode: 'exclude' }).find(c => c.id === 'author:chub/bobb').label, 'Not by Bob B');
+});
+
+test('Sort and Search in grey out only for a semantic search with words', () => {
+    const sections = flat(view.getSheetSpec().sections(fresh()));
+    const sort = sections.find(s => s.type === 'select' && s.key === 'sort');
+    const fields = sections.find(s => s.type === 'checkChips' && s.key === 'fields');
+    const cases = [
+        [{ mode: 'semantic', q: 'elf' }, true],
+        [{ mode: 'semantic', q: '  ' }, false],
+        [{ mode: 'fts', q: 'elf' }, false],
+    ];
+    for (const [patch, off] of cases) {
+        const st = { ...fresh(), sort: 'popular', ...patch };
+        assert.equal(!!sort.disabled(st), off, JSON.stringify(patch));
+        assert.equal(!!fields.disabled(st), off, JSON.stringify(patch));
+        assert.equal(sort.shown(st), off ? 'relevance' : 'popular');
+    }
+    assert.equal(sort.options.length, 10);
+});
+
+test('the sheet holds every filter, wired to the state', () => {
+    const sections = flat(view.getSheetSpec().sections(fresh()));
+    const tags = sections.find(s => s.type === 'tagPicker');
+    assert.deepEqual([tags.inc, tags.exc, tags.groups], ['tags', 'notTags', 'anyTags']);
+    const author = sections.find(s => s.type === 'authorPicker');
+    assert.deepEqual([author.key, author.modeKey], ['authors', 'authorMode']);
+    const src = sections.find(s => s.type === 'includeExclude');
+    assert.deepEqual([src.key, src.notKey, src.collapsible, src.options.length], ['source', 'notSource', true, 18]);
+    const chub = src.extra.find(x => x.key === 'chubVerified');
+    assert.equal(chub.enabled({ ...fresh(), source: ['chub'] }), true);
+    assert.equal(chub.enabled({ ...fresh(), source: ['chub', 'risuai'] }), false);
+    const keys = sections.flatMap(s => s.items ? s.items.map(i => i.key) : [s.key]).filter(Boolean);
+    for (const k of ['kind', 'nsfw', 'minTokens', 'maxTokens', 'added', 'created', 'excludeForks', 'hasCover',
+        'deletedAll', 'deletedSome', 'hideOwned', 'hidePossible', 'restoreLast']) {
+        assert.ok(keys.includes(k), k);
+    }
+    // a token value the presets lack is still on offer, as it is
+    const min = flat(view.getSheetSpec().sections({ ...fresh(), minTokens: 750 })).find(s => s.key === 'minTokens');
+    assert.ok(min.options.some(o => o.value === '750'));
+});
+
+test('"Come back to my last search" is the same setting, switched in the sheet', () => {
+    const spec = view.getSheetSpec();
+    env.store.set('cardexRestoreLast', false);
+    const next = spec.reduce(withUi({ ...fresh(), restoreLast: false }), { type: 'toggle', key: 'restoreLast' });
+    assert.equal(next.restoreLast, true);
+    assert.equal(env.store.get('cardexRestoreLast'), true);
+    // not a filter: it never changes the search
+    assert.deepEqual(spec.normalize(next), spec.normalize(fresh()));
+    env.store.set('cardexRestoreLast', false);
 });

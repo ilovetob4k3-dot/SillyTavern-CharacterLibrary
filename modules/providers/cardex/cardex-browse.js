@@ -1,18 +1,19 @@
 // CardexBrowseView - cardex.zip browse/search UI for the Online tab
 //
-// cardex's own search model: all-of / any-of / exclude tags, only-from / never-from sites, token
-// range, NSFW include/exclude/only, kind, creator, hide forks, ten sorts. Saved presets and the
-// last search live in CL's settings (ST extension settings), so they follow the ST account.
+// Search and every filter live on the shared filter sheet (cardex-sheet.js for its sections and
+// lookups, cardex-filters.js for the state). Saved searches and the last search live in CL's
+// settings (ST extension settings), so they follow the ST account.
 
 import { BrowseView } from '../browse-view.js';
-import { migrateCardexPresets } from '../saved-browse-state.js';
+import { migrateCardexPresets, getSearch } from '../saved-browse-state.js';
 import CoreAPI from '../../core-api.js';
 import { IMG_PLACEHOLDER, formatNumber, skeletonLines, deferCall, finishBrowseImport, renderBrowseError } from '../provider-utils.js';
 import {
-    CARDEX_SORTS, CARDEX_SOURCES, CARDEX_KINDS, CARDEX_NSFW, CARDEX_PAGE_SIZE,
-    emptyCardexSearch, normalizeCardexSearch, countCardexFilters, parseTagList, parseTagGroups,
-    tagListText, tagGroupsText, searchCardex, fetchCardexCard, cardexCardPageUrl, cardexSearchPageUrl,
+    CARDEX_SORTS, CARDEX_SOURCES, CARDEX_PAGE_SIZE,
+    searchCardex, fetchCardexCard, cardexCardPageUrl, cardexSearchPageUrl,
 } from './cardex-api.js';
+import { normalizeCardexState, countCardexFilters } from './cardex-filters.js';
+import { cardexSheetSpec, rememberAuthorNames, onCardexSheetOpen, cardexCountFor, cardexKnownCount } from './cardex-sheet.js';
 
 const PROVIDER_ID = 'cardexzip';
 const SETTING_LAST = 'cardexLastSearch';
@@ -35,30 +36,42 @@ const {
     renderSkeletonGrid,
 } = CoreAPI;
 
+const savedStore = { get: (k) => getSetting(k), set: (k, v) => setSetting(k, v) };
+
+// Names of v1 saved searches whose dropped parts were already reported this session
+const droppedToldFor = new Set();
+
+const FIELD_NAMES = {
+    author: 'the author (cardex now needs one picked from its list)',
+    authors: 'some authors', tags: 'some tags', anyTags: 'some "any of" tags', notTags: 'some excluded tags',
+    source: 'some sources', notSource: 'some excluded sources', sort: 'the sort', kind: 'the kind', nsfw: 'the NSFW choice',
+    minTokens: 'the minimum tokens', maxTokens: 'the maximum tokens', fields: '"search in"', mode: 'the search mode',
+    added: 'the added date', created: 'the created date', authorMode: 'the author mode',
+};
+
 // ========================================
 // STATE
 // ========================================
 
-let cdxSearch = emptyCardexSearch();
+let cdxSearch = normalizeCardexState({}).state; // the v2 state in force (Features keys included)
 let cdxRows = [];
 let cdxPage = 1;
 let cdxHasMore = true;
 let cdxIsLoading = false;
 let cdxLoadToken = 0;
+let cdxCountToken = 0;
 let cdxGridRenderedCount = 0;
 let cdxSelected = null;     // the row the preview shows
 let cdxDetail = null;       // its full card, once read
 let cdxDetailToken = 0;
 let cdxDetailPromise = null;
-let cdxHideOwned = false;
-let cdxHidePossible = false;
 let cdxRestored = false;    // this session started from the last search, so the default sort stays out of it
 let cdxSessionStarted = false;
 
 let view; // module-scoped BrowseView instance reference (set once in constructor)
 
 // ========================================
-// PRESETS AND THE LAST SEARCH
+// THE LAST SEARCH
 // ========================================
 
 function restoreLastEnabled() {
@@ -66,96 +79,72 @@ function restoreLastEnabled() {
 }
 
 function rememberLast() {
-    setSetting(SETTING_LAST, normalizeCardexSearch(cdxSearch));
+    setSetting(SETTING_LAST, normalizeCardexState(cdxSearch).state);
 }
 
+/** The last search (v1 or v2) when "Come back to my last search" is on, else the defaults. */
 function startingSearch() {
     const last = restoreLastEnabled() ? getSetting(SETTING_LAST) : null;
     cdxRestored = !!(last && typeof last === 'object');
-    return cdxRestored ? normalizeCardexSearch(last) : emptyCardexSearch();
+    return normalizeCardexState(cdxRestored ? last : {}).state;
 }
 
 // ========================================
-// THE FILTER FORM <-> cdxSearch
+// THE TOOLBAR, THE RESULT LINE AND RUNNING A SEARCH
 // ========================================
 
-const val = (id) => document.getElementById(id)?.value ?? '';
-
-function checkedSources(containerId) {
-    return [...document.querySelectorAll(`#${containerId} input[type="checkbox"]:checked`)].map(el => el.value);
-}
-
-/** The search as the panel shows it right now, applied or not. */
-function searchFromForm() {
-    return normalizeCardexSearch({
-        q: val('cdxSearchInput').trim(),
-        sort: val('cdxSortSelect') || cdxSearch.sort,
-        tags: parseTagList(val('cdxTagsAll')),
-        anyTags: parseTagGroups(val('cdxTagsAny')),
-        notTags: parseTagList(val('cdxTagsNot')),
-        source: checkedSources('cdxSourceList'),
-        notSource: checkedSources('cdxNotSourceList'),
-        nsfw: val('cdxNsfwSelect'),
-        kind: val('cdxKindSelect'),
-        minTokens: val('cdxMinTokens'),
-        maxTokens: val('cdxMaxTokens'),
-        excludeForks: !!document.getElementById('cdxExcludeForks')?.checked,
-        author: val('cdxAuthor'),
-    });
-}
-
-function readFormIntoSearch() {
-    cdxSearch = searchFromForm();
-}
-
-function setVal(id, value) {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.value = value;
-    el._customSelect?.refresh?.();
-}
-
-function writeSearchIntoForm() {
-    const s = cdxSearch;
-    setVal('cdxSearchInput', s.q);
-    document.getElementById('cdxClearSearchBtn')?.classList.toggle('hidden', !s.q);
-    setVal('cdxSortSelect', s.sort);
-    setVal('cdxTagsAll', tagListText(s.tags));
-    setVal('cdxTagsAny', tagGroupsText(s.anyTags));
-    setVal('cdxTagsNot', tagListText(s.notTags));
-    setVal('cdxNsfwSelect', s.nsfw);
-    setVal('cdxKindSelect', s.kind);
-    setVal('cdxMinTokens', s.minTokens ?? '');
-    setVal('cdxMaxTokens', s.maxTokens ?? '');
-    setVal('cdxAuthor', s.author);
-    const forks = document.getElementById('cdxExcludeForks');
-    if (forks) forks.checked = s.excludeForks;
-    for (const [listId, chosen] of [['cdxSourceList', s.source], ['cdxNotSourceList', s.notSource]]) {
-        document.querySelectorAll(`#${listId} input[type="checkbox"]`).forEach(el => { el.checked = chosen.includes(el.value); });
-    }
-    updateFiltersButton();
-    updateOpenOnSiteLink();
-}
-
-function updateFiltersButton() {
+/** The inline search box, the Filters badge and "Open on cardex" follow cdxSearch. */
+function syncToolbar() {
+    const input = document.getElementById('cdxSearchInput');
+    if (input && input.value.trim() !== cdxSearch.q) input.value = cdxSearch.q;
+    document.getElementById('cdxClearSearchBtn')?.classList.toggle('hidden', !cdxSearch.q);
     const label = document.getElementById('cdxFiltersBtnLabel');
-    if (!label) return;
-    const count = countCardexFilters(cdxSearch) + (cdxHideOwned ? 1 : 0) + (cdxHidePossible ? 1 : 0);
-    label.textContent = count > 0 ? `Filters (${count})` : 'Filters';
-}
-
-function updateOpenOnSiteLink() {
+    if (label) {
+        const count = countCardexFilters(cdxSearch);
+        label.textContent = count > 0 ? `Filters (${count})` : 'Filters';
+    }
     const a = document.getElementById('cdxOpenSearchOnSite');
     if (a) a.href = cardexSearchPageUrl(cdxSearch);
 }
 
+function resultLineText(text) {
+    if (!text) return '';
+    const cards = text === '0' ? 'No cards' : `${text} card${text === '1' ? '' : 's'}`;
+    const saved = view?._activeSaved && !view._isEdited?.() ? ` · from “${view._activeSaved}”` : '';
+    return cards + saved;
+}
+
+/** "N cards" for the search in force, from cardex's count (cached when the sheet already asked). */
+function refreshResultLine() {
+    const line = () => document.getElementById(`${PROVIDER_ID}ResultLine`);
+    const state = cdxSearch;
+    const token = ++cdxCountToken;
+    const known = cardexKnownCount(view, state);
+    if (line()) line().textContent = resultLineText(known);
+    if (known !== undefined) return;
+    cardexCountFor(view, state).then((text) => {
+        if (token !== cdxCountToken) return;
+        const el = line();
+        if (el) el.textContent = resultLineText(text);
+    }).catch((err) => debugLog('[cardexBrowse] count failed', err?.message));
+}
+
+/** Runs cdxSearch from page 1 and remembers it. */
 function runSearch() {
-    readFormIntoSearch();
-    writeSearchIntoForm();
+    syncToolbar();
     rememberLast();
     cardexBrowseView?.rememberFeatures();
     cdxPage = 1;
     loadCharacters(false);
+    refreshResultLine();
+    cardexBrowseView?.refreshSheetTop();
+}
+
+/** The inline search box (desktop toolbar, and the phone's search overlay through it). */
+function runTypedSearch() {
+    const q = (document.getElementById('cdxSearchInput')?.value ?? '').trim();
+    cdxSearch = normalizeCardexState({ ...cdxSearch, q }).state;
+    runSearch();
 }
 
 // ========================================
@@ -210,7 +199,7 @@ function createCardexCard(row) {
             </div>
             <div class="browse-card-body">
                 <div class="browse-card-name">${escapeHtml(name)}</div>
-                ${row.author ? `<span class="browse-card-creator-link" data-author="${escapeHtml(row.author)}" title="Show more by ${escapeHtml(row.author)}">${escapeHtml(row.author)}</span>` : ''}
+                ${row.author ? `<span class="browse-card-creator-link" data-author="${escapeHtml(row.author)}"${row.authorHandle && row.authorSource ? ` data-author-id="${escapeHtml(`${row.authorSource}/${row.authorHandle}`)}" title="Show more by ${escapeHtml(row.author)}"` : ''}>${escapeHtml(row.author)}</span>` : ''}
                 ${src ? `<span class="cdx-card-source">${escapeHtml(src)}</span>` : ''}
                 <div class="browse-card-tags">
                     ${tags.map(t => `<span class="browse-card-tag" title="${escapeHtml(t)}">${escapeHtml(t)}</span>`).join('')}
@@ -242,8 +231,8 @@ function passesClientFilters(rows) {
     const exclude = (getProviderExcludeTags(PROVIDER_ID) || []).map(t => String(t).toLowerCase());
     return rows.filter(r => {
         if (exclude.length && r.tags.some(t => exclude.includes(t.toLowerCase()))) return false;
-        if (cdxHideOwned && isCharInLocalLibrary(r)) return false;
-        if (cdxHidePossible && isCharPossibleMatchObj(r)) return false;
+        if (cdxSearch.hideOwned && isCharInLocalLibrary(r)) return false;
+        if (cdxSearch.hidePossible && isCharPossibleMatchObj(r)) return false;
         return true;
     });
 }
@@ -276,7 +265,9 @@ async function loadCharacters(append = false) {
         let { rows, hasMore, unknownTags } = await searchCardex(cdxSearch, cdxPage);
         if (thisToken !== cdxLoadToken || !delegatesInitialized) return;
 
-        const filtering = cdxHideOwned || cdxHidePossible || (getProviderExcludeTags(PROVIDER_ID) || []).length > 0;
+        const filtering = cdxSearch.hideOwned || cdxSearch.hidePossible || (getProviderExcludeTags(PROVIDER_ID) || []).length > 0;
+        // a chosen author's chip shows the name once a card of theirs is seen
+        if (rememberAuthorNames(view, rows, cdxSearch.authors)) cardexBrowseView.refreshSheetTop();
         rows = passesClientFilters(rows);
 
         // A page the client filters thinned is topped up from the next ones, two at most
@@ -287,6 +278,7 @@ async function loadCharacters(append = false) {
             const more = await searchCardex(cdxSearch, cdxPage).catch(() => null);
             if (thisToken !== cdxLoadToken || !delegatesInitialized) return;
             if (!more) { cdxPage--; break; }
+            rememberAuthorNames(view, more.rows);
             rows = rows.concat(passesClientFilters(more.rows));
             hasMore = more.hasMore;
         }
@@ -340,10 +332,13 @@ async function loadCharacters(append = false) {
     }
 }
 
-function filterByAuthor(author) {
-    setVal('cdxAuthor', author);
+/** A card's or the preview's creator: that one account (source/handle) on cardex. */
+function filterByAuthor(row) {
+    if (!row?.authorSource || !row.authorHandle) return;
+    rememberAuthorNames(view, [row]);
+    cdxSearch = normalizeCardexState({ ...cdxSearch, authors: [`${row.authorSource}/${row.authorHandle}`], authorMode: 'any' }).state;
     runSearch();
-    showToast(`Showing cards by ${author}`, 'info');
+    showToast(`Showing cards by ${row.author || row.authorHandle}`, 'info');
 }
 
 // ========================================
@@ -430,7 +425,9 @@ function openPreviewModal(row) {
     avatarImg.onerror = () => { avatarImg.src = '/img/ai4.png'; };
     BrowseView.adjustPortraitPosition(avatarImg);
     document.getElementById('cdxCharName').textContent = name;
-    document.getElementById('cdxCharCreator').textContent = row.author || 'Unknown';
+    const creator = document.getElementById('cdxCharCreator');
+    creator.textContent = row.author || 'Unknown';
+    creator.classList.toggle('cdx-creator-off', !(row.authorSource && row.authorHandle));
     document.getElementById('cdxCharCreatorSource').textContent = row.authorSource ? ` on ${sourceLabel(row.authorSource)}` : '';
     document.getElementById('cdxOpenInBrowserBtn').href = cardexCardPageUrl(row.slug);
     fillStats(row);
@@ -604,15 +601,6 @@ function markCardAsImported(slug) {
 let delegatesInitialized = false;
 let modalEventsAttached = false;
 
-function toggleDropdown(id, e) {
-    e.stopPropagation();
-    CoreAPI.closeAllTopbarDropdowns();
-    for (const other of ['cdxFiltersDropdown', `${cardexBrowseView.provider?.id}SavedDropdown`]) {
-        if (other !== id) document.getElementById(other)?.classList.add('hidden');
-    }
-    document.getElementById(id)?.classList.toggle('hidden');
-}
-
 function initCardexView() {
     if (delegatesInitialized) return;
     delegatesInitialized = true;
@@ -620,16 +608,14 @@ function initCardexView() {
         cdxSessionStarted = true;
         cdxSearch = startingSearch();
     }
-
-    const sortEl = document.getElementById('cdxSortSelect');
-    if (sortEl) CoreAPI.initCustomSelect?.(sortEl);
-    writeSearchIntoForm();
+    syncToolbar();
 
     document.getElementById('cdxGrid')?.addEventListener('click', (e) => {
         const authorLink = e.target.closest('.browse-card-creator-link');
         if (authorLink) {
             e.stopPropagation();
-            if (authorLink.dataset.author) filterByAuthor(authorLink.dataset.author);
+            const row = cdxRows.find(r => r.slug === authorLink.closest('.browse-card')?.dataset.cdxSlug);
+            if (row) filterByAuthor(row);
             return;
         }
         const card = e.target.closest('.browse-card');
@@ -639,65 +625,27 @@ function initCardexView() {
     });
 
     on('cdxSearchInput', 'keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); runSearch(); }
+        if (e.key === 'Enter') { e.preventDefault(); runTypedSearch(); }
     });
     on('cdxSearchInput', 'input', (e) => {
         document.getElementById('cdxClearSearchBtn')?.classList.toggle('hidden', !e.target.value.trim());
     });
-    on('cdxSearchBtn', 'click', () => runSearch());
+    on('cdxSearchBtn', 'click', () => runTypedSearch());
     on('cdxClearSearchBtn', 'click', () => {
-        setVal('cdxSearchInput', '');
-        runSearch();
+        const input = document.getElementById('cdxSearchInput');
+        if (input) input.value = '';
+        runTypedSearch();
     });
-    on('cdxSortSelect', 'change', () => runSearch());
     on('cdxLoadMoreBtn', 'click', () => cardexBrowseView.loadMore());
     on('cdxRefreshBtn', 'click', () => {
         cdxPage = 1;
         loadCharacters(false);
     });
-
-    // The filters panel: Enter in a text or number field applies it
-    on('cdxFiltersBtn', 'click', (e) => toggleDropdown('cdxFiltersDropdown', e));
-    const filters = document.getElementById('cdxFiltersDropdown');
-    filters?.addEventListener('click', (e) => e.stopPropagation());
-    filters?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && e.target.matches('input[type="text"], input[type="number"]')) {
-            e.preventDefault();
-            runSearch();
-        }
+    on('cdxFiltersBtn', 'click', (e) => {
+        e.stopPropagation();
+        CoreAPI.closeAllTopbarDropdowns?.();
+        cardexBrowseView.openFilterSheet();
     });
-    on('cdxApplyFilters', 'click', () => {
-        runSearch();
-        filters?.classList.add('hidden');
-    });
-    on('cdxClearFilters', 'click', () => {
-        const q = val('cdxSearchInput').trim();
-        cdxSearch = { ...emptyCardexSearch(), q, sort: cdxSearch.sort };
-        writeSearchIntoForm();
-        runSearch();
-    });
-    on('cdxFilterHideOwned', 'change', (e) => {
-        cdxHideOwned = !!e.target.checked;
-        updateFiltersButton();
-        cardexBrowseView.rememberFeatures();
-        cdxPage = 1;
-        loadCharacters(false);
-    });
-    on('cdxFilterHidePossible', 'change', (e) => {
-        cdxHidePossible = !!e.target.checked;
-        updateFiltersButton();
-        cardexBrowseView.rememberFeatures();
-        cdxPage = 1;
-        loadCharacters(false);
-    });
-
-    const restoreLast = document.getElementById('cdxRestoreLast');
-    if (restoreLast) restoreLast.checked = restoreLastEnabled();
-    on('cdxRestoreLast', 'change', (e) => setSetting(SETTING_RESTORE, !!e.target.checked));
-
-    cardexBrowseView._registerDropdownDismiss([
-        { dropdownId: 'cdxFiltersDropdown', buttonId: 'cdxFiltersBtn' },
-    ]);
 
     if (!modalEventsAttached) {
         modalEventsAttached = true;
@@ -711,6 +659,13 @@ function initCardexView() {
         on('cdxImportBtn', 'click', () => {
             if (cdxSelected) importCharacter(cdxSelected);
         });
+        on('cdxCharCreator', 'click', (e) => {
+            e.preventDefault();
+            const row = cdxSelected;
+            if (!row?.authorSource || !row.authorHandle) return;
+            closePreviewModal();
+            filterByAuthor(row);
+        });
         const overlay = document.getElementById('cdxCharModal');
         overlay?.addEventListener('click', (e) => {
             if (e.target === overlay) closePreviewModal();
@@ -721,15 +676,6 @@ function initCardexView() {
 // ========================================
 // MARKUP
 // ========================================
-
-function sourceChecklist(id) {
-    return `<div id="${id}" class="cdx-source-list">${CARDEX_SOURCES.map(s =>
-        `<label class="filter-checkbox"><input type="checkbox" value="${s.value}"> ${escapeHtml(s.label)}</label>`).join('')}</div>`;
-}
-
-function options(list) {
-    return list.map(o => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('');
-}
 
 function modalSection(id, icon, label, bodyClass = 'scrolling-text') {
     return `
@@ -765,63 +711,18 @@ class CardexBrowseView extends BrowseView {
     closePreview() { closePreviewModal(); }
 
     get mobileFilterIds() {
-        // "Tags" opens the filters panel (the tag boxes and toggles live there); saved searches get
-        // the sheet's own Saved chip, so there is no separate Features panel.
-        return { sort: 'cdxSortSelect', tags: 'cdxFiltersBtn', filters: null, nsfw: null, refresh: 'cdxRefreshBtn' };
+        // Sort and filters are on the filter sheet; Refresh is pressed by the sheet's result line.
+        return { sort: null, tags: 'cdxFiltersBtn', filters: null, nsfw: null, refresh: 'cdxRefreshBtn' };
     }
 
     renderFilterBar() {
+        // Search, sort and every filter are on the sheet; the toolbar keeps the ways in and out.
         return `
-            <div class="browse-sort-container">
-                <select id="cdxSortSelect" class="glass-select" title="Sort order">${options(CARDEX_SORTS)}</select>
-            </div>
-
-            <div class="browse-more-filters" style="position: relative;">
-                <button id="cdxFiltersBtn" class="glass-btn" title="Tags, sites, tokens and more">
+            <div class="browse-more-filters">
+                <button id="cdxFiltersBtn" class="glass-btn" title="Search, sort and filters">
                     <i class="fa-solid fa-sliders"></i> <span id="cdxFiltersBtnLabel">Filters</span>
                 </button>
-                <div id="cdxFiltersDropdown" class="dropdown-menu browse-features-dropdown cdx-filters hidden">
-                    <div class="dropdown-section-title"><i class="fa-solid fa-tags"></i> Tags</div>
-                    <label class="cdx-field"><span>Must have all of</span>
-                        <input type="text" id="cdxTagsAll" class="glass-input-small" placeholder="female, oc" autocomplete="off"></label>
-                    <label class="cdx-field"><span>At least one from each group</span>
-                        <input type="text" id="cdxTagsAny" class="glass-input-small" placeholder="knight|soldier, elf|fairy" autocomplete="off"></label>
-                    <label class="cdx-field"><span>Must have none of</span>
-                        <input type="text" id="cdxTagsNot" class="glass-input-small" placeholder="ntr, dead-dove" autocomplete="off"></label>
-                    <div class="cdx-hint">Commas separate tags. In the middle box, <code>|</code> means "or" inside a group: <code>knight|soldier, elf|fairy</code> is (knight or soldier) and (elf or fairy).</div>
-
-                    <hr style="margin: 8px 0; border-color: var(--glass-border);">
-                    <div class="dropdown-section-title"><i class="fa-solid fa-filter"></i> Content</div>
-                    <div class="browse-advanced-option"><label><i class="fa-solid fa-shield-halved"></i> NSFW</label>
-                        <select id="cdxNsfwSelect" class="glass-select">${options(CARDEX_NSFW)}</select></div>
-                    <div class="browse-advanced-option"><label><i class="fa-solid fa-shapes"></i> Kind</label>
-                        <select id="cdxKindSelect" class="glass-select">${options(CARDEX_KINDS)}</select></div>
-                    <div class="browse-advanced-option"><label><i class="fa-solid fa-coins"></i> Min Tokens</label>
-                        <input type="number" id="cdxMinTokens" class="glass-input-small" min="0" step="100" placeholder="300"></div>
-                    <div class="browse-advanced-option"><label><i class="fa-solid fa-coins"></i> Max Tokens</label>
-                        <input type="number" id="cdxMaxTokens" class="glass-input-small" min="0" step="100" placeholder="any"></div>
-                    <div class="browse-advanced-option"><label><i class="fa-solid fa-user-pen"></i> Creator</label>
-                        <input type="text" id="cdxAuthor" class="glass-input-small" placeholder="exact name" autocomplete="off"></div>
-                    <label class="filter-checkbox"><input type="checkbox" id="cdxExcludeForks"> <i class="fa-solid fa-code-fork"></i> Hide Forks</label>
-
-                    <hr style="margin: 8px 0; border-color: var(--glass-border);">
-                    <details class="cdx-sources"><summary><i class="fa-solid fa-globe"></i> Only from these sites</summary>${sourceChecklist('cdxSourceList')}</details>
-                    <details class="cdx-sources"><summary><i class="fa-solid fa-ban"></i> Never from these sites</summary>${sourceChecklist('cdxNotSourceList')}</details>
-
-                    <hr style="margin: 8px 0; border-color: var(--glass-border);">
-                    <div class="dropdown-section-title">Library:</div>
-                    <label class="filter-checkbox"><input type="checkbox" id="cdxFilterHideOwned"> <i class="fa-solid fa-check"></i> Hide Owned Characters</label>
-                    <label class="filter-checkbox"><input type="checkbox" id="cdxFilterHidePossible"> <i class="fa-solid fa-check" style="color: #f0a500;"></i> Hide Possible Matches</label>
-
-                    <div class="cdx-filter-actions">
-                        <label class="filter-checkbox" style="margin-right:auto"><input type="checkbox" id="cdxRestoreLast"> Come back to my last search</label>
-                        <button type="button" id="cdxClearFilters" class="glass-btn">Clear</button>
-                        <button type="button" id="cdxApplyFilters" class="glass-btn cdx-primary"><i class="fa-solid fa-check"></i> Apply</button>
-                    </div>
-                </div>
             </div>
-
-${this.renderSavedSearchesControl()}
 
             <a id="cdxOpenSearchOnSite" class="glass-btn icon-only" href="https://cardex.zip/search" target="_blank" rel="noopener" title="Open this search on cardex.zip">
                 <i class="fa-solid fa-arrow-up-right-from-square"></i>
@@ -836,6 +737,7 @@ ${this.renderSavedSearchesControl()}
     renderView() {
         return `
             <div id="cdxBrowseSection" class="browse-section">
+                ${this.renderSheetTopArea()}
                 <div class="browse-search-bar">
                     <div class="browse-search-input-wrapper">
                         <i class="fa-solid fa-search"></i>
@@ -870,7 +772,7 @@ ${this.renderSavedSearchesControl()}
                     <img id="cdxCharAvatar" src="/img/ai4.png" alt="" class="browse-char-avatar">
                     <div>
                         <h2 id="cdxCharName">Character Name</h2>
-                        <p class="browse-char-meta">by <span id="cdxCharCreator" class="browse-meta-identity">Creator</span><span id="cdxCharCreatorSource"></span></p>
+                        <p class="browse-char-meta">by <a id="cdxCharCreator" class="browse-meta-identity" href="#" title="Click to see all cards by this author">Creator</a><span id="cdxCharCreatorSource"></span></p>
                     </div>
                 </div>
                 <div class="modal-controls">
@@ -914,38 +816,66 @@ ${this.renderSavedSearchesControl()}
         loadCharacters(true);
     }
 
-    // -- Saved searches contract --
+    // -- Filter sheet and saved searches contract --
 
-    get supportsSavedSearches() { return true; }
+    get supportsFilterSheet() { return true; }
 
-    getFilterState() {
-        // What is typed in the panel counts, applied or not (as the old Presets did)
-        const search = document.getElementById('cdxSearchInput') ? searchFromForm() : normalizeCardexSearch(cdxSearch);
-        return { ...search, hideOwned: cdxHideOwned, hidePossible: cdxHidePossible };
+    getSheetSpec() {
+        return cardexSheetSpec(this, { restoreLast: { set: (v) => setSetting(SETTING_RESTORE, !!v) } });
     }
 
-    applyFilterState(state, { run = false } = {}) {
-        const st = state && typeof state === 'object' ? state : {};
-        cdxSearch = normalizeCardexSearch(st);
-        if ('hideOwned' in st) cdxHideOwned = !!st.hideOwned;
-        if ('hidePossible' in st) cdxHidePossible = !!st.hidePossible;
-        const owned = document.getElementById('cdxFilterHideOwned');
-        if (owned) owned.checked = cdxHideOwned;
-        const possible = document.getElementById('cdxFilterHidePossible');
-        if (possible) possible.checked = cdxHidePossible;
-        writeSearchIntoForm();
-        if (run) {
-            rememberLast();
-            cdxPage = 1;
-            loadCharacters(false);
-        }
-        return [];
+    openFilterSheet() {
+        onCardexSheetOpen(this);
+        super.openFilterSheet();
+    }
+
+    // "Come back to my last search" is a setting, not a filter: the sheet shows it as a switch in its
+    // working copy only, and it never reaches a saved search.
+    _sheetOptions(spec, getSheet) {
+        const options = super._sheetOptions(spec, getSheet);
+        const withSwitch = (state) => ({ ...state, restoreLast: restoreLastEnabled() });
+        const { getState, onReset } = options;
+        options.getState = () => withSwitch(getState());
+        options.onReset = () => withSwitch(onReset());
+        return options;
+    }
+
+    _currentState() {
+        const { restoreLast, ...state } = super._currentState();
+        return state;
+    }
+
+    getFilterState() {
+        return normalizeCardexState(cdxSearch).state;
+    }
+
+    /** @returns {string[]} what an older (v1) or damaged state held that could not be used */
+    applyFilterState(raw, { run = false } = {}) {
+        const { state, dropped } = normalizeCardexState(raw);
+        cdxSearch = state;
+        if (run) runSearch();
+        else syncToolbar();
+        return dropped;
     }
 
     getFeatureKeys() { return ['hideOwned', 'hidePossible', 'excludeForks']; }
 
+    runSavedSearch(name) {
+        const entry = getSearch(savedStore, PROVIDER_ID, name);
+        if (!entry) return;
+        const dropped = this.applyFilterState(entry.state, { run: true });
+        this.rememberFeatures();
+        // an older saved search says once per session what it lost
+        if (dropped.length && !droppedToldFor.has(name)) {
+            droppedToldFor.add(name);
+            showToast(`“${name}” was saved by an older version; left out: ${dropped.map(k => FIELD_NAMES[k] || k).join(', ')}`, 'warning', 6000);
+        }
+    }
+
+    filterByAuthor(row) { filterByAuthor(row); }
+
     init() {
-        migrateCardexPresets({ get: (k) => CoreAPI.getSetting(k), set: (k, v) => CoreAPI.setSetting(k, v) }, this.provider?.id);
+        migrateCardexPresets(savedStore, this.provider?.id);
         super.init();
         this.buildLocalLibraryLookup();
         initCardexView();
@@ -960,22 +890,12 @@ ${this.renderSavedSearchesControl()}
 
     applyDefaults(defaults) {
         // A restored search keeps its own sort; a fresh one takes the default from Settings > Online
-        if (!cdxRestored && defaults.sort && CARDEX_SORTS.some(s => s.value === defaults.sort)) {
-            cdxSearch = { ...cdxSearch, sort: defaults.sort };
-            setVal('cdxSortSelect', defaults.sort);
-            updateOpenOnSiteLink();
-        }
-        if (defaults.hideOwned) {
-            cdxHideOwned = true;
-            const el = document.getElementById('cdxFilterHideOwned');
-            if (el) el.checked = true;
-        }
-        if (defaults.hidePossible) {
-            cdxHidePossible = true;
-            const el = document.getElementById('cdxFilterHidePossible');
-            if (el) el.checked = true;
-        }
-        updateFiltersButton();
+        const patch = {};
+        if (!cdxRestored && defaults.sort && CARDEX_SORTS.some(s => s.value === defaults.sort)) patch.sort = defaults.sort;
+        if (defaults.hideOwned) patch.hideOwned = true;
+        if (defaults.hidePossible) patch.hidePossible = true;
+        cdxSearch = normalizeCardexState({ ...cdxSearch, ...patch }).state;
+        syncToolbar();
     }
 
     activate(container, options = {}) {
@@ -996,6 +916,10 @@ ${this.renderSavedSearchesControl()}
             this.buildLocalLibraryLookup();
             this.reconnectImageObserver();
         }
+        // The top area is wired once per DOM; this re-wires one rebuilt without domRecreated.
+        this._initSheetTop();
+        syncToolbar();
+        refreshResultLine();
 
         // Test for real cards, not child nodes: an aborted load leaves skeletons
         const grid = document.getElementById('cdxGrid');
