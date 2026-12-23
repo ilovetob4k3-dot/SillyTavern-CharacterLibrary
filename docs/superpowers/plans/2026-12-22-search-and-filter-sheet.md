@@ -57,7 +57,9 @@ Saucepan's search answers only a signed-in session (an anonymous request returns
 - Create: `docs/superpowers/specs/2026-12-22-saucepan-filter-check.md`
 
 **Interfaces:**
-- Produces: the list of confirmed fields that Tasks 10 and 11 use. Any field marked "ignored" there is left out of `saucepanSearchBody` and the sheet.
+- Produces:
+  - the list of confirmed fields that Tasks 10 and 11 use. Any field marked "ignored" there is left out of `saucepanSearchBody` and the sheet;
+  - `SAUCEPAN_TAG_LIST` and `SAUCEPAN_CW_TAGS` in `modules/providers/saucepan/saucepan-tag-list.js`.
 
 Fields and values to check. They come from Saucepan's site code, `s1.js` on saucepan.ai, fetched 2026-12-22:
 
@@ -82,10 +84,15 @@ Fields and values to check. They come from Saucepan's site code, `s1.js` on sauc
 - [ ] **Step 2:** In the same tab, use `javascript_tool` to replay that search with `fetch`, the way the page sends it, once per row of the table: change one field only, with `limit: 24`. Record the `total_count` and the first 3 ids next to a baseline run.
   Expected: each field changes the total or the order. A field that changes nothing, or that returns an error, is marked "ignored".
 - [ ] **Step 3:** Write the results table into the check document, one row per field: field, value, baseline total, total, applied yes/no.
+- [ ] **Step 3b:** Extract Saucepan's full tag list from `s1.js`:
+  - the taxonomy behind `GY()`, the roots and their children used by `Td()`;
+  - the content-warning list `tmn`.
+
+  Write it to `modules/providers/saucepan/saucepan-tag-list.js` as `export const SAUCEPAN_TAG_LIST = [{slug, label, parent|null}]` and `export const SAUCEPAN_CW_TAGS = [...]`. Note in the check document how many tags it holds against `SAUCEPAN_KNOWN_TAGS` in `saucepan-browse.js`.
 - [ ] **Step 4:** Commit.
 
 ```bash
-git add -- docs/superpowers/specs/2026-12-22-saucepan-filter-check.md && git commit -m "Saucepan filter fields checked live" -- docs/superpowers/specs/2026-12-22-saucepan-filter-check.md
+git add -- docs/superpowers/specs/2026-12-22-saucepan-filter-check.md modules/providers/saucepan/saucepan-tag-list.js && git commit -m "Saucepan filter fields checked live; full tag list" -- docs/superpowers/specs/2026-12-22-saucepan-filter-check.md modules/providers/saucepan/saucepan-tag-list.js
 ```
 
 ---
@@ -137,8 +144,8 @@ test('restore puts a deleted entry back exactly', () => {
 ### Task 3: Shared sheet model: chips, saved-row decisions
 
 **Files:**
-- Create: `modules/providers/filter-sheet/sheet-model.js`
-- Test: `tests/sheet-model.test.mjs`
+- Create: `modules/providers/filter-sheet/sheet-model.js`, `modules/providers/filter-sheet/tag-groups.js`
+- Test: `tests/sheet-model.test.mjs`, `tests/tag-groups.test.mjs`
 
 **Interfaces:**
 - Produces:
@@ -156,6 +163,18 @@ test('restore puts a deleted entry back exactly', () => {
     - Then `<button class="fs-saved-new">+ Save</button>`.
     - All text is escaped.
   - `sameState(a, b, normalize) → boolean`: `JSON.stringify(normalize(a)) === JSON.stringify(normalize(b))`.
+- Produces, in `tag-groups.js` (shared by cardex and Saucepan):
+  - Type `TagKeys = { inc, exc, groups }`: the state keys for must-have, must-not and Any-of groups. cardex uses `{inc:'tags', exc:'notTags', groups:'anyTags'}`; Saucepan uses `{inc:'tags', exc:'excludedTags', groups:'anyTags'}`.
+  - `tagPlace(state, keys, slug) → 'inc'|'exc'|'or'|null`
+  - `applyTagOp(state, keys, {op, tag, target}, {max = 20} = {}) → {state, error?: 'max'}`.
+    - **plus / minus** toggle the tag in `inc` / `exc`, after removing it from every other place.
+    - **or** on a grouped tag ungroups it.
+    - **orWith `{group:i}`** adds the tag to group `i`.
+    - **orWith `{tag:t}`** removes `t` from `inc` and adds the group `[t, slug]`.
+    - **ungroup** removes the tag from its group.
+    - A group left with one tag becomes an `inc` entry.
+    - Adding past `max` tags in all returns the state unchanged, with `error: 'max'`.
+  - `orTargets(state, keys, slug) → [{label, target}]`: the groups not holding `slug` (`label` "a or b") and the `inc` tags other than `slug`.
 
 - [ ] **Step 1: Write the failing tests**
   - `renderChipStrip([], { defaultLine: 'Newest added · all cards' })` contains `fs-default-line` and the line.
@@ -166,7 +185,13 @@ test('restore puts a deleted entry back exactly', () => {
     - `{tapped:'a', activeName:'a', isEdited:true}` → `'run'`;
     - `{tapped:'b', activeName:'a', isEdited:false}` → `'run'`.
   - `renderSavedRow([{name:'x'},{name:'y'}], 'y')` has `aria-pressed="true"` only on `y`, and ends with `fs-saved-new`.
-- [ ] **Step 2:** Run `node --test tests/sheet-model.test.mjs`. Expected: FAIL (module not found).
+  - `tag-groups` cases, using cardex keys:
+    - plus `knight`, then orWith `elf` → `{tag:'knight'}` gives `anyTags [['knight','elf']]` and `tags []`;
+    - orWith `royalty` → `{group:0}` gives three members;
+    - ungrouping `royalty` and `elf` leaves `tags ['knight']` and `anyTags []`;
+    - minus on a grouped tag moves it to `notTags`;
+    - the 21st tag returns `error 'max'`.
+- [ ] **Step 2:** Run `node --test tests/sheet-model.test.mjs tests/tag-groups.test.mjs`. Expected: FAIL (module not found).
 - [ ] **Step 3:** Implement `sheet-model.js` as specified. Reuse the escape helper pattern from `saved-searches-view.js`.
 - [ ] **Step 4:** Run `node --test tests/*.test.mjs`. Expected: all pass.
 - [ ] **Step 5:** Commit: `git add modules/providers/filter-sheet tests/sheet-model.test.mjs && git commit -m "Filter sheet: chips and saved-row model"`.
@@ -340,12 +365,8 @@ test('restore puts a deleted entry back exactly', () => {
     - `deletedAll` → `deleted_from_source=true`; `deletedSome` → `deleted_from_any_source=true`.
     - `hideOwned` and `hidePossible` are never sent; they are client-side.
   - `cardexChips(state) → Chip[]`: one chip per difference from the defaults, plus `default`-tone chips `"Under 300 tokens hidden (default)"` (patch `{minTokens:0}`, not shown when `kind === 'lorebook'`) and `"No cover hidden (default)"` (patch `{hasCover:false}`).
-  - `reduceCardex(state, action) → state`, implementing the tag rules:
-    - **plus / minus:** toggle the tag in `tags` / `notTags`, removing it from every other place first.
-    - **or on a grouped tag:** ungroup it.
-    - **orWith `{group:i}`:** add the tag to that group.
-    - **orWith `{tag}`:** remove that tag from `tags` and add the group `[tag, slug]`.
-    - **A group left with one tag** becomes a `tags` entry.
+  - `reduceCardex(state, action) → state`:
+    - **Tags:** `tag` actions go through `applyTagOp(state, {inc:'tags', exc:'notTags', groups:'anyTags'}, action)` from Task 3.
     - **Authors:** `toggle` adds or removes, at most 20; `mode` switches between `any` and `exclude` and keeps the list.
     - **Sources:** `mode` changes only the sheet's `srcMode`. `srcMode` is UI state kept outside saved state, under `state._ui`, and stripped by `normalize`. `toggle` moves a value into the list for the current mode, or clears it.
   - `countCardexFilters(state) → number` (real chips).
@@ -360,10 +381,7 @@ test('restore puts a deleted entry back exactly', () => {
     - `{authors:['chub/a','risuai/b']}` → `any_author=chub/a,risuai/b`;
     - `{authors:['chub/a'], authorMode:'exclude'}` → `not_author=chub/a`.
   - `{added:{preset:'week'}}` with today `2026-12-22` → `added_after=2026-12-15`.
-  - The reducer sequence from the prototype test:
-    - plus knight, then orWith elf→knight gives `anyTags [['knight','elf']]` and `tags []`;
-    - orWith royalty→group 0 gives three members;
-    - ungrouping two of them leaves `tags ['knight']`, `anyTags []`.
+  - `reduceCardex` with a `tag` `plus` action on `knight` gives `tags ['knight']`. The group rules themselves are tested in Task 3.
   - Typing `-sapphic` is not this module's job (the alias lookup is in Task 8); here, `minus` on `wlw` → `notTags ['wlw']`.
   - Migration:
     - `normalizeCardexState({q:'x', author:'Bob', anyTags:[['a','b']], minTokens:null})` gives `dropped ['author']`, `anyTags [['a','b']]`, `minTokens 300`;
@@ -495,13 +513,13 @@ test('restore puts a deleted entry back exactly', () => {
   - `openDefinition: true`
   - `groupChats: 'any'` (any | any_pairing | same_creator | same_collection)
   - `creators: 'all'` (all | following | not_following)
-  - `matchAllTags: true`
+  - `anyTags: []` (Any-of groups; `tags` are the + tags and `excludedTags` the − tags)
   - `matchAllFandoms: false`
 - `hideExtreme` and `showLocked` are removed from the state. Old values map: `contentWarnings = !hideExtreme`, `openDefinition = !showLocked`. Legacy sorts map `saucepan_new` → `new`, `saucepan_trending` → `trending`, `saucepan_popular` → `popular`.
 - `SAUCEPAN_FEATURE_KEYS = ['hideOwned','hidePossible','openDefinition','customProvidersOnly']`. A stored `showLocked` feature maps on read.
 - Produces `saucepanSearchBody(state, {limit, offset, persistentExclude = [], cwTags = SAUCEPAN_CW_EXTREME_TAGS, today = new Date()}) → body`. Rules:
   - `text_search` is the query or `null`.
-  - `cnf_tags`: `matchAllTags` → `tags.map(t=>[t])`, otherwise `[tags]`. Omitted when there are no tags.
+  - `cnf_tags`: `[...tags.map(t => [t]), ...anyTags]`. Omitted when both are empty.
   - `excluded_tags`: `excludedTags` ∪ `persistentExclude` ∪ (`contentWarnings ? [] : cwTags`).
   - `fandom_tags`, `excluded_fandom_tags`, and `match_all_fandom_tags: matchAllFandoms`.
   - `sus: nsfw`.
@@ -512,14 +530,15 @@ test('restore puts a deleted entry back exactly', () => {
   - `posted_at_from` / `posted_at_to`: presets day / week / 2 weeks / month / 3 months / 6 months / year = 1 / 7 / 14 / 30 / 90 / 180 / 365 days, `YYYY-MM-DD`.
   - `open_definition_only: openDefinition`; `hide_hidden_content: false`.
 - `saucepanChips(state) → Chip[]` and `reduceSaucepan(state, action) → state`:
-  - tri-state tag/fandom rows cycle include → exclude → off;
-  - the "Match all included" switch.
+  - `tag` actions go through `applyTagOp(state, {inc:'tags', exc:'excludedTags', groups:'anyTags'}, action)` (Task 3);
+  - fandom rows cycle include → exclude → off;
+  - the fandoms' "Match all included" switch.
 - `searchSaucepan(opts)` in `saucepan-api.js` takes `{body}`, built by `saucepanSearchBody`, and posts it as is. Its other options stay for callers that pass none.
 
 - [ ] **Step 1: Write the failing tests:**
   - `saucepanSearchBody(SAUCEPAN_DEFAULT_STATE, {limit:24, offset:0})` has `order_by 'created_unfiltered'`, `open_definition_only true`, `extra_spicy null`, no `cnf_tags`, and no `group_chat_filter` or `min_portrait_count` keys.
-  - `{tags:['a','b'], matchAllTags:false}` → `cnf_tags [['a','b']]`; with `matchAllTags:true` → `[['a'],['b']]`.
-  - `{contentWarnings:false}` → `excluded_tags` contains every `SAUCEPAN_CW_EXTREME_TAGS` entry.
+  - `{tags:['a'], anyTags:[['b','c']]}` → `cnf_tags [['a'],['b','c']]`.
+  - `{contentWarnings:false}` → `excluded_tags` contains every `SAUCEPAN_CW_EXTREME_TAGS` entry. (Task 1 may have replaced that list with `SAUCEPAN_CW_TAGS`; use whichever `saucepan-api.js` exports.)
   - `{must:{portraits:true, scenarios:true}}` → `min_portrait_count 1`, `min_scenario_count 2`.
   - `{posted:{preset:'2w'}}` with today `2026-12-22` → `posted_at_from '2026-12-08'`.
   - Migration: `normalizeSaucepanState({sort:'saucepan_trending', hideExtreme:true, showLocked:true})` gives `sort 'trending'`, `contentWarnings false`, `openDefinition false`, `dropped []`.
@@ -538,7 +557,7 @@ test('restore puts a deleted entry back exactly', () => {
 - Test: `tests/saucepan-browse-state.test.mjs` (extend)
 
 **Interfaces:**
-- Consumes: Tasks 6 and 10.
+- Consumes: Tasks 1, 6 and 10.
 - Produces `saucepanSheetSpec(view)`. Its sections follow the prototype's Saucepan screen, in order:
   1. Search;
   2. Sort, with the two-News help line;
@@ -546,7 +565,8 @@ test('restore puts a deleted entry back exactly', () => {
   4. Content (Content warnings, Spicy, Extra spicy);
   5. Must have;
   6. Group chats and Creators. Creators is left out of `sections` while `saucepanMe` has no user, and `reduceSaucepan` resets `creators` to `'all'` then;
-  7. Tags & fandoms. Rows come from `saucepanDiscoveredTags` and `fetchSaucepanFandoms()`, as today's pickers do. The tri-state rows show current include/exclude;
+  7. Tags: the shared `tagPicker`. Rows come from `SAUCEPAN_TAG_LIST` (Task 1) ∪ `saucepanDiscoveredTags`, filtered by the typed text, 8 at a time, with "Load more". There are no counts.
+     Fandoms: a `triList` from `fetchSaucepanFandoms()` with the "Match all included" switch;
   8. Character Library (Hide owned, Hide possible, Custom providers allowed);
   9. Saved searches.
 

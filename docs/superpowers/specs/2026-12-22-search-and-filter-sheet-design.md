@@ -132,11 +132,14 @@ confirmed live before it ships, see Verification):
 - Group chats: Any policy, Any pairing, Same creator, Same collection → `group_chat_filter`.
 - Creators: All, Followed, Not followed → `creator_follow_filter`. Needs a signed-in Saucepan session;
   hidden when CL has none.
-- Tags & fandoms: Tags / Fandoms tabs, search, tri-state rows (include → exclude → off), and a
-  "Match all included" switch. Tags go as Saucepan's own site sends them:
-  - `cnf_tags`, groups of tags where a card must match one tag from each group;
-  - match all = one group per tag, match any = one group holding them all;
-  - fandoms use `match_all_fandom_tags`.
+- Tags: the same + / or / − picker as cardex (user's choice, 2026-12-22).
+  - Sent as Saucepan's own site sends them: `cnf_tags`, groups of tags where a card must match one
+    tag from each group. A + tag is a group of one, and an "Any of" group is one group.
+  - − tags go in `excluded_tags`.
+  - Rows come from Saucepan's full tag list, taken from its site code, plus tags seen in results.
+    Saucepan gives no counts, so rows show none.
+- Fandoms: tri-state rows (include → exclude → off), and a "Match all included" switch →
+  `fandom_tags` / `excluded_fandom_tags` / `match_all_fandom_tags`.
 - Character Library: Hide owned, Hide possible matches, Custom providers allowed. These keep their
   "stay as you leave them" behaviour from the first release.
 
