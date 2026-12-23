@@ -83,11 +83,12 @@ test('reduceUi: null for actions that change the filters', () => {
     ]) assert.equal(reduceUi({}, action), null);
 });
 
-test('keepsNode: focused text, date and number inputs stay in the document, other controls are re-made', () => {
+test('keepsNode: focused text, date and number inputs and selects stay in the document, other controls are re-made', () => {
     assert.equal(keepsNode({ tagName: 'INPUT', type: 'text' }), true);
     assert.equal(keepsNode({ tagName: 'INPUT', type: 'date' }), true);
     assert.equal(keepsNode({ tagName: 'INPUT', type: 'number' }), true);
-    assert.equal(keepsNode({ tagName: 'SELECT', type: 'select-one' }), false);
+    assert.equal(keepsNode({ tagName: 'SELECT', type: 'select-one' }), true, 'its picker may be open');
+    assert.equal(keepsNode({ tagName: 'INPUT', type: 'checkbox' }), false);
     assert.equal(keepsNode({ tagName: 'BUTTON', type: 'button' }), false);
     assert.equal(keepsNode(null), false);
 });
@@ -131,6 +132,20 @@ test('submit closes the sheet and runs the search typed into it', () => {
     sheet._dispatch(keyAction({ key: 'Enter', isComposing: false, target: el({ fsAction: 'set', key: 'q', fsSubmit: '1' }, { value: 'elf' }) }));
     assert.equal(sheet.isOpen(), false);
     assert.deepEqual(commits, [{ q: 'elf' }]);
+});
+
+test('Reset tells the source that each lookup box with text is empty now, so its rows go back to the most-used list', () => {
+    const lookups = [];
+    const sheet = openSheet({ onLookup: (key, text) => lookups.push([key, text]), onReset: () => ({ q: '' }) });
+    sheet._dispatch({ type: 'lookup', key: 'tags', value: 'elf' });
+    sheet._dispatch({ type: 'lookup', key: 'authors', value: '' });
+    sheet._dispatch({ type: 'lookup', key: 'fandoms', value: 'zel' });
+    lookups.length = 0;
+    sheet._reset();
+    assert.deepEqual(lookups, [['tags', ''], ['fandoms', '']], 'only the boxes that had text');
+    assert.deepEqual(sheet._state._ui, {});
+    sheet._reset();
+    assert.deepEqual(lookups, [['tags', ''], ['fandoms', '']], 'a second Reset has nothing to clear');
 });
 
 /** Just enough of a DOM for open(): elements keep their children and listeners, focus is recorded. */

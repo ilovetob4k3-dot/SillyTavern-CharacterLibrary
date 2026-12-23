@@ -458,6 +458,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             switchView: window.switchView, addTag: window.addTag,
             removeTag: window.removeTag, showSheetAutocomplete: window.showSheetAutocomplete,
             pushOverlayGuard: window.pushOverlayGuard, clHasOpenLayer: window.clHasOpenLayer,
+            clCloseTopLayer: window.clCloseTopLayer,
         };
         ctx.restore.push(() => { Object.keys(g).forEach(k => { try { window[k] = g[k]; } catch {} }); });
 
@@ -1198,6 +1199,11 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 ...(window._overlayRegistry || []).filter(r => r.static !== false).map(r => r.id)]);
         }
 
+        // Every layer Back can close, top first. A [selector, close] entry is open while its selector
+        // matches. A function entry looks for its layer and returns the function that closes it, or
+        // null when that layer is not open; the closer is told whether Back came through history.
+        // closeTopLayer (Back) and hasOpenModals (the app, the leave-page safety net) both read this one
+        // list, so they agree on what is open.
         const stack = [
             // Tier 0 - avatar/gallery quick-view (highest z-index)
             ['#browseAvatarViewer', el => el.remove()],
@@ -1210,13 +1216,12 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
 
             // When char details is stacked above another modal, unwind its layers first
             () => {
-                if (!document.body.classList.contains('char-modal-above')) return false;
+                if (!document.body.classList.contains('char-modal-above')) return null;
                 // A visible showConfirm outranks everything here (z-10003) but matches neither
                 // selector below; close it via its registry entry so the promise resolves as cancel
                 const cc = document.getElementById('clConfirmOverlay');
                 if (cc && !cc.classList.contains('hidden')) {
-                    (window._overlayRegistry || []).find(r => r.id === 'clConfirmOverlay')?.close(cc);
-                    return true;
+                    return () => (window._overlayRegistry || []).find(r => r.id === 'clConfirmOverlay')?.close(cc);
                 }
                 // Close the topmost non-pinned modal first (eg. preImportDuplicateModal
                 // or localizeModal opened on top of charModal). Covers both class
@@ -1225,58 +1230,60 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 const unpinned = visible.filter(m => !m.style.getPropertyPriority('z-index'));
                 if (unpinned.length > 0) {
                     const top = unpinned[unpinned.length - 1];
-                    if (top.classList.contains('cl-modal')) top.classList.remove('visible');
-                    else top.classList.add('hidden');
-                    return true;
+                    return () => {
+                        if (top.classList.contains('cl-modal')) top.classList.remove('visible');
+                        else top.classList.add('hidden');
+                    };
                 }
                 const charModal = document.getElementById('charModal');
-                if (charModal && !charModal.classList.contains('hidden')) { window.maybeCloseModal?.(); return true; }
-                return false;
+                if (charModal && !charModal.classList.contains('hidden')) return () => window.maybeCloseModal?.();
+                return null;
             },
 
             // Tier 1.5 - catch-all for dynamic modal-overlays
             () => {
                 for (const el of document.querySelectorAll('.modal-overlay:not(.hidden)')) {
-                    if (!getStaticOverlays().has(el.id)) {
-                        el.remove();
-                        return true;
-                    }
+                    if (!getStaticOverlays().has(el.id)) return () => el.remove();
                 }
-                return false;
+                return null;
             },
 
             // Tier 1.55 - online search overlay (close + rearm in one shot)
             // Must run before Tier 1.6 so the rearm isn't bypassed
             () => {
                 const ov = document.getElementById('mobileOnlineSearchOverlay');
-                if (!ov || ov.classList.contains('hidden')) return false;
-                const reg = (window._overlayRegistry || []).find(r => r.id === 'mobileOnlineSearchOverlay');
-                if (reg?.close) reg.close(ov);
-                else ov.classList.add('hidden');
-                // Rearm if provider query active so next back pops Tier 7
-                const provider = window.ProviderRegistry?.getActiveProvider?.();
-                const browseView = provider?.browseView;
-                if (browseView) {
-                    const modes = browseView.getSearchModes?.() || ['character'];
-                    for (const mode of modes) {
-                        const inputId = browseView.getSearchInputId?.(mode);
-                        if (!inputId) continue;
-                        const input = document.getElementById(inputId);
-                        if (input && input.value.trim()) { pushGuard(); break; }
+                if (!ov || ov.classList.contains('hidden')) return null;
+                return (viaHistory) => {
+                    const reg = (window._overlayRegistry || []).find(r => r.id === 'mobileOnlineSearchOverlay');
+                    if (reg?.close) reg.close(ov);
+                    else ov.classList.add('hidden');
+                    // Rearm if provider query active so next back pops Tier 7. A host that calls
+                    // clCloseTopLayer needs no history entry for that.
+                    if (!viaHistory) return;
+                    const provider = window.ProviderRegistry?.getActiveProvider?.();
+                    const browseView = provider?.browseView;
+                    if (browseView) {
+                        const modes = browseView.getSearchModes?.() || ['character'];
+                        for (const mode of modes) {
+                            const inputId = browseView.getSearchInputId?.(mode);
+                            if (!inputId) continue;
+                            const input = document.getElementById(inputId);
+                            if (input && input.value.trim()) { pushGuard(); break; }
+                        }
                     }
-                }
-                return true;
+                };
             },
 
             // Tier 1.56 - mobile chars search overlay (close only; rearm comes from input listener)
             () => {
                 const ov = document.querySelector('.mobile-search-overlay:not(.hidden)');
-                if (!ov) return false;
-                ov.classList.add('hidden');
-                const searchBox = document.querySelector('.search-box');
-                const searchArea = document.querySelector('.search-area');
-                if (searchBox && searchArea) searchArea.insertBefore(searchBox, searchArea.firstChild);
-                return true;
+                if (!ov) return null;
+                return () => {
+                    ov.classList.add('hidden');
+                    const searchBox = document.querySelector('.search-box');
+                    const searchArea = document.querySelector('.search-area');
+                    if (searchBox && searchArea) searchArea.insertBefore(searchBox, searchArea.firstChild);
+                };
             },
 
             // Tier 1.6 - registered overlays. Must close before Tier 2 confirm modals.
@@ -1291,9 +1298,9 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                         : el.classList.contains('cl-modal')
                             ? el.classList.contains('visible')
                             : !el.classList.contains('hidden');
-                    if (visible) { reg.close(el); return true; }
+                    if (visible) return () => reg.close(el);
                 }
-                return false;
+                return null;
             },
 
             // Tier 2 - confirm/dialog modals (z-2000+)
@@ -1319,12 +1326,9 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 const ids = reg?.getPreviewModalIds?.() || [];
                 for (const id of ids) {
                     const el = document.getElementById(id);
-                    if (el && !el.classList.contains('hidden')) {
-                        reg.closeActivePreviewModal();
-                        return true;
-                    }
+                    if (el && !el.classList.contains('hidden')) return () => reg.closeActivePreviewModal();
                 }
-                return false;
+                return null;
             },
 
             // Tier 4 - in-modal sub-views
@@ -1337,48 +1341,40 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             // Tier 6 - dropdowns (browse filter dropdowns are relocated to body on mobile)
             ['#moreOptionsMenu:not(.hidden)',     el => el.classList.add('hidden')],
             ['#settingsMenu:not(.hidden)',        el => el.classList.add('hidden')],
-            () => {
-                // .browse-tags-dropdown and .browse-features-dropdown are also .dropdown-menu,
-                // so this single query catches all three.
-                const dd = document.querySelector('body > .dropdown-menu[data-mobile-relocated]:not(.hidden)');
-                if (dd) { dd.classList.add('hidden'); return true; }
-                return false;
-            },
+            // .browse-tags-dropdown and .browse-features-dropdown are also .dropdown-menu,
+            // so this single selector catches all three.
+            ['body > .dropdown-menu[data-mobile-relocated]:not(.hidden)', el => el.classList.add('hidden')],
 
             // Tier 7 - active text search on characters / chats view
             // (both views share #searchInput; chats listens to 'input' for re-render)
             () => {
                 const view = window.getCurrentView?.();
-                if (view !== 'characters' && view !== 'chats') return false;
+                if (view !== 'characters' && view !== 'chats') return null;
                 const input = document.getElementById('searchInput');
-                if (!input || !input.value.trim()) return false;
-                input.value = '';
-                document.getElementById('clearSearchBtn')?.classList.add('hidden');
-                if (view === 'characters') window.performSearch?.();
-                // Always fire input event so the chats module (and any other
-                // input listeners) pick up the cleared state too.
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-                return true;
+                if (!input || !input.value.trim()) return null;
+                return () => {
+                    input.value = '';
+                    document.getElementById('clearSearchBtn')?.classList.add('hidden');
+                    if (view === 'characters') window.performSearch?.();
+                    // Always fire input event so the chats module (and any other
+                    // input listeners) pick up the cleared state too.
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                };
             },
 
             // Tier 7 - active search on online view (current provider, any mode)
             () => {
-                if (window.getCurrentView?.() !== 'online') return false;
+                if (window.getCurrentView?.() !== 'online') return null;
                 const provider = window.ProviderRegistry?.getActiveProvider?.();
                 const browseView = provider?.browseView;
-                if (!browseView) return false;
-                const modes = browseView.getSearchModes?.() || ['character'];
-                let cleared = false;
-                for (const mode of modes) {
+                if (!browseView) return null;
+                const modes = (browseView.getSearchModes?.() || ['character']).filter((mode) => {
                     const inputId = browseView.getSearchInputId?.(mode);
-                    if (!inputId) continue;
-                    const input = document.getElementById(inputId);
-                    if (input && input.value.trim()) {
-                        browseView.performSearch?.(mode, '');
-                        cleared = true;
-                    }
-                }
-                return cleared;
+                    const input = inputId && document.getElementById(inputId);
+                    return !!input?.value.trim();
+                });
+                if (!modes.length) return null;
+                return () => { for (const mode of modes) browseView.performSearch?.(mode, ''); };
             },
         ];
 
@@ -1396,38 +1392,31 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         }
         window.pushOverlayGuard = pushGuard;
 
-        function closeTopLayer() {
-            for (let i = 0; i < stack.length; i++) {
-                const entry = stack[i];
+        /** The function that closes the top open layer, or null when nothing is open. */
+        function findTopLayer() {
+            for (const entry of stack) {
                 if (typeof entry === 'function') {
-                    if (entry()) return true;
+                    const close = entry();
+                    if (close) return close;
                     continue;
                 }
                 const [selector, closeFn] = entry;
                 const el = document.querySelector(selector);
-                if (el) { closeFn(el); return true; }
+                if (el) return () => closeFn(el);
             }
-            return false;
+            return null;
+        }
+
+        /** Closes (or clears) the top layer. `viaHistory`: Back came as a history step (the #g guards). */
+        function closeTopLayer(viaHistory = true) {
+            const close = findTopLayer();
+            if (!close) return false;
+            close(viaHistory);
+            return true;
         }
 
         function hasOpenModals() {
-            for (let i = 0; i < stack.length; i++) {
-                const entry = stack[i];
-                if (typeof entry === 'function') continue;
-                const [selector] = entry;
-                if (document.querySelector(selector)) return true;
-            }
-            for (const reg of (window._overlayRegistry || [])) {
-                const el = document.getElementById(reg.id);
-                if (!el) continue;
-                const visible = reg.visible
-                    ? reg.visible(el)
-                    : el.classList.contains('cl-modal')
-                        ? el.classList.contains('visible')
-                        : !el.classList.contains('hidden');
-                if (visible) return true;
-            }
-            return false;
+            return !!findTopLayer();
         }
 
         const classObserver = new MutationObserver((mutations) => {
@@ -1519,8 +1508,11 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         window.addEventListener('hashchange', onBack);
         window.addEventListener('popstate', onBack);
 
-        // For hosts that own the Back button (the Jiuguan CL Android app): an open layer means
-        // step back once and let onBack close it; nothing open means leave this page.
+        // For hosts that own the Back button (the Jiuguan CL Android app). clCloseTopLayer() is one
+        // Back press: it closes or clears the top layer at once, with no history step, and returns
+        // false when nothing was open, so the host leaves this page only then. clHasOpenLayer() is for
+        // older app builds, which step history back once (onBack closes the layer) while it is true.
+        window.clCloseTopLayer = () => closeTopLayer(false);
         window.clHasOpenLayer = hasOpenModals;
 
         // Safety net for Android skipping our guards: show "Leave site?" instead of dropping the tab.

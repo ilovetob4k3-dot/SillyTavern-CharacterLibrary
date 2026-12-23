@@ -55,7 +55,7 @@ export function keyAction({ key, isComposing, target }) {
 }
 
 /** Escape, but not one that an IME takes to cancel what is being composed (keyCode 229 is a key the IME has). */
-const isEscape = (e) => e.key === 'Escape' && !e.isComposing && e.keyCode !== 229;
+export const isEscape = (e) => e.key === 'Escape' && !e.isComposing && e.keyCode !== 229;
 
 const withUi = (state, slot, key, value) => ({
     ...state,
@@ -95,9 +95,11 @@ const sameData = (a, b) => a.tagName === b.tagName && JSON.stringify({ ...a.data
 /**
  * Whether a re-render has to leave this focused control where it is. Re-making a text or number box
  * drops the phone keyboard's half-typed word; re-making a date box sends typing back to its first
- * segment, and Chrome reports a change on every year digit.
+ * segment, and Chrome reports a change on every year digit; re-making a select while its picker is
+ * open sends the pick to the old, detached element, so it is lost.
  */
-export const keepsNode = (el) => el?.tagName === 'INPUT' && ['text', 'date', 'number'].includes(el.type);
+export const keepsNode = (el) => (el?.tagName === 'INPUT' && ['text', 'date', 'number'].includes(el.type))
+    || el?.tagName === 'SELECT';
 
 // A tap on a list row can add a chip above the list (+ elf, a fandom, an author), which would push
 // the rows down under the finger, so a quick second tap lands on the row above the one aimed at.
@@ -109,6 +111,22 @@ const rowKey = (row) => {
     const control = row.matches('[data-fs-action]') ? row : row.querySelector('[data-fs-action]');
     return control ? JSON.stringify({ ...control.dataset }) : null;
 };
+
+/**
+ * The focused control's twin in the re-rendered markup. In a list row that is the same control in the
+ * same row, not the chip above the list that carries the same data (the "+ elf" chip's ✕ and the elf
+ * row's +); elsewhere, the first control with the same data.
+ */
+function findTwin(fresh, focused) {
+    const twins = [...fresh.querySelectorAll('[data-fs-action]')].filter(el => sameData(el, focused));
+    const row = focused.closest?.(ROW);
+    const key = row && rowKey(row);
+    const inRow = key && twins.find((el) => {
+        const r = el.closest(ROW);
+        return r && rowKey(r) === key;
+    });
+    return inRow || twins[0] || null;
+}
 
 /** The list row a tapped control is in, and where it sits on screen; null outside a list. */
 export function rowAnchor(el) {
@@ -135,6 +153,15 @@ export function sameBoxValue(kept, twin) {
     return n(kept.value) === n(twin.value);
 }
 
+/** A kept select takes the re-render's options when they changed, its disabled state and its value. */
+function syncSelect(kept, twin) {
+    const value = twin.value;
+    const list = (sel) => [...sel.options].map(o => `${o.value}\u0000${o.text}`).join('\u0001');
+    if (list(kept) !== list(twin)) kept.replaceChildren(...twin.childNodes);
+    kept.disabled = twin.disabled;
+    if (kept.value !== value) kept.value = value;
+}
+
 /**
  * Swaps in new content around `kept`, which stays in the document. False when the new content has no matching place.
  */
@@ -144,7 +171,8 @@ function replaceAround(live, fresh, kept, twin) {
     let b = twin;
     for (; a !== live && b !== fresh; a = a.parentNode, b = b.parentNode) pairs.push([a, b]);
     if (a !== live || b !== fresh || pairs.some(([x, y]) => x.tagName !== y.tagName)) return false;
-    if (!sameBoxValue(kept, twin)) kept.value = twin.value;
+    if (kept.tagName === 'SELECT') syncSelect(kept, twin);
+    else if (!sameBoxValue(kept, twin)) kept.value = twin.value;
     for (const [node, match] of pairs) {
         const siblings = [...match.parentNode.childNodes];
         const at = siblings.indexOf(match);
@@ -224,11 +252,15 @@ export class FilterSheet {
         requestAnimationFrame(() => { if (this._els === els) sheet.classList.add('open'); });
 
         if (phone) {
-            // Android back hides the overlay itself, without calling any close function.
-            els.observer = new MutationObserver(() => {
-                if (overlay.classList.contains('hidden')) this.close(true);
+            // Android back closes the sheet itself, without calling any close function: CL's Back stack
+            // takes .open off the sheet to slide it down and hides the overlay 300 ms later. Close on
+            // the first of the two, so a second Back during the slide-out goes to the layer below.
+            const slidDown = (r) => r.target === sheet && /(^|\s)open(\s|$)/.test(r.oldValue || '') && !sheet.classList.contains('open');
+            els.observer = new MutationObserver((records) => {
+                if (overlay.classList.contains('hidden') || records.some(slidDown)) this.close(true);
             });
             els.observer.observe(overlay, { attributes: true, attributeFilter: ['class'] });
+            els.observer.observe(sheet, { attributes: true, attributeFilter: ['class'], attributeOldValue: true });
             window.pushOverlayGuard?.();
         }
     }
@@ -242,7 +274,9 @@ export class FilterSheet {
         document.removeEventListener('keydown', els.onPageKey);
         if (els.overlay.contains(document.activeElement)) document.activeElement.blur();
         els.sheet.classList.remove('open');
-        els.overlay.classList.add('fs-closing');
+        // hidden at once, so CL's Back stack no longer counts the sheet as open; CSS keeps it drawn
+        // while it slides out
+        els.overlay.classList.add('fs-closing', 'hidden');
         setTimeout(() => els.overlay.remove(), CLOSE_MS);
         const { normalize, onCommit } = this.opts;
         const current = saved(this._state);
@@ -257,7 +291,7 @@ export class FilterSheet {
         const focused = body.contains(document.activeElement) ? document.activeElement : null;
         const fresh = document.createElement('div');
         fresh.innerHTML = renderSections(this.opts.sections, this._state, this.opts.lookups(this._state));
-        const twin = focused && [...fresh.querySelectorAll('[data-fs-action]')].find(el => sameData(el, focused));
+        const twin = focused && findTwin(fresh, focused);
         const caret = isTextBox(focused) ? [focused.selectionStart, focused.selectionEnd] : null;
 
         if (!(twin && keepsNode(focused) && replaceAround(body, fresh, focused, twin))) {
@@ -386,7 +420,10 @@ export class FilterSheet {
 
     _reset() {
         const next = this.opts.onReset?.() ?? this.opts.getState();
+        // the lookup boxes empty with the rest; their source must drop the rows it found for the old text
+        const typed = Object.entries(this._state?._ui?.text || {}).filter(([, text]) => text);
         this._state = { ...saved(next), _ui: {} };
         this.refresh();
+        for (const [key] of typed) this.opts.onLookup?.(key, '');
     }
 }

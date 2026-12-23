@@ -36,6 +36,10 @@ html.cl-mobile .mobile-sheet.fs-sheet {
 /* the sheet takes focus itself (tabindex -1) so its keys keep working; it shows no focus ring */
 .fs-panel:focus, .fs-sheet:focus { outline: none; }
 .fs-closing { pointer-events: none; }
+/* A closing sheet is .hidden at once (CL's Back stack must not count it as open) but stays drawn
+   while it slides out. */
+html.cl-mobile .mobile-sheet-overlay.fs-closing.hidden { display: flex !important; }
+.fs-panel-overlay.fs-closing.hidden { display: block; }
 
 .fs-header { display: flex; flex-shrink: 0; align-items: center; gap: 4px; padding: 2px 8px 8px 18px; }
 .fs-panel .fs-header { padding-top: 10px; }
