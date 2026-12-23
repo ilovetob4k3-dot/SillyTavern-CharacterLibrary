@@ -12,7 +12,7 @@ import CoreAPI from '../../core-api.js';
 import { assignGalleryId, importFromPng, slugify } from '../provider-utils.js';
 import cardexBrowseView from './cardex-browse.js';
 import {
-    CARDEX_SITE, cardexCardPageUrl, cardexSlugOf, cardexOriginOf, fetchCardexCard, fetchCardexOrigin,
+    CARDEX_SITE, cardexCardPageUrl, cardexSlugOf, cardexOriginOf, cardexOriginId, fetchCardexCard, fetchCardexOrigin,
     downloadCardexJson, downloadCardexPicture,
 } from './cardex-api.js';
 
@@ -88,7 +88,7 @@ class CardexProvider extends ProviderBase {
             providerId: CARDEX_ID,
             id,
             fullPath: id,
-            origin: cardexOriginOf(ns.origin),
+            origin: cardexOriginId(ns.origin),
             linkedAt: ns.linkedAt || null,
         };
     }
@@ -106,7 +106,7 @@ class CardexProvider extends ProviderBase {
         const cached = _cachedLinkNode && _cachedLinkNode.slug === id ? _cachedLinkNode : null;
         char.data.extensions[CARDEX_ID] = {
             id,
-            origin: cardexOriginOf(linkInfo.origin) || cached?.origin || existing.origin || null,
+            origin: cardexOriginId(linkInfo.origin) || cached?.origin || cardexOriginId(existing.origin) || null,
             pageName: linkInfo.pageName || this.getListingName(cached) || existing.pageName || null,
             tagline: linkInfo.tagline || cached?.tagline || existing.tagline || null,
             linkedAt: linkInfo.linkedAt || new Date().toISOString(),
@@ -157,12 +157,19 @@ class CardexProvider extends ProviderBase {
         }
 
         const siteUrl = typeof ext?.cardex?.url === 'string' ? ext.cardex.url : '';
-        let origin = null;
+        let sitePath = null;
         try {
             const u = new URL(siteUrl);
-            if (/^(www\.)?cardex\.zip$/i.test(u.hostname)) origin = cardexOriginOf(decodeURIComponent(u.pathname));
+            if (/^(www\.)?cardex\.zip$/i.test(u.hostname)) sitePath = cardexOriginOf(decodeURIComponent(u.pathname));
         } catch { /* not a cardex download */ }
-        if (!origin || FOREIGN_PROVIDER_NAMESPACES.some(k => ext?.[k])) return null;
+        if (!sitePath || FOREIGN_PROVIDER_NAMESPACES.some(k => ext?.[k])) return null;
+        // The url is the main origin's website path; its entry in the download's own origins list
+        // gives the id the origin API takes (source / that site's id)
+        const source = sitePath.split('/')[0];
+        const listed = (Array.isArray(ext.cardex.origins) ? ext.cardex.origins : [])
+            .filter(o => o?.source === source && typeof o.id === 'string');
+        const named = listed.find(o => o.current !== false) || listed[0];
+        const origin = cardexOriginId(named && `${named.source}/${named.id}`) || cardexOriginId(sitePath);
 
         const detail = await fetchCardexOrigin(origin).catch(() => null);
         if (!detail) return null;
@@ -192,11 +199,20 @@ class CardexProvider extends ProviderBase {
         }
     }
 
-    // The origin's current card when the link knows its origin, else the linked slug's
+    // The origin's current card when the link knows its origin, else the linked slug's. An origin
+    // /origins does not know (404: an id kept in a form cardex no longer takes) falls back to the
+    // linked slug, and from there to the current card of the origin that slug's page names.
     async _currentDetail(linkInfo) {
-        const origin = cardexOriginOf(linkInfo?.origin);
-        if (origin) return fetchCardexOrigin(origin);
-        return fetchCardexCard(linkInfo?.id);
+        const origin = cardexOriginId(linkInfo?.origin);
+        if (!origin) return fetchCardexCard(linkInfo?.id);
+        try {
+            return await fetchCardexOrigin(origin);
+        } catch (e) {
+            if (e?.status !== 404 || !cardexSlugOf(linkInfo?.id)) throw e;
+        }
+        const linked = await fetchCardexCard(linkInfo.id);
+        if (!linked?.origin || linked.origin === origin) return linked;
+        return (await fetchCardexOrigin(linked.origin).catch(() => null)) || linked;
     }
 
     async fetchRemoteCard(linkInfo) {

@@ -107,6 +107,26 @@ export function cardexOriginOf(value) {
     return m && SOURCE_VALUES.has(m[1]) ? s : null;
 }
 
+const ORIGINS_API_PREFIX = '/api/v1/origins/';
+
+/**
+ * An origin as cardex's /origins API takes it (<source>/<external id>). cardex's website path for a
+ * Chub origin has a "characters" segment the API does not take (/chub/characters/<user>/<slug> is
+ * chub/<user>/<slug> there), and earlier imports kept the website path; this maps it.
+ */
+export function cardexOriginId(value) {
+    const s = cardexOriginOf(value);
+    return s ? s.replace(/^chub\/characters\//, 'chub/') : null;
+}
+
+/** The origin id of one of a card's origins: its api_path less /api/v1/origins/, else source and external id. */
+function originIdOf(o) {
+    const api = typeof o?.api_path === 'string' && o.api_path.startsWith(ORIGINS_API_PREFIX)
+        ? o.api_path.slice(ORIGINS_API_PREFIX.length) : null;
+    const ext = o?.source && o?.external_id ? `${o.source}/${o.external_id}` : null;
+    return cardexOriginId(api) || cardexOriginId(ext) || cardexOriginId(o?.path);
+}
+
 /**
  * A search result as the browse view reads it; null without a slug.
  * @returns {{id: string, slug: string, name: string, author: string, authorSource: string, authorHandle: string, tags: string[], tagline: string, nsfw: boolean, kind: string, tokens: number|null, popularity: number|null, thumb: string|null, image: string|null, updatedAt: string|null}|null}
@@ -268,9 +288,9 @@ export async function fetchCardexCard(slug, { signal = null } = {}) {
     return normalizeCardexDetail(await readJsonClassified(resp));
 }
 
-/** The card an origin holds now (its latest version). */
+/** The card an origin holds now (its latest version). Takes the website form of a Chub origin too. */
 export async function fetchCardexOrigin(origin, { signal = null } = {}) {
-    const path = cardexOriginOf(origin);
+    const path = cardexOriginId(origin);
     if (!path) throw new Error(`"${origin}" is not a cardex origin`);
     const encoded = path.split('/').map(encodeURIComponent).join('/');
     const resp = await cardexFetch(`${API}/origins/${encoded}`, { signal });
@@ -306,7 +326,7 @@ function normalizeCardexDetail(d) {
         description: typeof top.description?.value === 'string' ? top.description.value : (def.description || ''),
         creatorNotes: typeof def.creator_notes === 'string' ? def.creator_notes : '',
         firstMes: typeof def.first_mes === 'string' ? def.first_mes : '',
-        origin: cardexOriginOf(d.main_origin?.path ?? main?.path),
+        origin: (main && originIdOf(main)) || cardexOriginId(d.main_origin?.path),
         origins: origins.map(o => ({
             label: String(o?.source_label || o?.source || ''),
             url: typeof o?.source_url === 'string' && /^https?:\/\//.test(o.source_url) ? o.source_url : null,
