@@ -124,6 +124,7 @@ function openSheet(opts) {
 
 test('submit closes the sheet and runs the search typed into it', () => {
     globalThis.document ??= {};
+    globalThis.document.removeEventListener ??= () => {};
     const commits = [];
     const sheet = openSheet({ onCommit: (s) => commits.push(s) });
     sheet._dispatch({ type: 'set', key: 'q', value: 'elf' });
@@ -142,7 +143,10 @@ function fakeDom() {
             classList: { add() {}, remove() {}, contains: () => false },
             appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
             setAttribute(k, v) { this.attrs[k] = v; },
+            getAttribute(k) { return this.attrs[k] ?? null; },
             addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+            removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(f => f !== fn); },
+            compareDocumentPosition: () => 4, // whatever is asked about comes later in the document
             contains(x) { return x === this || this.children.some(c => c.contains(x)); },
             querySelector() {
                 for (const c of this.children) {
@@ -153,20 +157,100 @@ function fakeDom() {
                 return null;
             },
             querySelectorAll: () => [],
-            replaceChildren() {},
+            replaceChildren(...nodes) { this.children = nodes; },
             remove() {},
             focus() { doc.activeElement = this; },
-            blur() { if (doc.activeElement === this) doc.activeElement = null; },
-            fire(type, e) { for (const fn of this.listeners[type] || []) fn(e); },
+            blur() { if (doc.activeElement === this) doc.activeElement = doc.body; },
+            fire(type, e) { for (const fn of [...(this.listeners[type] || [])]) fn(e); },
         };
         return el;
     };
+    const docListeners = {};
     Object.assign(doc, {
-        createElement: make, getElementById: () => null, querySelectorAll: () => [],
+        createElement: make, getElementById: () => null, querySelectorAll: () => doc.openOverlays || [],
         documentElement: make('html'), body: make('body'),
+        listeners: docListeners,
+        addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
+        removeEventListener(type, fn) { docListeners[type] = (docListeners[type] || []).filter(f => f !== fn); },
+        fire(type, e) { for (const fn of [...(docListeners[type] || [])]) fn(e); },
     });
     return doc;
 }
+
+/** Runs `fn` with the fake DOM in place of the real globals. */
+async function withFakeDom(fn) {
+    const saved = { document: globalThis.document, raf: globalThis.requestAnimationFrame, gcs: globalThis.getComputedStyle, Node: globalThis.Node };
+    const doc = fakeDom();
+    globalThis.document = doc;
+    globalThis.requestAnimationFrame = () => {};
+    globalThis.getComputedStyle = (el) => ({ zIndex: el.style.zIndex ?? '' });
+    globalThis.Node ??= { DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 };
+    try {
+        await fn(doc);
+    } finally {
+        globalThis.document = saved.document;
+        globalThis.requestAnimationFrame = saved.raf;
+        globalThis.getComputedStyle = saved.gcs;
+        globalThis.Node = saved.Node;
+    }
+}
+
+function openFakeSheet(doc, commits) {
+    const sheet = new FilterSheet({
+        id: 'testSheet', sections: [], getState: () => ({ q: '' }),
+        reduce: (s, a) => (a.type === 'set' ? { ...s, [a.key]: a.value } : s),
+        onCommit: (s) => commits.push(s),
+    });
+    sheet.open();
+    const overlay = doc.body.children.at(-1);
+    return { sheet, overlay, panel: overlay.children[1] };
+}
+
+const escape = (extra = {}) => ({ key: 'Escape', stopPropagation() {}, ...extra });
+
+test('the wide panel can hold focus itself, and takes it when a re-render removes the focused control', async () => {
+    await withFakeDom((doc) => {
+        const { sheet, panel } = openFakeSheet(doc, []);
+        assert.equal(panel.attrs.tabindex, '-1', 'a click on blank space in the panel focuses the panel');
+        const body = panel.children.find(c => c.className === 'fs-body');
+        // a chosen chip's ✕ has focus; the re-render that removes the chip has no twin for it
+        const chipX = doc.createElement('button');
+        chipX.dataset.fsAction = 'tag';
+        body.appendChild(chipX);
+        chipX.focus();
+        sheet.refresh();
+        assert.equal(doc.activeElement, panel, 'focus stays in the panel, not on the page body');
+    });
+});
+
+test('Escape closes the panel with commit wherever focus is, and stops listening once it is closed', async () => {
+    await withFakeDom((doc) => {
+        const commits = [];
+        const { sheet } = openFakeSheet(doc, commits);
+        sheet._dispatch({ type: 'set', key: 'q', value: 'elf' });
+        doc.activeElement = doc.body; // focus dropped out of the panel
+        doc.fire('keydown', escape({ target: doc.body }));
+        assert.equal(sheet.isOpen(), false);
+        assert.deepEqual(commits, [{ q: 'elf' }]);
+        assert.equal((doc.listeners.keydown || []).length, 0, 'the document listener is removed on close');
+    });
+});
+
+test('Escape on the page leaves the panel open while another overlay sits above it', async () => {
+    await withFakeDom((doc) => {
+        const commits = [];
+        const { sheet, overlay } = openFakeSheet(doc, commits);
+        const menu = doc.createElement('div');
+        menu.className = 'fs-menu-overlay';
+        menu.style.zIndex = '1201';
+        doc.openOverlays = [overlay, menu]; // the saved-search menu, opened over the panel
+        doc.fire('keydown', escape({ target: doc.body }));
+        assert.equal(sheet.isOpen(), true);
+        doc.openOverlays = [overlay];
+        doc.fire('keydown', escape({ target: doc.body }));
+        assert.equal(sheet.isOpen(), false);
+    });
+});
 
 test('the wide panel takes focus when it opens, and Escape closes it with commit', async () => {
     const saved = { document: globalThis.document, raf: globalThis.requestAnimationFrame };

@@ -33,6 +33,8 @@ html.cl-mobile .mobile-sheet.fs-sheet {
     transition: transform 0.25s ease;
 }
 .fs-panel.open { transform: none; }
+/* the sheet takes focus itself (tabindex -1) so its keys keep working; it shows no focus ring */
+.fs-panel:focus, .fs-sheet:focus { outline: none; }
 .fs-closing { pointer-events: none; }
 
 .fs-header { display: flex; flex-shrink: 0; align-items: center; gap: 4px; padding: 2px 8px 8px 18px; }

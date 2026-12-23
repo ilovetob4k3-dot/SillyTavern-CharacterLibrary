@@ -6,6 +6,9 @@ import { sameState } from './sheet-model.js';
 
 const CLOSE_MS = 300;
 const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+// What can be open over the sheet: CL's modals and sheets, the saved-search menu, another source's panel
+const OVERLAYS = '.cl-modal.visible, .modal-glass:not(.hidden), .confirm-modal:not(.hidden), .cl-confirm-overlay:not(.hidden), '
+    + '.mobile-sheet-overlay:not(.hidden), .fs-menu-overlay, .fs-panel-overlay:not(.hidden)';
 
 /** The action a `data-fs-*` control stands for, or null. */
 export function parseAction(el) {
@@ -66,6 +69,21 @@ export function reduceUi(state, action) {
 }
 
 const saved = ({ _ui, ...state }) => state;
+
+const zIndexOf = (el) => {
+    const z = parseInt(getComputedStyle(el).zIndex, 10);
+    return Number.isFinite(z) ? z : 0;
+};
+
+/** Whether nothing else that is open sits above `overlay`: a higher z-index, or the same one later in the page. */
+function isTopmost(overlay) {
+    const mine = zIndexOf(overlay);
+    return ![...document.querySelectorAll(OVERLAYS)].some((el) => {
+        if (el === overlay || el.contains(overlay) || overlay.contains(el) || el.classList.contains('fs-closing')) return false;
+        const z = zIndexOf(el);
+        return z > mine || (z === mine && !!(overlay.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+    });
+}
 
 const isTextBox = (el) => el?.tagName === 'INPUT' && el.type === 'text';
 const isNumberBox = (el) => el?.tagName === 'INPUT' && el.type === 'number';
@@ -171,7 +189,9 @@ export class FilterSheet {
         if (topZ >= 1200) overlay.style.zIndex = String(topZ + 1);
         overlay.classList.remove('hidden');
         // Focus goes into the sheet, so the keyboard (and Escape) works there; there is no focus trap.
-        sheet.querySelector(FOCUSABLE)?.focus({ preventScroll: true });
+        (sheet.querySelector(FOCUSABLE) || sheet).focus({ preventScroll: true });
+        // Escape also works once focus has left the sheet (a click on the page behind a re-render)
+        document.addEventListener('keydown', els.onPageKey);
         sheet.offsetHeight; // reflow, so the slide-in animates
         requestAnimationFrame(() => { if (this._els === els) sheet.classList.add('open'); });
 
@@ -191,6 +211,7 @@ export class FilterSheet {
         this._els = null;
         this._countToken++;
         els.observer?.disconnect();
+        document.removeEventListener('keydown', els.onPageKey);
         if (els.overlay.contains(document.activeElement)) document.activeElement.blur();
         els.sheet.classList.remove('open');
         els.overlay.classList.add('fs-closing');
@@ -202,7 +223,7 @@ export class FilterSheet {
 
     refresh() {
         if (!this._els) return;
-        const { body } = this._els;
+        const { body, sheet } = this._els;
         const scroll = body.scrollTop;
         const focused = body.contains(document.activeElement) ? document.activeElement : null;
         const fresh = document.createElement('div');
@@ -215,6 +236,10 @@ export class FilterSheet {
             if (twin) {
                 twin.focus({ preventScroll: true });
                 if (caret) twin.setSelectionRange(...caret);
+            } else if (focused) {
+                // the focused control is gone (a chip's ✕, the search clear button): focus would drop
+                // to the page, out of reach of the sheet's keys
+                sheet.focus({ preventScroll: true });
             }
         }
         body.scrollTop = scroll;
@@ -255,6 +280,7 @@ export class FilterSheet {
         const backdrop = make('div', phone ? 'mobile-sheet-backdrop' : 'fs-backdrop', overlay);
         const sheet = make('div', phone ? 'mobile-sheet fs-sheet' : 'fs-panel', overlay);
         sheet.setAttribute('role', 'dialog');
+        sheet.setAttribute('tabindex', '-1'); // a click on blank space or a label keeps focus in the sheet
         sheet.setAttribute('aria-label', title);
         if (phone) make('div', 'mobile-sheet-handle', sheet);
 
@@ -275,14 +301,17 @@ export class FilterSheet {
 
         overlay._closeFn = () => this.close(true); // drag-to-dismiss
         backdrop.addEventListener('click', overlay._closeFn);
-        overlay.addEventListener('keydown', (e) => {
+        const onEscape = (e) => {
             if (e.key !== 'Escape') return;
             e.stopPropagation(); // nothing under the sheet closes on the same press
             this.close(true);
-        });
+        };
+        overlay.addEventListener('keydown', onEscape);
+        // Focus on the page itself: only while nothing else is open above the sheet (the saved-search menu)
+        const onPageKey = (e) => { if (e.key === 'Escape' && isTopmost(overlay)) onEscape(e); };
         this._wire(body);
         document.body.appendChild(overlay);
-        return { overlay, sheet, body, show };
+        return { overlay, sheet, body, show, onPageKey };
     }
 
     _wire(body) {
