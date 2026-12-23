@@ -208,7 +208,7 @@ function dateText(verb, { preset, from, to }) {
     return b ? `${verb} until ${b}` : null;
 }
 
-/** One chip per difference from the defaults, plus the two filters cardex applies by itself. @returns {Chip[]} */
+/** One chip per difference from the defaults, plus cardex's own filters where it applies them. @returns {Chip[]} */
 export function cardexChips(state) {
     const s = normalizeCardexState(state).state;
     const semantic = s.mode === 'semantic';
@@ -240,8 +240,10 @@ export function cardexChips(state) {
     if (s.kind !== 'both') add('kind', labelOf(CARDEX_KINDS, s.kind), { kind: 'both' });
     if (s.nsfw !== 'include') add('nsfw', labelOf(CARDEX_NSFW, s.nsfw), { nsfw: 'include' });
     const floor = CARDEX_DEFAULT_STATE.minTokens;
+    // cardex's two defaults don't apply to lorebooks, nor the token floor under a lower maximum
+    const characters = s.kind !== 'lorebook';
     if (s.minTokens === floor) {
-        if (s.kind !== 'lorebook') add('minTokens', `Under ${floor} tokens hidden (default)`, { minTokens: 0 }, 'default');
+        if (characters && (s.maxTokens == null || s.maxTokens >= floor)) add('minTokens', `Under ${floor} tokens hidden (default)`, { minTokens: 0 }, 'default');
     } else {
         add('minTokens', s.minTokens ? `≥ ${count(s.minTokens)} tokens` : `Under ${floor} tokens shown`, { minTokens: floor });
     }
@@ -250,8 +252,8 @@ export function cardexChips(state) {
         const label = dateText(verb, s[key]);
         if (label) add(key, label, { [key]: { ...CARDEX_DEFAULT_STATE[key] } });
     }
-    if (s.hasCover) add('hasCover', 'No cover hidden (default)', { hasCover: false }, 'default');
-    else add('hasCover', 'Cards without a cover shown', { hasCover: true });
+    if (!s.hasCover) add('hasCover', 'Cards without a cover shown', { hasCover: true });
+    else if (characters) add('hasCover', 'No cover hidden (default)', { hasCover: false }, 'default');
     off('excludeForks', 'No forks');
     off('deletedAll', 'Deleted from all sources');
     off('deletedSome', 'Deleted from a source');
@@ -327,7 +329,9 @@ export function reduceCardex(state, action) {
             const minus = text.startsWith('-');
             const tag = cardexTagSlug(minus ? text.slice(1) : text);
             if (!tag) return state;
-            const next = tagAction(state, { type: 'tag', op: minus ? 'minus' : 'plus', tag });
+            // Enter only adds; plus and minus on a tag already there would take it off
+            const there = tagPlace(state, TAG_KEYS, tag) === (minus ? 'exc' : 'inc');
+            const next = there ? state : tagAction(state, { type: 'tag', op: minus ? 'minus' : 'plus', tag });
             return setPath(next, ['_ui', 'text', 'tags'], '');
         }
         default:

@@ -143,8 +143,8 @@ test('ruling 5: normalize strips _ui and returns every default key', () => {
     assert.deepEqual(normalizeCardexState(null).state, CARDEX_DEFAULT_STATE);
 });
 
-test('ruling 6: lorebooks have no token-floor chip and send no min_tokens for the default', () => {
-    assert.deepEqual(labels({ kind: 'lorebook' }), ['Lorebooks', 'No cover hidden (default)']);
+test('ruling 6: lorebooks have no default chips and send no min_tokens for the default', () => {
+    assert.deepEqual(labels({ kind: 'lorebook' }), ['Lorebooks']);
     assert.equal(params({ kind: 'lorebook' }), 'kind=lorebook&sort=newest');
 });
 
@@ -154,6 +154,31 @@ test('the default state has exactly the two default chips and counts nothing', (
         ['No cover hidden (default)', 'default', { hasCover: false }],
     ]);
     assert.equal(countCardexFilters(CARDEX_DEFAULT_STATE), 0);
+});
+
+test('default chips show only where cardex applies that default', () => {
+    for (const maxTokens of [null, 300, 900]) assert.ok(chip({ maxTokens }, 'minTokens'), `max ${maxTokens}`);
+    for (const maxTokens of [299, 0]) {
+        assert.equal(chip({ maxTokens }, 'minTokens'), undefined, `max ${maxTokens}`);
+        assert.ok(chip({ maxTokens }, 'hasCover'));
+    }
+    assert.equal(chip({ kind: 'lorebook' }, 'minTokens'), undefined);
+    assert.equal(chip({ kind: 'lorebook' }, 'hasCover'), undefined);
+    for (const kind of ['character', 'character_lorebook']) {
+        assert.ok(chip({ kind }, 'minTokens'));
+        assert.ok(chip({ kind }, 'hasCover'));
+    }
+    assert.equal(countCardexFilters(make({ maxTokens: 299 })), 1);
+});
+
+test('enter only adds: a tag already where it would go stays there', () => {
+    for (const [over, value] of [[{ tags: ['elf'] }, 'Elf'], [{ notTags: ['elf'] }, '-elf']]) {
+        const before = make({ ...over, _ui: { text: { tags: value } } });
+        const s = act(structuredClone(before), { type: 'enter', key: 'tags', value });
+        assert.deepEqual(s, { ...before, _ui: { text: { tags: '' } } });
+    }
+    assert.deepEqual(act(make({ notTags: ['elf'] }), { type: 'enter', key: 'tags', value: 'elf' }).tags, ['elf']);
+    assert.deepEqual(act(make({ tags: ['elf'] }), { type: 'enter', key: 'tags', value: '-elf' }).notTags, ['elf']);
 });
 
 test('every difference from the defaults has a chip whose patch undoes it', () => {
