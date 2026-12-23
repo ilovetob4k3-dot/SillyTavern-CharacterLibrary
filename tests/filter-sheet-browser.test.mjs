@@ -135,6 +135,33 @@ test("an async refresh while a box is being typed in keeps the box, its caret an
     assert.deepEqual(r, { same: true, focused: true, caret: [0, 0], rows: ['elf', 'elder'] });
 });
 
+test("a phone keyboard's word being composed survives the re-render on every keystroke, in the search and tag boxes", { skip: missing }, async () => {
+    const page = await openDesktop();
+    const cdp = await page.createCDPSession();
+    for (const key of ['q', 'tags']) {
+        await page.click(`input[data-key="${key}"]`);
+        await page.evaluate((k) => {
+            const box = document.querySelector(`input[data-key="${k}"]`);
+            box.mark = 1;
+            window.ended = 0;
+            box.addEventListener('compositionend', () => { window.ended++; });
+        }, key);
+        for (const text of ['e', 'el', 'elf']) {
+            await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+        }
+        const mid = await page.evaluate((k) => {
+            const box = document.querySelector(`input[data-key="${k}"]`);
+            return { same: box.mark === 1, value: box.value, ended: window.ended, seen: k === 'q' ? sheet.state.q : sheet._state._ui.text.tags };
+        }, key);
+        await cdp.send('Input.insertText', { text: 'elf' });
+        const done = await page.evaluate((k) => {
+            const box = document.querySelector(`input[data-key="${k}"]`);
+            return { same: box.mark === 1, value: box.value };
+        }, key);
+        assert.deepEqual({ mid, done }, { mid: { same: true, value: 'elf', ended: 0, seen: 'elf' }, done: { same: true, value: 'elf' } }, key);
+    }
+});
+
 test('a select with focus keeps its node through an async refresh, so the pick being made counts', { skip: missing }, async () => {
     const page = await openDesktop();
     const r = await page.evaluate(() => {
