@@ -40,10 +40,13 @@ function sliceByMarkers(text, re) {
 /** Lore chunks of a [ Lore ] section body: [{ title, content }]. */
 export function parseLoreSection(body) {
     const text = String(body || '');
+    LORE_ENTRY_RE.lastIndex = 0;
+    const first = LORE_ENTRY_RE.exec(text);
+    // Text ahead of the first "[Title]:" header (or a body with none) is kept as one untitled
+    // chunk rather than lost.
+    const lead = (first ? text.slice(0, first.index) : text).replace(LORE_PREAMBLE_RE, '').trim();
     const entries = sliceByMarkers(text, LORE_ENTRY_RE).map(e => ({ title: e.label, content: e.text.trim() })).filter(e => e.content);
-    if (entries.length) return entries;
-    // No "[Title]:" headers: keep the body as one untitled chunk rather than lose it.
-    return text.trim() ? [{ title: '', content: text.trim() }] : [];
+    return lead ? [{ title: '', content: lead }, ...entries] : entries;
 }
 
 /**
@@ -142,8 +145,9 @@ export function mergeSaucepanCaptures(parsedList, opts = {}) {
  * turn, when the chat was opened with a scenario) and, before it, any example dialogue that came
  * as user/assistant turns. Returned in ST's mes_example form.
  */
-// Saucepan opens every chat with a "[Start a new Chat]" user turn; markers like it are not dialogue.
-const CHAT_MARKER_RE = /^\[[^[\]\n]{1,40}\]$/;
+// Saucepan opens every chat with this user turn; it is not dialogue. Only this exact text: an
+// example turn can be a bracketed action of its own ("[nods slowly]").
+const CHAT_MARKER = '[Start a new Chat]';
 // The chatter's response instructions ride on their message as "[ Response Instructions ]".
 const ownText = (t) => String(t || '').split(/\n\s*\[ Response Instructions \][ \t]*\n/)[0].trim();
 
@@ -154,7 +158,7 @@ export function splitPriorTurns(turns, { sentContent = null, hasGreeting = true 
     }
     if (end < 0) return { greeting: '', examples: '' };
     const prior = turns.slice(0, end)
-        .filter(t => t.text && t.text.trim() && t.text.trim() !== '(captured)' && !CHAT_MARKER_RE.test(t.text.trim()));
+        .filter(t => t.text && t.text.trim() && t.text.trim() !== '(captured)' && t.text.trim() !== CHAT_MARKER);
     let greeting = '';
     if (hasGreeting) {
         const gi = prior.map(t => t.role).lastIndexOf('assistant');

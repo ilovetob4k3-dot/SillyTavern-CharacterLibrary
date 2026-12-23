@@ -98,7 +98,8 @@ test('field diff', () => {
     assert.deepEqual(new Set(s.map(b => b.field)), new Set(['scenario', 'firstMessage']));
     assert.deepEqual(scan({ capture: F(), probe: F() }), []);
     assert.deepEqual(scan({ capture: F({ scenario: 'You  meet Anna at the library — it’s quiet.' }), probe: F({ scenario: "You meet Anna at the library - it's quiet." }) }), []);
-    assert.deepEqual(scan({ capture: F({ scenario: 'You meet Anna at the library.\nIt rains.' }), probe: F() }), []);
+    // Under the 24-character cut: kept, flagged short (audit M2), never dropped.
+    assert.deepEqual(scan({ capture: F({ scenario: 'You meet Anna at the library.\nIt rains.' }), probe: F() }), [{ field: 'scenario', text: 'It rains.', short: true }]);
     assert.deepEqual(scan({ capture: F({ scenario: `You meet Anna at the library.\n${A}` }), probe: F(), existing: `Some other entry.\n\n${A}` }), []);
     s = scan({ capture: F({ scenario: `You meet Anna at the library.\n${A}\n${B}` }), probe: F(), publicContents: [A] });
     assert.deepEqual(s.map(b => b.text), [B]);
@@ -166,4 +167,27 @@ test('script records', () => {
     assert.match(L.parseScriptRecord({ script: 'const loreEntries = [{ keywords: ["a"] }];' }).jsSource, /loreEntries/);
     const html = `<script>window.mbxM.push(JSON.parse(${JSON.stringify(JSON.stringify({ a: { scriptPublishedContent: { content: 'A dark world.' } } }))}))</script>`;
     assert.equal(L.parsePublishedContent(html), 'A dark world.');
+});
+
+test('restoreMacros replaces whole names only (audit M1)', () => {
+    assert.equal(L.restoreMacros('The Annual Harvest. Ann waits.', { charNames: ['Ann'] }), 'The Annual Harvest. {{char}} waits.');
+    assert.equal(L.restoreMacros("Ann's sword, Joanna's shield, (Ann).", { charNames: ['Ann'] }), "{{char}}'s sword, Joanna's shield, ({{char}}).");
+    // Letters beyond ASCII count as word characters too.
+    assert.equal(L.restoreMacros('Zoë and Zoëlle; Ännchen met Änn.', { charNames: ['Zoë', 'Änn'] }), '{{char}} and Zoëlle; Ännchen met {{char}}.');
+    assert.equal(L.restoreMacros('Mira-chan and Mira_2 and Mira2 and Mira.', { charNames: ['Mira'] }), '{{char}}-chan and Mira_2 and Mira2 and {{char}}.');
+    // The user sentinel is a random token, so it is replaced wherever it occurs.
+    assert.equal(L.restoreMacros('Hi A1B2C3D4E5s.', { userName: 'A1B2C3D4E5' }), 'Hi {{user}}s.');
+});
+
+test('short injected lore is kept and flagged, and never taken out of the card (audit M2)', () => {
+    const s = scan({ capture: F({ persona: 'Anna is a librarian.\nShe is thirty.\nMira is a vampire.' }), probe: F() });
+    assert.deepEqual(s, [{ field: 'persona', text: 'Mira is a vampire.', short: true }]);
+    // Punctuation-only differences are not lore.
+    assert.deepEqual(scan({ capture: F({ scenario: 'You meet Anna at the library.\n***' }), probe: F() }), []);
+    // A short line the probe has and the catalog lacks may be formatting, so the card keeps it.
+    const persona = 'Anna is a librarian.\nShe is thirty.\nShe hums.';
+    const pr = F({ persona });
+    const s2 = scan({ capture: pr, probe: pr, clean: L.fieldsFromMeta({ personality: 'Anna is a librarian.\nShe is thirty.' }) });
+    assert.deepEqual(s2, [{ field: 'persona', text: 'She hums.', short: true }]);
+    assert.equal(L.withoutInjected(persona, 'persona', s2), persona);
 });
