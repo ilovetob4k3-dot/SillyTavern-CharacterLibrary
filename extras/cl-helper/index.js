@@ -10,21 +10,91 @@ import { homedir, tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { join, resolve, sep, dirname } from 'node:path';
 import { existsSync, mkdirSync, readdirSync, rmSync, readFileSync, lstatSync, realpathSync } from 'node:fs';
-import { stat, lstat, readFile, writeFile, rename, unlink, readdir, open } from 'node:fs/promises';
+import { stat, lstat, readFile, writeFile, rename, unlink, readdir, open, mkdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as zlib from 'node:zlib';
 import { promisify } from 'node:util';
-import { JIUGUAN_ENDPOINT, JiuguanCdpClient, jiuguanAvailable, jiuguanReset } from './jiuguan-webview.js';
-import {
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+// ----------------------------------------------------------------------------- sibling modules
+//
+// Loaded here rather than imported statically: an Update run by an older helper copies only the
+// files that helper knew about, and one missing static import stops SillyTavern loading the whole
+// plugin, Update button included. A missing (or outdated) sibling leaves the rest working, the
+// features that need it answer "incomplete", and /health tells CL to offer Update again.
+
+const _missingFiles = [];
+
+class HelperIncompleteError extends Error {
+    constructor(files) {
+        super(`cl-helper is incomplete: ${files.join(', ')} ${files.length === 1 ? 'is' : 'are'} missing. `
+            + 'An earlier update copied only some of its files. In Character Library, open Settings > Info, '
+            + 'press Update again, then restart SillyTavern.');
+        this.incomplete = true;
+        this.missing = files;
+    }
+}
+
+async function loadSibling(name, needs) {
+    try {
+        const mod = await import(new URL(`./${name}`, import.meta.url).href);
+        const absent = needs.filter(n => !(n in mod));
+        if (!absent.length) return mod;
+        console.warn(`[cl-helper] ${name} is outdated (no ${absent.join(', ')}); press Update in Character Library.`);
+    } catch (e) {
+        console.warn(`[cl-helper] ${name} could not be loaded (${e.code || e.message}); press Update in Character Library.`);
+    }
+    _missingFiles.push(name);
+    return null;
+}
+
+/** Stands in for a module that did not load: every export throws the "incomplete" error. */
+function missingModule(name) {
+    const fail = () => { throw new HelperIncompleteError([name]); };
+    return new Proxy({}, { get: () => fail });
+}
+
+/** Answers 503 "incomplete" when a route needs a sibling that did not load; true when it did. */
+function refuseIfIncomplete(res, ...names) {
+    const missing = names.filter(n => _missingFiles.includes(n));
+    if (!missing.length) return false;
+    const err = new HelperIncompleteError(missing);
+    res.status(503).json({ ok: false, incomplete: true, missing, error: err.message });
+    return true;
+}
+
+const JIUGUAN_FILE = 'jiuguan-webview.js';
+const JANITOR_LORE_FILE = 'janitor-lore.js';
+const SAUCEPAN_LORE_FILE = 'saucepan-lore.js';
+
+const _jiuguan = await loadSibling(JIUGUAN_FILE, ['JIUGUAN_ENDPOINT', 'JiuguanCdpClient', 'jiuguanAvailable', 'jiuguanReset']);
+const JIUGUAN_ENDPOINT = _jiuguan?.JIUGUAN_ENDPOINT ?? 'jiuguan:webview';
+// Without the module the phone is still recognised, so JanitorAI there says "incomplete" instead
+// of hunting for a desktop Chrome.
+const jiuguanAvailable = _jiuguan?.jiuguanAvailable ?? (() => !!process.env.JIUGUAN_WEBVIEW_CONTROL);
+const JiuguanCdpClient = _jiuguan?.JiuguanCdpClient ?? missingModule(JIUGUAN_FILE);
+const jiuguanReset = _jiuguan?.jiuguanReset ?? (async () => { throw new HelperIncompleteError([JIUGUAN_FILE]); });
+
+const LORE_EXPORTS = [
+    'allowsProxy', 'buildCatalogContext', 'catalogGreetings', 'definitionPublic', 'extractCard', 'extractCharName',
+    'extractExample', 'extractFirstMessage', 'extractScenario', 'fieldsFromMeta', 'fieldsFromPayload', 'getSystemContent',
+    'htmlToText', 'loadLoreBudget', 'LORE_TOKEN_CAP', 'mergeLorebookTexts', 'normalizeExtractedGreetings', 'parsePublishedContent',
+    'parseScriptRecord', 'restoreMacros', 'scanInjectedFields', 'separate', 'splitEntries', 'splitTrigger', 'stripJanitorCredit',
+    'withoutInjected',
+];
+const {
     allowsProxy, buildCatalogContext, catalogGreetings, definitionPublic, extractCard, extractCharName,
     extractExample, extractFirstMessage, extractScenario, fieldsFromMeta, fieldsFromPayload, getSystemContent,
     htmlToText, loadLoreBudget, LORE_TOKEN_CAP, mergeLorebookTexts, normalizeExtractedGreetings, parsePublishedContent,
     parseScriptRecord, restoreMacros, scanInjectedFields, separate, splitEntries, splitTrigger, stripJanitorCredit,
     withoutInjected,
-} from './janitor-lore.js';
-import { exampleSectionText, mergeLoreChunks, mergeSaucepanCaptures, parseSaucepanPayload } from './saucepan-lore.js';
+} = (await loadSibling(JANITOR_LORE_FILE, LORE_EXPORTS)) ?? missingModule(JANITOR_LORE_FILE);
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
+const {
+    exampleSectionText, mergeLoreChunks, mergeSaucepanCaptures, parseSaucepanPayload,
+} = (await loadSibling(SAUCEPAN_LORE_FILE, ['exampleSectionText', 'mergeLoreChunks', 'mergeSaucepanCaptures', 'parseSaucepanPayload']))
+    ?? missingModule(SAUCEPAN_LORE_FILE);
 
 export const info = {
     id: 'cl-helper',
@@ -62,6 +132,45 @@ if (!_isLinkedInstall) {
         }
     } catch {}
 }
+
+// ----------------------------------------------------------------------------- state on disk
+//
+// What a capture changed on a remote account, written before the change, so that a run killed
+// half way (Stop, a crash, Android ending the app) can still be put back at the next start or run.
+// Under SillyTavern's data root, not the plugin folder: Update and a reinstall replace that.
+
+function stateDir() {
+    const root = globalThis.DATA_ROOT ? resolve(String(globalThis.DATA_ROOT)) : join(process.cwd(), 'data');
+    return join(root, '_cl-helper');
+}
+
+async function readState(name, fallback) {
+    try { return JSON.parse(await readFile(join(stateDir(), name), 'utf8')); }
+    catch { return fallback; }
+}
+
+// One write at a time, each of the whole value, via a temp file and a rename, so a kill mid-write
+// leaves the previous record rather than half of one.
+let _stateWrites = Promise.resolve();
+function writeState(name, value) {
+    const run = _stateWrites.then(async () => {
+        const dir = stateDir();
+        await mkdir(dir, { recursive: true });
+        const tmp = join(dir, `${name}.${randomUUID()}.tmp`);
+        await writeFile(tmp, JSON.stringify(value), 'utf8');
+        await rename(tmp, join(dir, name));
+    });
+    _stateWrites = run.catch(() => {});
+    return run;
+}
+
+// Test seam: the suite runs the fixed waits of the browser flows at a fraction of their length.
+// Unset in real use; never lengthens a wait.
+const PAUSE_SCALE = (() => {
+    const n = Number(process.env.CL_HELPER_PAUSE_SCALE);
+    return n > 0 && n <= 1 ? n : 1;
+})();
+const pause = (ms) => new Promise(r => setTimeout(r, Math.round(ms * PAUSE_SCALE)));
 
 // =============================================================================
 // Gallery thumbnails
@@ -1885,11 +1994,115 @@ async function waitForCapture(base, id, readKey, seen, waitMs, cancelled, genera
     return null;
 }
 
+// The temporary provider and chat a capture makes. Every run names its provider SP_CAPTURE_NAME
+// plus its own id, so a leftover is recognisable and never mistaken for the current run's.
+const SP_CAPTURE_NAME = 'Character Library capture (temporary)';
+const SP_CAPTURE_CHAT_NAME = 'Character Library capture';
+const SP_PENDING_FILE = 'saucepan-pending.json';
+// A provider Saucepan never lists again cannot be found to delete; stop trying after a week.
+const SP_PENDING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+// Saucepan captures in flight, by capture id. Apart from the JanitorAI jobs: the two use different
+// accounts and must not block each other (and a busy message must name the right job).
+const _saucepanInFlight = new Map();   // captureId -> { jobId, companionId, configName, configId, chatId }
+
+// Ids made but not yet deleted, on disk, for the sweep after a crash: { configs: [{id, name, at}], chats: [{id, at}] }
+let _spPending = { configs: [], chats: [] };
+
+async function spPendingLoad() {
+    const s = await readState(SP_PENDING_FILE, null);
+    if (!s || typeof s !== 'object') return;
+    const fresh = (e) => e && typeof e === 'object' && Number(e.at) > Date.now() - SP_PENDING_MAX_AGE_MS;
+    _spPending = {
+        configs: (Array.isArray(s.configs) ? s.configs : []).filter(c => fresh(c) && typeof c.name === 'string'),
+        chats: (Array.isArray(s.chats) ? s.chats : []).filter(c => fresh(c) && typeof c.id === 'string'),
+    };
+}
+const spPendingSave = () => writeState(SP_PENDING_FILE, _spPending);
+const spPendingEmpty = () => !_spPending.configs.length && !_spPending.chats.length;
+
+function spDropConfig({ id = null, name = null }) {
+    _spPending.configs = _spPending.configs.filter(c => !((id && c.id === id) || (name && c.name === name)));
+}
+
+async function spDeleteChat(chatId) {
+    try { await saucepanApi('DELETE', '/api/v1/chat', { chat_id: chatId }); }
+    catch (e) { if (e.status !== 404) throw e; }
+}
+async function spDeleteConfig(configId) {
+    try { await saucepanApi('DELETE', '/api/v1/openai_provider/config', { config_id: configId }); }
+    catch (e) { if (e.status !== 404) throw e; }
+}
+async function spListConfigs() {
+    const list = await saucepanApi('GET', '/api/v1/openai_provider/config');
+    return Array.isArray(list) ? list : (list?.configs || list?.items || []);
+}
+
+/**
+ * Deletes capture providers and chats left by runs that did not finish: every provider whose name
+ * starts with SP_CAPTURE_NAME (the user's own providers never do) and every id still on disk,
+ * except those of runs in flight now. Returns what could not be deleted.
+ */
+async function sweepSaucepanLeftovers(step = () => {}) {
+    if (!saucepanToken) return [];
+    const failed = [];
+    const active = [..._saucepanInFlight.values()];
+    const activeNames = new Set(active.map(r => r.configName));
+    const activeIds = new Set(active.flatMap(r => [r.configId, r.chatId]).filter(Boolean));
+
+    for (const chat of [..._spPending.chats]) {
+        if (activeIds.has(chat.id)) continue;
+        try {
+            await spDeleteChat(chat.id);
+            _spPending.chats = _spPending.chats.filter(c => c.id !== chat.id);
+            step(`swept chat ${chat.id}`);
+        } catch (e) { failed.push({ what: 'chat', id: chat.id, error: e.message }); }
+    }
+
+    let listed = null;
+    try { listed = await spListConfigs(); }
+    catch (e) { failed.push({ what: 'provider', error: `could not list providers: ${e.message}` }); }
+    const targets = new Map();   // configId -> name
+    for (const c of listed || []) {
+        const name = typeof c?.config_name === 'string' ? c.config_name : '';
+        if (!c?.config_id || !name.startsWith(SP_CAPTURE_NAME)) continue;
+        if (activeNames.has(name) || activeIds.has(c.config_id)) continue;
+        targets.set(c.config_id, name);
+    }
+    for (const c of _spPending.configs) {
+        if (c.id && !activeIds.has(c.id) && !activeNames.has(c.name)) targets.set(c.id, c.name);
+    }
+    for (const [id, name] of targets) {
+        try {
+            await spDeleteConfig(id);
+            spDropConfig({ id, name });
+            step(`swept provider ${id}`);
+        } catch (e) { failed.push({ what: 'provider', id, name, error: e.message }); }
+    }
+    await spPendingSave().catch(e => console.warn('[cl-helper] could not save the Saucepan cleanup record:', e.message));
+    return failed;
+}
+
+/** The plugin-start sweep: no token exists at start, so it runs at the first sign-in after one. */
+function sweepAfterSignIn() {
+    if (spPendingEmpty()) return;
+    sweepSaucepanLeftovers((m) => console.log(`[cl-helper] saucepan: ${m}`))
+        .then(failed => { for (const f of failed) console.warn(`[cl-helper] saucepan leftover ${f.what} ${f.id || f.name || ''} not deleted: ${f.error}`); })
+        .catch(() => {});
+}
+
+function spManual(f) {
+    if (f.what === 'chat') return `Delete the Saucepan chat "${SP_CAPTURE_CHAT_NAME}"${f.id ? ` (id ${f.id})` : ''}. cl-helper also retries at the next capture.`;
+    if (f.what === 'provider') return `In Saucepan's custom provider settings, delete the provider "${f.name || SP_CAPTURE_NAME}". cl-helper also retries at the next capture.`;
+    return 'The captured prompt stays on your capture endpoint until it expires (15 minutes).';
+}
+
 function registerSaucepanRoutes(router) {
     // Capture a companion through the user's endpoint: temporary provider, throwaway chat, a few
     // One send (plus any retrieval queries the user wrote), then everything deleted again.
     // Returns the parsed sections, the merged lore, and the first request as it arrived.
     router.post('/saucepan-capture', async (req, res) => {
+        if (refuseIfIncomplete(res, SAUCEPAN_LORE_FILE)) return;
         const { companionId, endpoint, captureKey, readKey, queries, jobId } = req.body ?? {};
         if (typeof companionId !== 'string' || !/^[a-f0-9-]{8,64}$/i.test(companionId)) {
             return res.status(400).json({ ok: false, error: 'companionId must be a Saucepan companion id' });
@@ -1905,14 +2118,19 @@ function registerSaucepanRoutes(router) {
         const extra = (Array.isArray(queries) ? queries : []).filter(q => typeof q === 'string').map(q => q.slice(0, SP_SEND_CHARS)).slice(0, SP_MAX_SENDS);
         const report = (phase, n = 0) => setRecoverPhase(jobId, phase, n);
         const cancelled = () => isRecoverCancelled(jobId);
-        if (jobId) _recoverInFlight.set(jobId, { characterId: companionId, at: Date.now() });
 
         let base;
         let configId = null;
+        let providerMade = false;
         let chatId = null;
         const captureId = randomBytes(18).toString('base64url');
+        const configName = `${SP_CAPTURE_NAME} ${captureId.slice(0, 10)}`;
+        const run = { jobId, companionId, configName, configId: null, chatId: null };
+        _saucepanInFlight.set(captureId, run);
         const steps = [];
         const step = (m) => { steps.push(m); console.log(`[cl-helper] saucepan capture: ${m}`); };
+        // The answer waits for the cleanup, so it can say what was left behind.
+        let outcome;
         try {
             base = validateCaptureEndpoint(endpoint);
             report('setup');
@@ -1922,9 +2140,15 @@ function registerSaucepanRoutes(router) {
             step(`companion "${companion.name || companionId}" policy=${policy || 'unknown'}`);
             if (/^internal_only/.test(policy)) throw Object.assign(new Error('This companion only runs on Saucepan\'s own models, so no provider ever sees its prompt.'), { blocked: true });
 
+            const swept = await sweepSaucepanLeftovers(step);
+            for (const f of swept) step(`leftover ${f.what} ${f.id || f.name || ''} not deleted: ${f.error}`);
+
+            // On disk before it exists: a kill between here and the delete leaves a name to sweep.
+            _spPending.configs.push({ id: null, name: configName, at: Date.now() });
+            await spPendingSave();
             const config = await saucepanApi('POST', '/api/v1/openai_provider/config', {
                 api_key: `${captureKey}.${captureId}`,
-                config_name: 'Character Library capture (temporary)',
+                config_name: configName,
                 context_length: 2000000,
                 is_visible: false,
                 model_id: 'capture',
@@ -1936,14 +2160,17 @@ function registerSaucepanRoutes(router) {
                 provider_post_history_prompt: null,
                 use_chat_temperature_override: false,
             });
+            providerMade = true;
             configId = config?.config_id || config?.id || config?.config?.config_id || null;
             if (!configId) {
-                // Some builds answer with the full list; find ours by name.
-                const list = await saucepanApi('GET', '/api/v1/openai_provider/config').catch(() => null);
-                const items = Array.isArray(list) ? list : (list?.configs || list?.items || []);
-                configId = items.find(c => c?.config_name === 'Character Library capture (temporary)')?.config_id || null;
+                // Some builds answer with the full list, or nothing useful; find ours by its own name.
+                const items = await spListConfigs().catch(() => []);
+                configId = items.find(c => c?.config_name === configName)?.config_id || null;
             }
             if (!configId) throw new Error('Saucepan did not return the new provider\'s id.');
+            run.configId = configId;
+            for (const c of _spPending.configs) if (c.name === configName) c.id = configId;
+            await spPendingSave();
             step(`provider ${configId}`);
 
             // Same body the site sends: metadata is required, and the first open starting scenario
@@ -1952,12 +2179,15 @@ function registerSaucepanRoutes(router) {
                 .find(sc => sc && sc.id && !sc.is_locked);
             const chat = await saucepanApi('POST', '/api/v1/core/create-chat', {
                 companion_id: companionId,
-                chat_name: 'Character Library capture',
+                chat_name: SP_CAPTURE_CHAT_NAME,
                 metadata: { is_director: false },
                 scenario_id: scenario?.id || null,
             });
             chatId = chat?.chat_id || chat?.id || null;
             if (!chatId) throw new Error('Saucepan did not return the new chat\'s id.');
+            run.chatId = chatId;
+            _spPending.chats.push({ id: chatId, at: Date.now() });
+            await spPendingSave();
             step(`chat ${chatId}`);
 
             const parsed = [];
@@ -2011,7 +2241,7 @@ function registerSaucepanRoutes(router) {
             // (its companion detail lists none), so the turn right before ours is always the greeting.
             const merged = mergeSaucepanCaptures(parsed, { sentContent: '.', hasGreeting: true });
             const sectionExamples = exampleSectionText(merged);
-            res.json({
+            outcome = { status: 200, body: {
                 ok: true,
                 companionId,
                 policy,
@@ -2024,20 +2254,52 @@ function registerSaucepanRoutes(router) {
                 exampleDialogue: sectionExamples || merged.exampleDialogue,
                 raw: merged.raw,
                 steps,
-            });
+            } };
         } catch (err) {
-            if (err?.cancelled) res.status(499).json({ ok: false, cancelled: true, error: 'Capture cancelled' });
+            if (err?.cancelled) outcome = { status: 499, body: { ok: false, cancelled: true, error: 'Capture cancelled', steps } };
             else {
                 console.warn('[cl-helper] saucepan capture failed:', err.message);
-                res.status(err.blocked ? 409 : 502).json({ ok: false, blocked: !!err.blocked, error: err.message, steps });
+                outcome = { status: err.blocked ? 409 : 502, body: { ok: false, blocked: !!err.blocked, error: err.message, steps } };
             }
         } finally {
-            if (chatId) await saucepanApi('DELETE', '/api/v1/chat', { chat_id: chatId }).catch(e => console.warn('[cl-helper] capture chat not deleted:', e.message));
-            if (configId) await saucepanApi('DELETE', '/api/v1/openai_provider/config', { config_id: configId }).catch(e => console.warn('[cl-helper] capture provider not deleted:', e.message));
-            if (base && readKey) await fetch(`${base}/captures/${captureId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${readKey}` } }).catch(() => {});
+            const cleanupFailed = [];
+            if (chatId) {
+                try {
+                    await spDeleteChat(chatId);
+                    _spPending.chats = _spPending.chats.filter(c => c.id !== chatId);
+                } catch (e) { cleanupFailed.push({ what: 'chat', id: chatId, error: e.message }); }
+            }
+            if (providerMade && !configId) {
+                // Made, but Saucepan never said its id: one more look by name before giving up.
+                configId = (await spListConfigs().catch(() => [])).find(c => c?.config_name === configName)?.config_id || null;
+            }
+            if (configId) {
+                try {
+                    await spDeleteConfig(configId);
+                    spDropConfig({ id: configId, name: configName });
+                } catch (e) { cleanupFailed.push({ what: 'provider', id: configId, name: configName, error: e.message }); }
+            } else if (providerMade) {
+                cleanupFailed.push({ what: 'provider', name: configName, error: 'Saucepan did not report the provider\'s id and does not list it, so it could not be deleted.' });
+            } else {
+                // Never made (the create itself failed): nothing to sweep later.
+                spDropConfig({ name: configName });
+            }
+            if (base && readKey) {
+                const r = await fetch(`${base}/captures/${captureId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${readKey}` } })
+                    .catch(e => ({ ok: false, status: 0, statusText: e.message }));
+                if (!r.ok) cleanupFailed.push({ what: 'captures', id: captureId, error: `the capture endpoint answered ${r.status || r.statusText}` });
+            }
+            await spPendingSave().catch(e => console.warn('[cl-helper] could not save the Saucepan cleanup record:', e.message));
+            _saucepanInFlight.delete(captureId);
             clearRecoverJob(jobId);
-            if (jobId) setTimeout(() => _recoverProgress.delete(jobId), 30000);
+            if (jobId) setTimeout(() => _recoverProgress.delete(jobId), 30000).unref?.();
+            for (const f of cleanupFailed) {
+                f.manual = spManual(f);
+                step(`cleanup: ${f.what} ${f.id || f.name || ''} not deleted: ${f.error}`);
+            }
+            if (outcome && cleanupFailed.length) outcome.body.cleanupFailed = cleanupFailed;
         }
+        res.status(outcome.status).json(outcome.body);
     });
 
     // Saucepan auth: password login
@@ -2078,6 +2340,7 @@ function registerSaucepanRoutes(router) {
 
             saucepanToken = token;
             console.log('[cl-helper] Saucepan login succeeded');
+            sweepAfterSignIn();
             res.json({ ok: true, token });
         } catch (err) {
             console.error('[cl-helper] Saucepan login error:', err.message);
@@ -2096,6 +2359,7 @@ function registerSaucepanRoutes(router) {
         }
         saucepanToken = token.trim();
         console.log('[cl-helper] Saucepan token stored');
+        sweepAfterSignIn();
         res.json({ ok: true });
     });
 
@@ -2564,7 +2828,8 @@ class CdpPage {
                 return { text: frames.length ? frames.join('\n') : null, complete: false, reason: 'ceiling' };
             }),
             startedWithin: (ms) => Promise.race([started, new Promise((res) => setTimeout(() => res(false), ms))]),
-            cancel: () => { clearTimeout(idleTimer); off(); },
+            // Settles the capture too, so an abandoned wait does not hold its timer to the ceiling.
+            cancel: () => finish('cancelled'),
         };
     }
 
@@ -3307,19 +3572,27 @@ function registerJanitoraiBrowserRoutes(router) {
         }
     });
 
+    // Stop: runs in flight are cancelled first and their cleanup (which puts the account back)
+    // is waited for, then the browser goes. Tearing it down first killed the page mid-cleanup.
     router.post('/janitorai-managed/stop', async (req, res) => {
+        const runs = await stopJanitorRuns();
         if (jiuguanAvailable()) {
             await closeWarmPage().catch(() => {});
             await jiuguanReset().catch(() => {});
-            return res.json({ ok: true });
+            return res.json({ ok: true, ...runs });
         }
         await stopManagedBrowser();
-        res.json({ ok: true });
+        res.json({ ok: true, ...runs });
     });
 
     router.get('/janitorai-managed/status', (req, res) => {
+        // Accounts a run left in capture mode that could not be put back yet, with what to do by hand.
+        const pendingRestore = Object.values(_jaiRestore)
+            .filter(rec => ![..._janitorRuns].some(r => r.characterId === rec.characterId))
+            .map(rec => ({ characterId: rec.characterId, at: rec.at, ...jaiRestoreFailed(rec, rec.failed || jaiOutstanding(rec)) }));
         if (jiuguanAvailable()) {
             return res.json({
+                pendingRestore,
                 running: true,
                 endpoint: JIUGUAN_ENDPOINT,
                 browser: "the app's built-in browser",
@@ -3331,6 +3604,7 @@ function registerJanitoraiBrowserRoutes(router) {
         }
         const running = !!(_managed && _managed.proc.exitCode === null && _managed.proc.signalCode === null);
         res.json({
+            pendingRestore,
             running,
             endpoint: running ? _managed.endpoint : null,
             browser: running ? _managed.browser : null,
@@ -3430,8 +3704,11 @@ function registerJanitoraiBrowserRoutes(router) {
 
     // Drives the real login form in the user's browser. Turnstile is domain-locked to
     // janitorai.com so this is the only way credentials can work at all. The session goes back
-    // to the caller; this process keeps nothing, though the browser profile on disk does hold
-    // the logged-in cookies (thats what makes restarts painless).
+    // to the caller only when it is the one this sign-in made; this process keeps nothing, though
+    // the browser profile on disk does hold the logged-in cookies (thats what makes restarts painless).
+    // A session the browser already holds is NEVER handed back: on the phone the cookie store is
+    // app-wide and this route needs no credentials that work, so returning it would give the account
+    // to any local caller.
     router.post('/janitorai-browser-login', async (req, res) => {
         const { email, password } = req.body ?? {};
         if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
@@ -3445,13 +3722,13 @@ function registerJanitoraiBrowserRoutes(router) {
             const endpoint = await resolveBrowserEndpoint(req);
             const result = await withJanitoraiPage(endpoint, async (page) => {
                 await page.goto(`${JANITORAI_ORIGIN}/login`, { timeout: CDP_NAV_TIMEOUT });
-                await new Promise(r => setTimeout(r, 6000));
+                await pause(6000);
 
                 // A browser that is already signed in has nothing to log into: janitorai serves
                 // no form, and re-driving one would only risk the session it already holds.
                 const before = await page.cookies([JANITORAI_ORIGIN]);
                 const existing = readJanitoraiToken(before);
-                if (existing.token) return { session: existing.cookie };
+                if (existing.token) return { signedIn: true, alreadySignedIn: true };
 
                 // React tracks value through its own descriptor, so a plain el.value = x is
                 // reverted on the next render; go through the native setter and fire input.
@@ -3477,7 +3754,7 @@ function registerJanitoraiBrowserRoutes(router) {
                         : `Could not find the login form on janitorai.com (the page was "${title || 'untitled'}").`);
                 }
 
-                await new Promise(r => setTimeout(r, 2500));
+                await pause(2500);
                 // the page reports a refusal as a toast gone long before the wait below ends
                 const authCapture = page.captureResponse(/\/auth\/v1\/token/, { timeout: 1000 });
                 await page.evaluate(`
@@ -3487,7 +3764,7 @@ function registerJanitoraiBrowserRoutes(router) {
                         if (b) b.click();
                         return !!b;
                     })()`);
-                await new Promise(r => setTimeout(r, 13000));
+                await pause(13000);
                 const auth = await authCapture.wait();
 
                 const after = await page.cookies([JANITORAI_ORIGIN]);
@@ -3518,7 +3795,15 @@ function registerJanitoraiBrowserRoutes(router) {
                     const added = [...new Set(after.map(c => c.name).filter(n => !had.has(n)))];
                     throw new Error(janitoraiLoginFailureMessage({ ...state, authMessage: janitoraiAuthMessage(auth?.text) }, added));
                 }
-                return { session: cookie };
+                // Another session can land in a shared cookie store while this one runs; hand back
+                // only one for the account whose email was just typed, or that the sign-in returned.
+                const claimed = String(janitoraiJwtClaims(token)?.email || '').trim().toLowerCase();
+                let issued = '';
+                try { issued = JSON.parse(String(auth?.text || ''))?.access_token || ''; } catch {}
+                if ((claimed && claimed === email.trim().toLowerCase()) || (issued && issued === token)) {
+                    return { signedIn: true, session: cookie };
+                }
+                return { signedIn: true };
             });
             res.json({ ok: true, ...result });
         } catch (err) {
@@ -3649,6 +3934,7 @@ function registerJanitoraiBrowserRoutes(router) {
     // response; withheld ones are reconstructed from the prompt JanitorAI itself builds when a
     // chat message is sent, captured off the wire. Account settings are snapshotted and put back.
     router.post('/janitorai-extract', async (req, res) => {
+        if (refuseIfIncomplete(res, JANITOR_LORE_FILE)) return;
         const { characterId, token: clientToken, refreshToken } = req.body ?? {};
         if (typeof characterId !== 'string' || !JANITORAI_UUID_RE.test(characterId)) {
             return res.status(400).json({ error: 'characterId must be a JanitorAI character uuid' });
@@ -3659,11 +3945,13 @@ function registerJanitoraiBrowserRoutes(router) {
             }
         }
 
+        const run = startJanitorRun(null, characterId, null);
         try {
             const endpoint = await resolveBrowserEndpoint(req);
+            run.browser = browserDescriptor(req, endpoint);
             const result = await withJanitoraiPage(endpoint, async (page) => {
                 await page.goto(`${JANITORAI_ORIGIN}/`, { timeout: CDP_NAV_TIMEOUT });
-                await new Promise(r => setTimeout(r, 3500));
+                await pause(3500);
 
                 // The account session and the browser are separate things. Character Library
                 // keeps a self-refreshing token of its own, so prefer that and treat a session
@@ -3687,12 +3975,16 @@ function registerJanitoraiBrowserRoutes(router) {
                 if (detail.personality) return { detail, definition: '', extracted: false };
                 if (!token) throw new Error('This definition is hidden, so it needs a JanitorAI account. Sign in under Settings > Online > JanitorAI.');
 
-                return await extractHiddenDefinition(page, token, detail);
+                return await extractHiddenDefinition(page, token, detail, run);
             });
-            res.json({ ok: true, ...result });
+            res.json({ ok: true, ...result, ...(run.restoreFailed ? { restoreFailed: run.restoreFailed } : {}) });
         } catch (err) {
+            const restoreFailed = run.restoreFailed ? { restoreFailed: run.restoreFailed } : {};
+            if (err?.cancelled) return res.status(499).json({ ok: false, cancelled: true, error: 'Extraction cancelled', ...restoreFailed });
             console.warn('[cl-helper] JanitorAI extract failed:', err.message);
-            res.status(502).json({ ok: false, error: err.message });
+            res.status(502).json({ ok: false, error: err.message, ...restoreFailed });
+        } finally {
+            endJanitorRun(run);
         }
     });
 
@@ -3700,6 +3992,7 @@ function registerJanitoraiBrowserRoutes(router) {
     // card. The lore comes back as raw text; Character Library rebuilds it into entries with the
     // user's own LLM connection. Long-running: progress and cancel share the recover job plumbing.
     router.post('/janitorai-lore-capture', async (req, res) => {
+        if (refuseIfIncomplete(res, JANITOR_LORE_FILE)) return;
         const { characterId, token: clientToken, refreshToken, jobId, trigger } = req.body ?? {};
         if (typeof characterId !== 'string' || !JANITORAI_UUID_RE.test(characterId)) {
             return res.status(400).json({ error: 'characterId must be a JanitorAI character uuid' });
@@ -3715,21 +4008,22 @@ function registerJanitoraiBrowserRoutes(router) {
         const opts = trigger && typeof trigger === 'object' ? trigger : {};
         const extra = typeof opts.extra === 'string' ? opts.extra.slice(0, 20000) : '';
         const report = (phase, n = 0) => setRecoverPhase(jobId, phase, n);
-        const cancelled = () => isRecoverCancelled(jobId);
         const busy = [..._recoverInFlight.entries()].find(([id]) => id !== jobId);
         if (busy) {
             return res.status(409).json({
-                ok: false, error: 'An extraction is already running; wait for it or close its card to stop it.',
+                ok: false, error: 'A JanitorAI extraction is already running; wait for it or close its card to stop it.',
                 characterId: busy[1].characterId,
             });
         }
-        if (jobId) _recoverInFlight.set(jobId, { characterId, at: Date.now() });
+        const run = startJanitorRun(jobId, characterId, null);
+        const cancelled = () => janitorRunCancelled(run);
         try {
             report('setup');
             const endpoint = await resolveBrowserEndpoint(req);
+            run.browser = browserDescriptor(req, endpoint);
             const result = await withJanitoraiPage(endpoint, async (page) => {
                 await page.goto(`${JANITORAI_ORIGIN}/`, { timeout: CDP_NAV_TIMEOUT });
-                await new Promise(r => setTimeout(r, 3500));
+                await pause(3500);
                 const browser = readJanitoraiToken(await page.cookies([JANITORAI_ORIGIN]));
                 const token = clientToken || browser.token;
                 const inject = janitoraiSessionToInject(browser, clientToken, refreshToken);
@@ -3744,21 +4038,23 @@ function registerJanitoraiBrowserRoutes(router) {
                     trigger: { card: opts.card !== false, catalog: opts.catalog !== false, greetings: opts.greetings === true, lorebookDescs: opts.lorebookDescs === true, extra },
                     report,
                     cancelled,
+                    run,
                 });
                 return { detail, ...capture, definitionHidden: !detail.personality };
             });
             report('done');
-            res.json({ ok: true, ...result });
+            res.json({ ok: true, ...result, steps: run.steps, ...(run.restoreFailed ? { restoreFailed: run.restoreFailed } : {}) });
         } catch (err) {
+            const extra = { steps: run.steps, ...(run.restoreFailed ? { restoreFailed: run.restoreFailed } : {}) };
             if (err?.cancelled) {
-                res.status(499).json({ ok: false, cancelled: true, error: 'Extraction cancelled' });
+                res.status(499).json({ ok: false, cancelled: true, error: 'Extraction cancelled', ...extra });
             } else {
                 console.warn('[cl-helper] JanitorAI lore capture failed:', err.message);
-                res.status(502).json({ ok: false, error: err.message });
+                res.status(502).json({ ok: false, error: err.message, ...extra });
             }
         } finally {
-            clearRecoverJob(jobId);
-            if (jobId) setTimeout(() => _recoverProgress.delete(jobId), 30000);
+            endJanitorRun(run);
+            if (jobId) setTimeout(() => _recoverProgress.delete(jobId), 30000).unref?.();
         }
     });
 
@@ -3780,23 +4076,23 @@ function registerJanitoraiBrowserRoutes(router) {
             return res.status(400).json({ error: 'Invalid jobId' });
         }
         const report = (phase, chars) => setRecoverPhase(jobId, phase, chars);
-        const cancelled = () => isRecoverCancelled(jobId);
 
         const busy = [..._recoverInFlight.entries()].find(([id]) => id !== jobId);
         if (busy) {
             return res.status(409).json({
-                ok: false, error: 'A recovery is already running; wait for it or close its card to stop it.',
+                ok: false, error: 'A JanitorAI extraction is already running; wait for it or close its card to stop it.',
                 characterId: busy[1].characterId,
             });
         }
-        if (jobId) _recoverInFlight.set(jobId, { characterId, at: Date.now() });
+        const run = startJanitorRun(jobId, characterId, null);
+        const cancelled = () => janitorRunCancelled(run);
 
         try {
             report('setup');
             const endpoint = await resolveBrowserEndpoint(req);
             const result = await withJanitoraiPage(endpoint, async (page) => {
                 await page.goto(`${JANITORAI_ORIGIN}/`, { timeout: CDP_NAV_TIMEOUT });
-                await new Promise(r => setTimeout(r, 3500));
+                await pause(3500);
 
                 const browser = readJanitoraiToken(await page.cookies([JANITORAI_ORIGIN]));
                 const token = clientToken || browser.token;
@@ -3828,9 +4124,9 @@ function registerJanitoraiBrowserRoutes(router) {
                 res.status(502).json({ ok: false, error: err.message });
             }
         } finally {
-            clearRecoverJob(jobId);
+            endJanitorRun(run);
             // Keep the terminal phase briefly so a final poll can read it, then drop.
-            if (jobId) setTimeout(() => _recoverProgress.delete(jobId), 30000);
+            if (jobId) setTimeout(() => _recoverProgress.delete(jobId), 30000).unref?.();
         }
     });
 
@@ -3840,7 +4136,7 @@ function registerJanitoraiBrowserRoutes(router) {
         if (typeof job !== 'string' || !job || job.length > 64) {
             return res.status(400).json({ error: 'jobId is required' });
         }
-        const running = _recoverInFlight.has(job);
+        const running = _recoverInFlight.has(job) || [..._saucepanInFlight.values()].some(r => r.jobId === job);
         cancelRecoverJob(job);
         console.log(`[cl-helper] JanitorAI recover cancel requested (running=${running})`);
         res.json({ ok: true, running });
@@ -3919,7 +4215,7 @@ function promptErrorSnippet(body) {
  * no-proxy recovery, which drive the identical UI and must not drift apart.
  * @param {Function} step - progress logger from the caller
  */
-async function sendChatMessage(page, text, step) {
+async function sendChatMessage(page, text, step, cancelled = () => false) {
     // The page carries several textareas (character notes, drawers), most of them
     // offscreen, so the composer is identified by the Send control next to it rather
     // than by being first in the document.
@@ -3944,7 +4240,8 @@ async function sendChatMessage(page, text, step) {
     // A cold page outlasts any fixed sleep, and a warm one isready long before it.
     let hasComposer = false;
     for (let i = 0; i < COMPOSER_WAIT_TRIES && !hasComposer; i++) {
-        await new Promise(r => setTimeout(r, 1000));
+        if (cancelled()) throw cancelledError();
+        await pause(1000);
         hasComposer = await page.evaluate(`(() => !!${findComposer}.ta)()`).catch(() => false);
     }
     step(`composer ${hasComposer ? 'ready' : 'MISSING'}`);
@@ -3991,7 +4288,7 @@ async function sendChatMessage(page, text, step) {
     // The box clears on send, so text still sitting there means it didnt go out.
     const composerEmpty = async () => {
         for (let i = 0; i < 3; i++) {
-            await new Promise(r => setTimeout(r, 700));
+            await pause(700);
             const still = await page.evaluate(
                 '(() => { const t = document.querySelector("textarea[data-cl-composer]"); return !t || !t.value.trim(); })()'
             ).catch(() => false);
@@ -4038,18 +4335,173 @@ async function sendChatMessage(page, text, step) {
     }
 }
 
+// ----------------------------------------------------------------------------- restore records
+//
+// Capture mode changes the user's JanitorAI account (API source, a dead-end proxy preset, context
+// length 0, a throwaway persona and chats, sometimes the profile name). What it changed is written
+// here BEFORE each change, keyed by account, so a run that never reached its own cleanup (Stop, a
+// crash, Android ending the app) is put back at the next plugin start or the next run.
+// No token is stored: the replay uses the next run's token, or the browser's own session.
+
+const JAI_RESTORE_FILE = 'janitorai-restore.json';
+let _jaiRestore = {};   // account (JWT sub) -> record
+
+async function jaiRestoreLoad() {
+    const s = await readState(JAI_RESTORE_FILE, null);
+    _jaiRestore = s?.accounts && typeof s.accounts === 'object' ? s.accounts : {};
+}
+const jaiRestoreSave = () => writeState(JAI_RESTORE_FILE, { accounts: _jaiRestore });
+
+const jaiAccount = (token) => String(janitoraiJwtClaims(token)?.sub || 'unknown');
+
+/** True when an in-page DELETE answered something that means "it is gone". */
+const jaiDeleted = (status) => typeof status === 'number' && status > 0 && (status < 400 || status === 404);
+
+function jaiDeleteExpr(path, token) {
+    // DELETE must carry no Content-Type: an empty body with a json content-type 400s.
+    return `
+        (async () => {
+            try {
+                const r = await fetch('${path}', {
+                    method: 'DELETE', credentials: 'include',
+                    headers: { Authorization: 'Bearer ' + ${JSON.stringify(token)} },
+                });
+                return r.status;
+            } catch { return 0; }
+        })()`;
+}
+
+/** What the user has to put back by hand, for the parts in `failed`. */
+function jaiManualSteps(rec, failed) {
+    const out = [];
+    const g = rec.settings?.generation || {};
+    if (failed.includes('settings')) {
+        out.push(`In JanitorAI, open API settings: switch the API back to "${rec.settings?.source || 'janitor'}"`
+            + `${rec.settings?.presetValue ? ' and select your own proxy preset again' : ''}`
+            + `${typeof g.context_length === 'number' ? `, and set the context length back to ${g.context_length}` : ''}.`);
+    }
+    if (failed.includes('preset')) out.push(`In JanitorAI API settings, delete the proxy preset named "${rec.preset?.name || '(random letters)'}".`);
+    if (failed.includes('persona')) out.push(`In JanitorAI, delete the persona named "${rec.sentinel}".`);
+    if (failed.includes('chats')) out.push(`In JanitorAI, delete the chats with this character that start with "." (${rec.chatIds.length} left).`);
+    if (failed.includes('profile')) {
+        out.push(rec.profile?.name
+            ? `In your JanitorAI profile, set the name back to "${rec.profile.name}" (it shows "${rec.sentinel}").`
+            : `In your JanitorAI profile, clear the name "${rec.sentinel}".`);
+    }
+    return out;
+}
+
+/** The parts of the account a record still has to put back, read from the record itself. */
+function jaiOutstanding(rec) {
+    const out = [];
+    if (rec.switched) out.push('settings');
+    if (rec.preset && !rec.preset.deleted && (rec.preset.id || rec.switched)) out.push('preset');
+    if (rec.personaId) out.push('persona');
+    if (rec.chatIds?.length) out.push('chats');
+    if (rec.profile) out.push('profile');
+    return out;
+}
+
+function jaiRestoreFailed(rec, failed) {
+    return { failed, manual: jaiManualSteps(rec, failed), willRetry: true };
+}
+
+/**
+ * Puts back what an earlier run left, from its record. Settings are put back only while the
+ * account still points at that run's preset: if the user has changed them since, theirs stand.
+ * Clears the record when everything is back; otherwise keeps it and says what failed.
+ */
+async function replayJanitoraiRestore(page, token, rec, step) {
+    const failed = [];
+    step(`replaying an earlier run's restore (from ${new Date(rec.at).toISOString()})`);
+    for (const chatId of [...(rec.chatIds || [])]) {
+        const st = await page.evaluate(jaiDeleteExpr(`/hampter/chats/${chatId}`, token)).catch(() => 0);
+        if (jaiDeleted(st)) rec.chatIds = rec.chatIds.filter(c => c !== chatId);
+    }
+    if (rec.chatIds?.length) failed.push('chats');
+    if (rec.personaId) {
+        const st = await page.evaluate(jaiDeleteExpr(`/hampter/personas/${rec.personaId}`, token)).catch(() => 0);
+        if (jaiDeleted(st)) rec.personaId = null; else failed.push('persona');
+    }
+    const cur = await page.evaluate(janitoraiCall('GET', '/hampter/api-settings', null, token)).catch(() => null);
+    if (!cur || cur.status >= 400) {
+        if (rec.switched) failed.push('settings');
+        if (rec.preset && !rec.preset.deleted) failed.push('preset');
+    } else {
+        const presets = Array.isArray(cur.data?.proxy_configs) ? cur.data.proxy_configs : [];
+        const presetId = rec.preset?.id || presets.find(x => x?.name && x.name === rec.preset?.name)?.id || null;
+        if (rec.switched) {
+            if (presetId && resolveSelectedPresetKey(cur.data).value === presetId) {
+                const put = await page.evaluate(janitoraiCall('PATCH', '/hampter/api-settings', {
+                    source: rec.settings.source, [rec.settings.presetKey]: rec.settings.presetValue, generation_settings: rec.settings.generation,
+                }, token)).catch(() => null);
+                step(`replay settings HTTP ${put?.status ?? 'failed'}`);
+                if (put && put.status < 400) rec.switched = false; else failed.push('settings');
+            } else {
+                step('replay: the settings no longer point at the capture preset; leaving them as they are');
+                rec.switched = false;
+            }
+        }
+        if (rec.preset && !rec.preset.deleted) {
+            if (!presetId) rec.preset.deleted = true;   // never made, or already gone
+            else if (failed.includes('settings')) failed.push('preset');   // still selected: keep it until the switch back works
+            else {
+                const st = await page.evaluate(jaiDeleteExpr(`/hampter/api-settings/proxy-configs/${presetId}`, token)).catch(() => 0);
+                if (jaiDeleted(st)) rec.preset = { ...rec.preset, id: presetId, deleted: true }; else failed.push('preset');
+            }
+        }
+    }
+    if (rec.profile) {
+        const prof = await page.evaluate(janitoraiCall('GET', '/hampter/profiles/mine', null, token)).catch(() => null);
+        if (!prof || prof.status >= 400) failed.push('profile');
+        else if (prof.data?.name === rec.sentinel) {
+            const put = await page.evaluate(janitoraiCall('PATCH', '/hampter/profiles/mine', { name: rec.profile.name, profile: rec.profile.profile }, token)).catch(() => null);
+            if (!put || put.status >= 400) failed.push('profile'); else rec.profile = null;
+        } else rec.profile = null;
+    }
+    const account = rec.account;
+    if (!failed.length) {
+        delete _jaiRestore[account];
+        step('earlier run put back');
+    } else {
+        rec.failed = failed;
+        step(`earlier run only partly put back: ${failed.join(', ')}`);
+    }
+    await jaiRestoreSave().catch(e => console.warn('[cl-helper] could not save the JanitorAI restore record:', e.message));
+    return { failed, blocking: failed.includes('settings') || failed.includes('profile') };
+}
+
 /**
  * Puts the account into capture mode for `body` and undoes it afterwards, whatever happens:
  * a throwaway persona named with a random sentinel (janitorai substitutes the persona name into
  * the prompt, so the sentinel round-trips back to {{user}} exactly), a dead-end proxy preset so
  * janitorai assembles the prompt in the browser and hands it back, and context_length 0 so the
  * prompt keeps its section boundaries. Restores the settings, preset, persona and profile name.
+ *
+ * @param {Object} run - { steps: string[], browser, restoreFailed } shared with the route: the
+ *   step log goes back to the caller, and a restore that failed is reported as run.restoreFailed
  */
-async function withExtractionSession(page, token, detail, body) {
+async function withExtractionSession(page, token, detail, body, run = {}) {
     // Rare and user-driven, so it narrates itself. Shapes only, never the token or the definition.
     const started = Date.now();
-    const step = (msg) => console.log(`[cl-helper] extract +${((Date.now() - started) / 1000).toFixed(1)}s ${msg}`);
+    const step = (msg) => {
+        const line = `+${((Date.now() - started) / 1000).toFixed(1)}s ${msg}`;
+        run.steps?.push(line);
+        console.log(`[cl-helper] extract ${line}`);
+    };
     step(`begin character=${detail?.id || 'unknown'} token=${token ? 'yes' : 'no'}`);
+    const account = jaiAccount(token);
+
+    // An earlier run that never finished left this account in capture mode: put it back first,
+    // or the snapshot below would record capture mode as the user's own settings.
+    if (_jaiRestore[account]) {
+        const earlier = await replayJanitoraiRestore(page, token, _jaiRestore[account], step);
+        if (earlier.blocking) {
+            run.restoreFailed = jaiRestoreFailed(_jaiRestore[account], earlier.failed);
+            throw new Error('An earlier extraction left your JanitorAI account in capture mode, and putting it back failed, '
+                + 'so nothing new was changed. Fix it by hand (see the steps below) or try again.');
+        }
+    }
 
     const snapshot = await page.evaluate(janitoraiCall('GET', '/hampter/api-settings', null, token));
     step(`settings HTTP ${snapshot.status} materialized=${snapshot.data?.materialized ?? 'absent'} `
@@ -4080,6 +4532,21 @@ async function withExtractionSession(page, token, detail, body) {
 
     // No fixed affix, so a persona left behind by a failed run reads as noise rather than a marker.
     const userSentinel = randomHex(12).toUpperCase();
+    const presetName = randomHex(8);
+    const rec = {
+        at: Date.now(), account, characterId: String(detail?.id || ''), browser: run.browser || null,
+        settings: { source: prevSource, presetKey, presetValue: selected.value, generation: restoreGeneration },
+        switched: false, sentinel: userSentinel, personaId: null, preset: { name: presetName, id: null }, profile: null, chatIds: [],
+    };
+    // Written before the first change; if it cannot be written, nothing is changed.
+    _jaiRestore[account] = rec;
+    try { await jaiRestoreSave(); }
+    catch (e) {
+        delete _jaiRestore[account];
+        throw new Error(`Could not save the record cl-helper needs to put your JanitorAI settings back (${e.message}), so nothing was changed.`);
+    }
+    const save = () => jaiRestoreSave().catch(e => step(`restore record not saved: ${e.message}`));
+
     let proxyId = null;
     let personaId = null;
     let profileRestore = null;
@@ -4091,16 +4558,21 @@ async function withExtractionSession(page, token, detail, body) {
         const priorAppearance = typeof profile.data?.profile === 'string' ? profile.data.profile : '';
         step(`profile HTTP ${profile.status} defaultPersona=${priorName ? 'set' : 'EMPTY'}`);
         if (profile.status < 400 && !priorName.trim()) {
+            rec.profile = { name: priorName, profile: priorAppearance };
+            await save();
             const set = await page.evaluate(janitoraiCall('PATCH', '/hampter/profiles/mine', {
                 name: userSentinel, profile: priorAppearance || '',
             }, token));
             step(`profile seed HTTP ${set.status}`);
             if (set.status < 400) profileRestore = { name: priorName, profile: priorAppearance };
+            else rec.profile = null;   // refused: nothing to put back
         }
         const persona = await page.evaluate(janitoraiCall('POST', '/hampter/personas', {
             appearance: '', avatar: '', groupId: null, name: userSentinel, pronouns: null,
         }, token));
         personaId = persona.data?.id || null;
+        rec.personaId = personaId;
+        await save();
         step(`persona HTTP ${persona.status} id=${personaId || 'none'}`);
 
         // Ephemeral range: nothing listens there by convention, so this cant reach a local
@@ -4109,7 +4581,7 @@ async function withExtractionSession(page, token, detail, body) {
         const created = await page.evaluate(janitoraiCall('POST', '/hampter/api-settings/proxy-configs', {
             // Rejected server-side once used, so it cannot be a constant.
             client_id: randomUUID(),
-            name: randomHex(8),
+            name: presetName,
             model: 'gpt-4-turbo',
             api_url: `http://127.0.0.1:${deadPort}/v1/chat/completions`,
             // Only has to be non-blank; the request is never meant to arrive anywhere.
@@ -4117,10 +4589,14 @@ async function withExtractionSession(page, token, detail, body) {
             prompt_id: null,
         }, token));
         const cfgs = created.data?.proxy_configs || [];
-        proxyId = cfgs.length ? cfgs[cfgs.length - 1].id : null;
+        proxyId = cfgs.find(c => c?.name === presetName)?.id || (cfgs.length ? cfgs[cfgs.length - 1].id : null);
+        rec.preset.id = proxyId;
+        await save();
         step(`preset HTTP ${created.status} id=${proxyId || 'none'} port=${deadPort}`);
         if (!proxyId) throw new Error(`JanitorAI rejected the temporary preset (HTTP ${created.status})`);
 
+        rec.switched = true;
+        await save();
         const switched = await page.evaluate(janitoraiCall('PATCH', '/hampter/api-settings', {
             source: 'proxy',
             [presetKey]: proxyId,
@@ -4150,53 +4626,107 @@ async function withExtractionSession(page, token, detail, body) {
             throw new Error(`JanitorAI did not switch to the temporary preset, so the definition cannot be read (HTTP ${switched.status}, it reported ${shape}). Open your API settings on janitorai.com once, then try again.`);
         }
 
-        return await body({ personaId, userSentinel, step });
+        return await body({ personaId, userSentinel, step, record: rec, save });
     } finally {
+        const failed = [];
+        // Chats the body could not delete itself (a dead page) get one more try here.
+        for (const chatId of [...rec.chatIds]) {
+            const st = await page.evaluate(jaiDeleteExpr(`/hampter/chats/${chatId}`, token)).catch(() => 0);
+            if (jaiDeleted(st)) rec.chatIds = rec.chatIds.filter(c => c !== chatId);
+        }
+        if (rec.chatIds.length) failed.push('chats');
         if (personaId) {
-            await page.evaluate(`
-                (async () => {
-                    try {
-                        const r = await fetch('/hampter/personas/${personaId}', {
-                            method: 'DELETE', credentials: 'include',
-                            headers: { Authorization: 'Bearer ' + ${JSON.stringify(token)} },
-                        });
-                        return r.status;
-                    } catch { return 0; }
-                })()`).catch(() => {});
+            const st = await page.evaluate(jaiDeleteExpr(`/hampter/personas/${personaId}`, token)).catch(() => 0);
+            step(`persona delete HTTP ${st || 'failed'}`);
+            if (jaiDeleted(st)) rec.personaId = null; else failed.push('persona');
         }
         if (proxyId) {
-            // DELETE must carry no Content-Type: an empty body with a json content-type 400s.
-            await page.evaluate(`
-                (async () => {
-                    try {
-                        const r = await fetch('/hampter/api-settings/proxy-configs/${proxyId}', {
-                            method: 'DELETE', credentials: 'include',
-                            headers: { Authorization: 'Bearer ' + ${JSON.stringify(token)} },
-                        });
-                        return r.status;
-                    } catch { return 0; }
-                })()`).catch(() => {});
+            const st = await page.evaluate(jaiDeleteExpr(`/hampter/api-settings/proxy-configs/${proxyId}`, token)).catch(() => 0);
+            step(`preset delete HTTP ${st || 'failed'}`);
+            // The id stays on record: a later replay compares the selection against it.
+            if (jaiDeleted(st)) rec.preset.deleted = true; else failed.push('preset');
         }
-        const restored = await page.evaluate(janitoraiCall('PATCH', '/hampter/api-settings', {
-            source: prevSource,
-            // Null is meaningful here: it is what "nothing was selected" looks like, and it is
-            // also the right value for an account that had no selection before we made one.
-            [presetKey]: selected.value,
-            // Replayed wholesale; rebuilding it would swap tuning values we dont model for defaults.
-            generation_settings: restoreGeneration,
-        }, token)).catch(() => null);
-        // The restore is the part nobody notices breaking.
-        step(`restore source=${prevSource} ctx=${restoreGeneration.context_length} HTTP ${restored?.status ?? 'failed'}`);
+        if (rec.switched) {
+            const restored = await page.evaluate(janitoraiCall('PATCH', '/hampter/api-settings', {
+                source: prevSource,
+                // Null is meaningful here: it is what "nothing was selected" looks like, and it is
+                // also the right value for an account that had no selection before we made one.
+                [presetKey]: selected.value,
+                // Replayed wholesale; rebuilding it would swap tuning values we dont model for defaults.
+                generation_settings: restoreGeneration,
+            }, token)).catch(() => null);
+            // The restore is the part nobody notices breaking.
+            step(`restore source=${prevSource} ctx=${restoreGeneration.context_length} HTTP ${restored?.status ?? 'failed'}`);
+            if (restored && restored.status < 400) rec.switched = false; else failed.push('settings');
+        }
 
         // Leave the account as found; their own first-run prompt still belongs to them.
-        if (profileRestore) {
-            const undone = await page.evaluate(janitoraiCall('PATCH', '/hampter/profiles/mine', profileRestore, token))
-                .catch(() => null);
-            step(`profile restore HTTP ${undone?.status ?? 'failed'}`);
+        if (rec.profile) {
+            // Whether an interrupted seed landed is unknown, so then put it back only if the sentinel shows.
+            let seeded = !!profileRestore;
+            let known = seeded;
+            if (!known) {
+                const now = await page.evaluate(janitoraiCall('GET', '/hampter/profiles/mine', null, token)).catch(() => null);
+                known = !!now && now.status < 400;
+                seeded = known && now.data?.name === userSentinel;
+            }
+            const undone = seeded
+                ? await page.evaluate(janitoraiCall('PATCH', '/hampter/profiles/mine', rec.profile, token)).catch(() => null)
+                : null;
+            step(`profile restore ${seeded ? `HTTP ${undone?.status ?? 'failed'}` : (known ? 'not needed' : 'unknown')}`);
+            if (known && (!seeded || (undone && undone.status < 400))) rec.profile = null;
+            else failed.push('profile');
         }
+        if (!failed.length) delete _jaiRestore[account];
+        else {
+            rec.failed = failed;
+            run.restoreFailed = jaiRestoreFailed(rec, failed);
+            step(`restore incomplete: ${failed.join(', ')}; kept for the next start or run`);
+        }
+        await jaiRestoreSave().catch(e => console.warn('[cl-helper] could not save the JanitorAI restore record:', e.message));
     }
 }
 
+/**
+ * At plugin start: replays records left by a server that died mid-run, through the browser the
+ * run used and that browser's own JanitorAI session. Retries a few times, since the app's browser
+ * (or the user's endpoint) may not be up yet.
+ */
+const JAI_START_REPLAY_DELAY_MS = 15000;
+const JAI_START_REPLAY_GAP_MS = 60000;
+const JAI_START_REPLAY_TRIES = 5;
+function scheduleStartReplay(attempt = 1) {
+    if (!Object.keys(_jaiRestore).length || attempt > JAI_START_REPLAY_TRIES) return;
+    const t = setTimeout(async () => {
+        const left = await replayAtStart().catch(e => { console.warn('[cl-helper] JanitorAI restore at start failed:', e.message); return true; });
+        if (left) scheduleStartReplay(attempt + 1);
+    }, Math.round((attempt === 1 ? JAI_START_REPLAY_DELAY_MS : JAI_START_REPLAY_GAP_MS) * PAUSE_SCALE));
+    t.unref?.();
+}
+
+/** @returns {Promise<boolean>} true while records are left */
+async function replayAtStart() {
+    for (const rec of Object.values(_jaiRestore)) {
+        // A run in flight owns its account's record.
+        if (_janitorRuns.size) return true;
+        const b = rec.browser || {};
+        let endpoint = null;
+        if (b.kind === 'jiuguan' && jiuguanAvailable()) endpoint = JIUGUAN_ENDPOINT;
+        else if (b.kind === 'managed') endpoint = await getManagedEndpoint({ user: { directories: { characters: b.characters || null } } }).catch(() => null);
+        else if (b.kind === 'endpoint' && b.endpoint) endpoint = b.endpoint;
+        if (!endpoint) continue;
+        const step = (m) => console.log(`[cl-helper] restore at start: ${m}`);
+        await withJanitoraiPage(endpoint, async (page) => {
+            await page.goto(`${JANITORAI_ORIGIN}/`, { timeout: CDP_NAV_TIMEOUT });
+            await pause(3500);
+            const session = readJanitoraiToken(await page.cookies([JANITORAI_ORIGIN]));
+            // Only the account the record belongs to; another one signed in waits for that account's next run.
+            if (!session.token || jaiAccount(session.token) !== rec.account) { step('the browser is signed in to another account (or none); waiting for the next run'); return; }
+            await serializeAccount(() => replayJanitoraiRestore(page, session.token, rec, step));
+        }).catch(e => step(`not reachable yet: ${e.message}`));
+    }
+    return Object.keys(_jaiRestore).length > 0;
+}
 
 // ----------------------------------------------------------------------------- prompt capture
 //
@@ -4222,38 +4752,38 @@ function cancelledError() {
     return Object.assign(new Error('Recovery cancelled'), { cancelled: true });
 }
 
-/** Opens a fresh chat bound to the capture persona, runs `fn(chatId)`, always deletes the chat. */
-async function inFreshChat(page, token, detail, personaId, step, fn) {
+/**
+ * Opens a fresh chat bound to the capture persona, runs `fn(chatId)`, always deletes the chat.
+ * The chat id goes on the restore record (`rec`) while it exists.
+ */
+async function inFreshChat(page, token, detail, personaId, step, fn, rec = null, save = async () => {}) {
     const chat = await page.evaluate(janitoraiCall('POST', '/hampter/chats',
         personaId ? { character_id: detail.id, persona_id: personaId } : { character_id: detail.id }, token));
     const chatId = chat.data?.id;
     step(`chat HTTP ${chat.status} id=${chatId || 'none'}`);
     if (!chatId) throw new Error(`Could not open a chat with that character (HTTP ${chat.status})`);
+    if (rec) { rec.chatIds.push(chatId); await save(); }
     try {
         await page.goto(`${JANITORAI_ORIGIN}/chats/${chatId}`, { timeout: CDP_NAV_TIMEOUT });
         // A CDP target can be a background tab, and a throttled renderer sits on the send.
         await page.send('Page.bringToFront').catch(() => {});
         return await fn(chatId);
     } finally {
-        await page.evaluate(`
-            (async () => {
-                try {
-                    const r = await fetch('/hampter/chats/${chatId}', {
-                        method: 'DELETE', credentials: 'include',
-                        headers: { Authorization: 'Bearer ' + ${JSON.stringify(token)} },
-                    });
-                    return r.status;
-                } catch { return 0; }
-            })()`).catch(() => {});
+        const st = await page.evaluate(jaiDeleteExpr(`/hampter/chats/${chatId}`, token)).catch(() => 0);
+        if (rec && jaiDeleted(st)) { rec.chatIds = rec.chatIds.filter(c => c !== chatId); await save(); }
     }
 }
 
 /** Sends one chat message and returns the prompt janitorai assembled for it. */
-async function captureSend(page, text, step, timeout) {
+async function captureSend(page, text, step, timeout, cancelled = () => false) {
     const capture = page.captureResponse(/generateAlpha/, { timeout, frameDone: isAlphaDoneFrame });
+    const stop = watchCancel(cancelled);
     try {
-        await sendChatMessage(page, text, step);
-        const body = (await capture.wait())?.text || null;
+        await sendChatMessage(page, text, step, cancelled);
+        // A Stop must not sit out a two-minute wait before the cleanup can run.
+        const got = await Promise.race([capture.wait(), stop.promise]);
+        if (got === CANCEL_SENTINEL) throw cancelledError();
+        const body = got?.text || null;
         step(`generateAlpha ${body ? `captured ${String(body).length} bytes` : `NOT SEEN (${timeout / 1000}s)`}`);
         if (!body) return { payload: null, problem: 'JanitorAI never assembled the prompt. It may be rate limiting; try again shortly.' };
         try {
@@ -4263,6 +4793,7 @@ async function captureSend(page, text, step, timeout) {
         if (/proxies are forbidden/i.test(body)) return { payload: null, refusal: 'The creator has turned off proxy access for this character, so it cannot be extracted.' };
         return { payload: null, problem: `JanitorAI did not return a prompt for this character: ${promptErrorSnippet(body)}` };
     } finally {
+        stop.stop();
         capture.cancel();
     }
 }
@@ -4317,11 +4848,15 @@ async function fetchCharacterScripts(page, token, detail, step) {
  * @param {(phase: string, n?: number) => void} [opts.report]
  * @param {() => boolean} [opts.cancelled]
  */
-async function captureJanitoraiPrompt(page, token, detail, { lore = false, trigger = {}, report = () => {}, cancelled = () => false } = {}) {
+async function captureJanitoraiPrompt(page, token, detail, { lore = false, trigger = {}, report = () => {}, cancelled = () => false, run = {} } = {}) {
     if (!allowsProxy(detail)) throw new Error('The creator has turned off proxy access for this character, so it cannot be extracted.');
     const check = () => { if (cancelled()) throw cancelledError(); };
 
-    return serializeAccount(() => withExtractionSession(page, token, detail, async ({ personaId, userSentinel, step }) => {
+    return serializeAccount(() => { check(); return withExtractionSession(page, token, detail, async ({ personaId, userSentinel, step, record, save }) => {
+        // Why the lore may be short of everything the character has: [{ reason, detail }], reason one
+        // of trigger-failed, split-limit, pass-empty, probe-saturated. Empty when complete.
+        const incomplete = [];
+        const chat = (fn) => inFreshChat(page, token, detail, personaId, step, fn, record, save);
         report('scripts');
         const scripts = lore ? await fetchCharacterScripts(page, token, detail, step) : { publicContents: [], books: [] };
         const publicContents = scripts.publicContents;
@@ -4337,10 +4872,10 @@ async function captureJanitoraiPrompt(page, token, detail, { lore = false, trigg
         let triggerText = '.';
         let greetings = [];
         check();
-        await inFreshChat(page, token, detail, personaId, step, async (chatId) => {
+        await chat(async (chatId) => {
             greetings = await chatGreetings(page, token, chatId);
             report('probe');
-            const dot = await captureSend(page, '.', step, CAPTURE_PROBE_MS);
+            const dot = await captureSend(page, '.', step, CAPTURE_PROBE_MS, cancelled);
             if (dot.refusal) throw new Error(dot.refusal);
             if (!dot.payload) throw new Error(dot.problem);
             probe = dot.payload;
@@ -4358,10 +4893,13 @@ async function captureJanitoraiPrompt(page, token, detail, { lore = false, trigg
             triggerText = parts.join('\n\n');
             check();
             report('trigger');
-            const full = await captureSend(page, triggerText, step, CAPTURE_TRIGGER_MS);
+            const full = await captureSend(page, triggerText, step, CAPTURE_TRIGGER_MS, cancelled);
             if (full.refusal) throw new Error(full.refusal);
             if (full.payload) main = full.payload;
-            else step(`trigger capture failed: ${full.problem}`);
+            else {
+                step(`trigger capture failed: ${full.problem}`);
+                incomplete.push({ reason: 'trigger-failed', detail: `The trigger message was not captured (${full.problem}), so only entries that are always on came back; entries the trigger would fire are missing.` });
+            }
         });
 
         // Lore past janitorai's cap was silently dropped; re-fire the trigger in pieces.
@@ -4374,24 +4912,37 @@ async function captureJanitoraiPrompt(page, token, detail, { lore = false, trigg
                 const first = splitTrigger(triggerText);
                 const queue = first.length > 1 ? first : [];
                 let pass = 0;
+                let empty = 0;
+                let unsplittable = first.length > 1 ? 0 : 1;
                 while (queue.length) {
-                    if (pass >= MAX_SPLIT_PASSES) { step(`split limit reached, ${queue.length} pieces unsent`); break; }
+                    if (pass >= MAX_SPLIT_PASSES) {
+                        step(`split limit reached, ${queue.length} pieces unsent`);
+                        incomplete.push({ reason: 'split-limit', detail: `JanitorAI's lore budget filled up, and after ${MAX_SPLIT_PASSES} smaller sends ${queue.length} ${queue.length === 1 ? 'piece' : 'pieces'} of the trigger ${queue.length === 1 ? 'was' : 'were'} left unsent; the entries they would fire may be missing.` });
+                        break;
+                    }
                     check();
                     const piece = queue.shift();
                     pass++;
                     report('split', pass);
-                    const sent = await inFreshChat(page, token, detail, personaId, step,
-                        () => captureSend(page, piece, step, CAPTURE_TRIGGER_MS));
+                    const sent = await chat(() => captureSend(page, piece, step, CAPTURE_TRIGGER_MS, cancelled));
                     if (sent.refusal) throw new Error(sent.refusal);
-                    if (!sent.payload) { step(`pass ${pass} captured nothing: ${sent.problem}`); continue; }
+                    if (!sent.payload) { empty++; step(`pass ${pass} captured nothing: ${sent.problem}`); continue; }
                     extraPasses.push({ payload: sent.payload, trigger: piece });
                     if (budget.isSaturated(sent.payload, { probe, submitted: piece })) {
                         const halves = splitTrigger(piece);
                         if (halves.length > 1) queue.push(...halves);
+                        else unsplittable++;
                     }
+                }
+                if (empty) {
+                    incomplete.push({ reason: 'pass-empty', detail: `${empty} of ${pass} smaller ${pass === 1 ? 'send' : 'sends'} came back with nothing, so the entries ${empty === 1 ? 'its piece' : 'their pieces'} of the trigger would fire may be missing.` });
+                }
+                if (unsplittable) {
+                    incomplete.push({ reason: 'split-limit', detail: `${unsplittable} ${unsplittable === 1 ? 'piece' : 'pieces'} of the trigger still filled JanitorAI's lore budget and could not be split further; entries past the budget may be missing.` });
                 }
             } else if (probeFull) {
                 step('the "." probe alone fills the lore cap; always-on entries, not splitting');
+                incomplete.push({ reason: 'probe-saturated', detail: 'The "." message alone filled JanitorAI\'s lore budget, so entries past it could not be fired; some lore may be missing.' });
             }
         }
 
@@ -4449,6 +5000,7 @@ async function captureJanitoraiPrompt(page, token, detail, { lore = false, trigg
                 passes: (main ? 1 : 0) + extraPasses.length,
                 tokens: budget && main ? budget.loreTokens(main, { probe, submitted: triggerText }) : 0,
                 exactTokens: !!budget?.exact,
+                incomplete,
             } : null,
             // Context for the rebuild: the catalog's clean copy wherever there is one, because the
             // captured copy has the injected lore baked in and would teach the model to drop it.
@@ -4461,12 +5013,12 @@ async function captureJanitoraiPrompt(page, token, detail, { lore = false, trigg
             },
             books: scripts.books.map(b => ({ id: b.id, title: b.title, isPublic: b.isPublic, entries: b.entries, description: b.description, jsSource: b.jsSource })),
         };
-    }));
+    }, run); });
 }
 
 /** The original single-purpose extraction: the hidden card and its opening line. */
-async function extractHiddenDefinition(page, token, detail) {
-    const r = await captureJanitoraiPrompt(page, token, detail, { lore: false });
+async function extractHiddenDefinition(page, token, detail, run = {}) {
+    const r = await captureJanitoraiPrompt(page, token, detail, { lore: false, run, cancelled: () => !!run.cancelled });
     return {
         detail,
         definition: r.card,
@@ -4485,8 +5037,10 @@ async function extractHiddenDefinition(page, token, detail) {
 /**
  * @param {import('express').Router} router
  */
-// Files installed by /self-update. Add here if the bundle grows; nothing else lands on disk.
-const _SELF_UPDATE_FILES = ['package.json', 'index.js', 'jiuguan-webview.js', 'janitor-lore.js', 'saucepan-lore.js'];
+// What /self-update installs: package.json and every top-level .js file of the bundled folder, so a
+// module added later can never be left behind by a fixed list in the code doing the copying.
+// test/, docs and anything that is not a plain file stay where they are.
+const _SELF_UPDATE_JS_RE = /^[A-Za-z0-9][\w.-]*\.js$/;
 const _SELF_UPDATE_MAX_BYTES = 2 * 1024 * 1024;
 const _SELF_UPDATE_VERSION_RE = /^[\w.\-+]{1,32}$/;
 let _selfUpdateInFlight = false;
@@ -4509,6 +5063,53 @@ async function findBundledClHelperDirs(userExtDir) {
         } catch {}
     }
     return matches;
+}
+
+/** The plugin's files in `dir`, as /self-update copies them; sorted. */
+async function selfUpdateFileNames(dir) {
+    const entries = await readdir(dir, { withFileTypes: true });
+    // isFile() is false for a symlink entry, so a planted link in the bundle is never followed.
+    return entries.filter(e => e.isFile() && (e.name === 'package.json' || _SELF_UPDATE_JS_RE.test(e.name)))
+        .map(e => e.name).sort();
+}
+
+/**
+ * Finds and reads the bundled cl-helper for the requesting user, checked the way /self-update needs it.
+ * @returns {Promise<{status: number, error: string} | {source: string, version: string, files: Object<string,string>}>}
+ */
+async function readSelfUpdateBundle(req) {
+    const userExtDir = req.user?.directories?.extensions;
+    if (!userExtDir) return { status: 500, error: 'no user extensions directory in request context' };
+    const matches = await findBundledClHelperDirs(userExtDir);
+    if (matches.length === 0) return { status: 404, error: `no cl-helper bundle found under ${userExtDir}; fall back to manual copy` };
+    if (matches.length > 1) {
+        return { status: 400, error: `multiple cl-helper bundles found (${matches.map(m => m.path).join(' | ')}); resolve before retrying` };
+    }
+    const source = matches[0];
+    let names;
+    try { names = await selfUpdateFileNames(source.path); }
+    catch (e) { return { status: 500, error: `failed to list ${source.path}: ${e.message}` }; }
+    for (const required of ['package.json', 'index.js']) {
+        if (!names.includes(required)) return { status: 400, error: `the bundle has no ${required}` };
+    }
+    const files = {};
+    for (const name of names) {
+        let content;
+        try { content = await readFile(join(source.path, name), 'utf-8'); }
+        catch (e) { return { status: 500, error: `failed to read source ${name}: ${e.message}` }; }
+        if (Buffer.byteLength(content, 'utf-8') > _SELF_UPDATE_MAX_BYTES) return { status: 400, error: `source ${name}: exceeds size cap` };
+        if (content.indexOf('\0') !== -1) return { status: 400, error: `source ${name}: contains null bytes` };
+        files[name] = content;
+    }
+    // Sanity-check the bundled package.json (defense-in-depth: even if extras/ was tampered, refuse the obviously-wrong shapes).
+    let parsedPkg;
+    try { parsedPkg = JSON.parse(files['package.json']); }
+    catch { return { status: 400, error: 'source package.json is not valid JSON' }; }
+    if (parsedPkg?.name !== 'cl-helper') return { status: 400, error: `source package.json name must be 'cl-helper'` };
+    if (typeof parsedPkg?.version !== 'string' || !_SELF_UPDATE_VERSION_RE.test(parsedPkg.version)) {
+        return { status: 400, error: 'source package.json version missing or malformed' };
+    }
+    return { source: source.path, version: parsedPkg.version, files };
 }
 
 // Backstop, not the ending: cutting a live stream loses the content and leaves janitorai
@@ -4553,6 +5154,47 @@ function clearRecoverJob(jobId) {
     if (!jobId) return;
     _recoverCancelled.delete(jobId);
     _recoverInFlight.delete(jobId);
+}
+
+// Every JanitorAI run that drives the account, with or without a client job id, so Stop can
+// cancel each one and wait for its cleanup before it tears the browser down.
+const _janitorRuns = new Set();
+const JANITOR_STOP_WAIT_MS = 90000;
+
+function startJanitorRun(jobId, characterId, browser) {
+    let finish;
+    const done = new Promise(r => { finish = r; });
+    const run = { jobId, characterId, at: Date.now(), browser, cancelled: false, steps: [], restoreFailed: null, done, finish };
+    _janitorRuns.add(run);
+    if (jobId) _recoverInFlight.set(jobId, run);
+    return run;
+}
+function endJanitorRun(run) {
+    _janitorRuns.delete(run);
+    clearRecoverJob(run.jobId);
+    run.finish();
+}
+const janitorRunCancelled = (run) => run.cancelled || isRecoverCancelled(run.jobId);
+
+/** Cancels every JanitorAI run and waits (bounded) until each has put the account back. */
+async function stopJanitorRuns(waitMs = JANITOR_STOP_WAIT_MS) {
+    const runs = [..._janitorRuns];
+    for (const r of runs) r.cancelled = true;
+    if (!runs.length) return { stopped: 0, cleanupFinished: true };
+    let timer;
+    const finished = await Promise.race([
+        Promise.all(runs.map(r => r.done)).then(() => true),
+        new Promise(r => { timer = setTimeout(() => r(false), waitMs); }),
+    ]);
+    clearTimeout(timer);
+    return { stopped: runs.length, cleanupFinished: finished };
+}
+
+/** Where a run's browser is, for a restore replayed after a restart. */
+function browserDescriptor(req, endpoint) {
+    if (endpoint === JIUGUAN_ENDPOINT) return { kind: 'jiuguan' };
+    if (req.body?.managed) return { kind: 'managed', characters: charactersDirForReq(req) };
+    return { kind: 'endpoint', endpoint: typeof endpoint === 'string' ? endpoint : null };
 }
 
 /** Resolve when `cancelled()` turns true; used to interrupt a wait that has no signal of its own. */
@@ -4986,6 +5628,29 @@ export async function init(router) {
             installPath: __dirname,
             admin: !!req.user?.profile?.admin,
             basicAuth: typeof auth === 'string' && auth.startsWith('Basic '),
+            // CL offers Update when this is true, whatever the versions say.
+            incomplete: _missingFiles.length > 0,
+            missing: [..._missingFiles],
+        });
+    });
+
+    // What an Update would copy, for the confirm dialog: the helper doing the copy decides, so CL
+    // asks it rather than guessing. Reads only; admin-only like the update itself.
+    router.get('/self-update-plan', async (req, res) => {
+        if (!req.user?.profile?.admin) {
+            return res.status(403).json({ ok: false, error: 'admin privilege required to update cl-helper' });
+        }
+        if (_isLinkedInstall) {
+            return res.status(400).json({ ok: false, error: 'plugin folder is symlinked; restart SillyTavern to load changes' });
+        }
+        const bundle = await readSelfUpdateBundle(req);
+        if (bundle.error) return res.status(bundle.status).json({ ok: false, error: bundle.error });
+        res.json({
+            ok: true,
+            source: bundle.source,
+            version: bundle.version,
+            installPath: __dirname,
+            files: Object.keys(bundle.files).map(name => ({ name, bytes: Buffer.byteLength(bundle.files[name], 'utf-8') })),
         });
     });
 
@@ -5002,43 +5667,9 @@ export async function init(router) {
         }
         _selfUpdateInFlight = true;
         try {
-            const userExtDir = req.user?.directories?.extensions;
-            if (!userExtDir) {
-                return res.status(500).json({ ok: false, error: 'no user extensions directory in request context' });
-            }
-            const matches = await findBundledClHelperDirs(userExtDir);
-            if (matches.length === 0) {
-                return res.status(404).json({ ok: false, error: `no cl-helper bundle found under ${userExtDir}; fall back to manual copy` });
-            }
-            if (matches.length > 1) {
-                return res.status(400).json({ ok: false, error: `multiple cl-helper bundles found (${matches.map(m => m.path).join(' | ')}); resolve before retrying` });
-            }
-            const source = matches[0];
-            const sourceFiles = {};
-            for (const name of _SELF_UPDATE_FILES) {
-                let content;
-                try { content = await readFile(join(source.path, name), 'utf-8'); }
-                catch (e) {
-                    return res.status(500).json({ ok: false, error: `failed to read source ${name}: ${e.message}` });
-                }
-                if (Buffer.byteLength(content, 'utf-8') > _SELF_UPDATE_MAX_BYTES) {
-                    return res.status(400).json({ ok: false, error: `source ${name}: exceeds size cap` });
-                }
-                if (content.indexOf('\0') !== -1) {
-                    return res.status(400).json({ ok: false, error: `source ${name}: contains null bytes` });
-                }
-                sourceFiles[name] = content;
-            }
-            // Sanity-check the bundled package.json (defense-in-depth: even if extras/ was tampered, refuse the obviously-wrong shapes).
-            let parsedPkg;
-            try { parsedPkg = JSON.parse(sourceFiles['package.json']); }
-            catch { return res.status(400).json({ ok: false, error: 'source package.json is not valid JSON' }); }
-            if (parsedPkg?.name !== 'cl-helper') {
-                return res.status(400).json({ ok: false, error: `source package.json name must be 'cl-helper'` });
-            }
-            if (typeof parsedPkg?.version !== 'string' || !_SELF_UPDATE_VERSION_RE.test(parsedPkg.version)) {
-                return res.status(400).json({ ok: false, error: 'source package.json version missing or malformed' });
-            }
+            const bundle = await readSelfUpdateBundle(req);
+            if (bundle.error) return res.status(bundle.status).json({ ok: false, error: bundle.error });
+            const names = Object.keys(bundle.files);
             // Refuse pre-planted symlinks: write to a random .tmp via wx (no symlink-follow on create), then atomic-rename; old contents go to .bak.
             const tmpSuffix = `.cl-tmp-${randomUUID()}`;
             const tmpPaths = [];
@@ -5046,7 +5677,7 @@ export async function init(router) {
                 for (const t of tmpPaths) { try { await unlink(t); } catch {} }
             };
             try {
-                for (const name of _SELF_UPDATE_FILES) {
+                for (const name of names) {
                     const finalPath = join(__dirname, name);
                     try {
                         if ((await lstat(finalPath)).isSymbolicLink()) {
@@ -5057,19 +5688,22 @@ export async function init(router) {
                         if (e.code !== 'ENOENT') throw e;
                     }
                     const tmpPath = finalPath + tmpSuffix;
-                    await writeFile(tmpPath, sourceFiles[name], { encoding: 'utf-8', flag: 'wx' });
+                    await writeFile(tmpPath, bundle.files[name], { encoding: 'utf-8', flag: 'wx' });
                     tmpPaths.push(tmpPath);
                 }
-                for (let i = 0; i < _SELF_UPDATE_FILES.length; i++) {
-                    const finalPath = join(__dirname, _SELF_UPDATE_FILES[i]);
+                // index.js last: until it lands, a restart still loads the old one, which never
+                // imports a module the new files add.
+                const order = [...names.filter(n => n !== 'index.js'), 'index.js'];
+                for (const name of order) {
+                    const finalPath = join(__dirname, name);
                     try {
                         const old = await readFile(finalPath, 'utf-8');
                         try { await writeFile(finalPath + '.bak', old, 'utf-8'); } catch {}
                     } catch {}
-                    await rename(tmpPaths[i], finalPath);
+                    await rename(finalPath + tmpSuffix, finalPath);
                 }
-                console.log(`[cl-helper] /self-update installed ${parsedPkg.version} from ${source.path} (was v${_runningVersion})`);
-                res.json({ ok: true, written: [..._SELF_UPDATE_FILES], source: source.path, version: parsedPkg.version });
+                console.log(`[cl-helper] /self-update installed ${bundle.version} from ${bundle.source} (was v${_runningVersion}): ${names.join(', ')}`);
+                res.json({ ok: true, written: names, source: bundle.source, version: bundle.version });
             } catch (e) {
                 await cleanup();
                 console.warn(`[cl-helper] /self-update failed: ${e.message}`);
@@ -5093,6 +5727,16 @@ export async function init(router) {
     registerJanitoraiBrowserRoutes(router);
 
     console.log('[cl-helper] Character Library helper plugin loaded');
+
+    // Leftovers of runs that never finished. Saucepan's are swept at the first sign-in (no token
+    // exists yet at start).
+    await spPendingLoad().catch(() => {});
+    // JanitorAI accounts a dead run left in capture mode: put back through the browser's own session.
+    await jaiRestoreLoad().catch(() => {});
+    if (Object.keys(_jaiRestore).length) {
+        console.warn(`[cl-helper] ${Object.keys(_jaiRestore).length} JanitorAI account(s) were left in capture mode by a run that did not finish; putting them back.`);
+        scheduleStartReplay();
+    }
 
     // Image library load happens after route registration so a slow or
     // failed jimp import never delays /health or other routes from being

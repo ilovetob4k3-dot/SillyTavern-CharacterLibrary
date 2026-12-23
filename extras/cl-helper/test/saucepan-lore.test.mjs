@@ -64,3 +64,24 @@ test('Saucepan\'s chat marker and response instructions are not dialogue', () =>
     const turns = [{ role: 'user', text: '[Start a new Chat]' }, { role: 'assistant', text: '*The bell rang.*' }, { role: 'user', text: '.\n\n[ Response Instructions ]\nBe terse.' }];
     assert.deepEqual(P.splitPriorTurns(turns, { sentContent: '.', hasGreeting: true }), { greeting: '*The bell rang.*', examples: '' });
 });
+
+test('lore text before the first [Title]: is kept as an untitled chunk (audit M3)', () => {
+    assert.deepEqual(P.parseLoreSection('The realm is old.\n\n[Aria]:\nA knight.\n'), [
+        { title: '', content: 'The realm is old.' }, { title: 'Aria', content: 'A knight.' },
+    ]);
+    const p = P.parseSaucepanPayload({ messages: [{ role: 'system', content: '.\n\n[ Roleplay Card ]\nAria.\n\n[ Lore ]\nPreface.\n[Keep]:\nA fortress.' }] });
+    assert.deepEqual(p.lore, [{ title: '', content: 'Preface.' }, { title: 'Keep', content: 'A fortress.' }]);
+});
+
+test('example turns that are only a bracketed action are dialogue; only [Start a new Chat] is a marker (audit M3)', () => {
+    const turns = [
+        { role: 'user', text: '[Start a new Chat]' },
+        { role: 'user', text: 'Hello?' }, { role: 'assistant', text: '[nods slowly]' },
+        { role: 'user', text: '[Waves]' }, { role: 'assistant', text: 'Hi.' },
+        { role: 'assistant', text: 'Greeting.' }, { role: 'user', text: '.' },
+    ];
+    assert.deepEqual(P.splitPriorTurns(turns, { sentContent: '.', hasGreeting: true }), {
+        greeting: 'Greeting.',
+        examples: '<START>\n{{user}}: Hello?\n{{char}}: [nods slowly]\n<START>\n{{user}}: [Waves]\n{{char}}: Hi.',
+    });
+});

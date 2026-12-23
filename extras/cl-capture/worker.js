@@ -9,18 +9,12 @@
 //   GET  /captures/<captureId>  Authorization: Bearer <READ_SECRET>   (?clear=1 deletes after reading)
 //   DELETE /captures/<captureId>
 //
-// Test inbox, for setting a provider up by hand in a site's own UI without a secret in its key
-// field: POST /t/<inboxId>/v1/chat/completions takes any API key; the unguessable inbox id is
-// the capability. Its requests are read as /captures/t_<inboxId> (READ_SECRET) and kept 24 hours.
-//
 // Captures live in a Durable Object per capture id: strongly consistent, so a read right after
 // the site's request sees it (KV can lag up to a minute between locations).
 
 import { DurableObject } from 'cloudflare:workers';
 
 const TTL_MS = 15 * 60 * 1000;
-const INBOX_TTL_MS = 24 * 60 * 60 * 1000;
-const INBOX_RE = /^\/t\/([A-Za-z0-9_-]{24,48})(\/.*)?$/;
 const MAX_BODY = 8 * 1024 * 1024;
 const MAX_CAPTURES = 20;
 const ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
@@ -110,26 +104,6 @@ export default {
         const url = new URL(request.url);
         const path = url.pathname.replace(/\/+$/, '');
 
-        const inbox = INBOX_RE.exec(path);
-        if (inbox) {
-            const rest = inbox[2] || '';
-            if (rest.endsWith('/models') && request.method === 'GET') {
-                return Response.json({ object: 'list', data: [{ id: 'capture', object: 'model', owned_by: 'cl-capture' }] });
-            }
-            if (request.method !== 'POST') return openaiError(405, 'POST only');
-            const body = await request.text();
-            if (body.length > MAX_BODY) return openaiError(413, 'Request too large');
-            // Header names and lengths only: never the key itself.
-            const headers = [...request.headers].map(([k, v]) => `${k}:${k === 'authorization' ? `[${v.length}]` : v.slice(0, 120)}`).join('\n');
-            const box = env.BOX.get(env.BOX.idFromName(`t_${inbox[1]}`));
-            const q = `path=${encodeURIComponent(url.pathname)}&ttl=${INBOX_TTL_MS}&headers=${encodeURIComponent(headers)}`;
-            const stored = await box.fetch(`https://box/?${q}`, { method: 'PUT', body });
-            if (!stored.ok) return openaiError(429, 'Inbox full');
-            let parsed = null;
-            try { parsed = JSON.parse(body); } catch { /* still captured */ }
-            return reply(String(parsed?.model || 'capture'), parsed?.stream === true);
-        }
-
         if (path.endsWith('/chat/completions') && request.method === 'POST') {
             const id = captureAuth(request, env);
             if (!id) return openaiError(401, 'Invalid API key');
@@ -150,7 +124,7 @@ export default {
             return Response.json({ object: 'list', data: [{ id: 'capture', object: 'model', owned_by: 'cl-capture' }] });
         }
 
-        const m = /^\/captures\/((?:t_)?[A-Za-z0-9_-]{16,64})$/.exec(path);
+        const m = /^\/captures\/([A-Za-z0-9_-]{16,64})$/.exec(path);
         if (m) {
             if (!env.READ_SECRET || !same(bearer(request), env.READ_SECRET)) return new Response('unauthorized', { status: 401 });
             const box = env.BOX.get(env.BOX.idFromName(m[1]));

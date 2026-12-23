@@ -210,13 +210,24 @@ export function extractFirstMessage(payload) {
     return '';
 }
 
-/** Puts {{char}} / {{user}} back; names under 3 characters are left alone. */
+/** A regex matching `name` only where it is not part of a longer word (any script). */
+function wholeName(name) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, (m) => `\\${m}`);
+    const word = '[\\p{L}\\p{M}\\p{N}_]';
+    return new RegExp(`(?<!${word})${escaped}(?!${word})`, 'gu');
+}
+
+/**
+ * Puts {{char}} / {{user}} back; names under 3 characters are left alone. A name is replaced only
+ * as a whole word, so "Ann" leaves "Annual" alone. The user name is cl-helper's random sentinel,
+ * which occurs nowhere else, so it is replaced wherever it appears.
+ */
 export function restoreMacros(text, { charNames = [], userName = '' } = {}) {
     if (!text) return text || '';
     let out = String(text);
     const chars = [...new Set(charNames.map(n => String(n || '').trim()).filter(n => n.length >= 3))]
         .sort((a, b) => b.length - a.length);
-    for (const name of chars) out = out.split(name).join('{{char}}');
+    for (const name of chars) out = out.replace(wholeName(name), '{{char}}');
     const user = String(userName || '').trim();
     if (user.length >= 3) out = out.split(user).join('{{user}}');
     return out;
@@ -301,6 +312,9 @@ export function fieldsFromMeta(meta) {
     };
 }
 
+// Text with a letter or digit in it; a run of punctuation ("***", "---") is formatting, not lore.
+const HAS_WORDS = /[\p{L}\p{N}]/u;
+
 function residue(after, before) {
     if (!String(after).trim()) return [];
     const known = new Set();
@@ -313,7 +327,7 @@ function residue(after, before) {
     const flush = () => {
         const text = current.join('\n').trim();
         current = [];
-        if (fold(text).length >= MIN_INJECTION_CHARS) blocks.push(text);
+        if (HAS_WORDS.test(text)) blocks.push(text);
     };
     for (const line of String(after).split('\n')) {
         const f = fold(line);
@@ -325,7 +339,9 @@ function residue(after, before) {
 }
 
 /**
- * Recovers lore injected into the capture's own fields. Returns [{ field, text }].
+ * Recovers lore injected into the capture's own fields. Returns [{ field, text, short? }]. A block
+ * under MIN_INJECTION_CHARS is kept with `short: true` rather than dropped: it is as likely to be a
+ * real entry ("Mira is a vampire.") as noise, and only the user can tell.
  * @param {Object} o
  * @param {Object} o.capture - fields of the trigger capture
  * @param {Object[]} [o.extraCaptures] - fields of split passes
@@ -343,11 +359,11 @@ export function scanInjectedFields({ capture, extraCaptures = [], probe = null, 
         for (const block of residue(after, before)) {
             const text = withoutPublicEntries(block, publicContents).trim();
             const f = fold(text);
-            if (f.length < MIN_INJECTION_CHARS) continue;
+            if (!HAS_WORDS.test(text)) continue;
             if (alreadyIsolated.includes(f)) continue;
             if (seen.has(f)) continue;
             seen.add(f);
-            blocks.push({ field, text });
+            blocks.push(f.length < MIN_INJECTION_CHARS ? { field, text, short: true } : { field, text });
         }
     };
     for (const field of FIELDS) {
@@ -365,11 +381,14 @@ export function scanInjectedFields({ capture, extraCaptures = [], probe = null, 
     return blocks;
 }
 
-/** `text` with every line the scan recovered from `field` taken back out. */
+/**
+ * `text` with every line the scan recovered from `field` taken back out. Short blocks stay in: they
+ * are uncertain, and a line wrongly left in the card costs less than one wrongly taken out.
+ */
 export function withoutInjected(text, field, blocks) {
     const injected = new Set();
     for (const b of blocks) {
-        if (b.field !== field) continue;
+        if (b.field !== field || b.short) continue;
         for (const line of b.text.split('\n')) {
             const f = fold(line);
             if (f) injected.add(f);

@@ -214,6 +214,18 @@ class UnixWebSocket {
 }
 
 let _resetDone = false;
+// Shared by every connect that arrives while the first reset is in flight: a second /reset would
+// close the view the first connection just made.
+let _resetPending = null;
+
+function resetOnce() {
+    if (!_resetPending) {
+        _resetPending = control('/reset')
+            .then(() => { _resetDone = true; })
+            .finally(() => { _resetPending = null; });
+    }
+    return _resetPending;
+}
 
 /**
  * Stands in for cl-helper's CdpClient: same send/on/waitFor/close surface, browser-level
@@ -231,8 +243,7 @@ export class JiuguanCdpClient {
     static async connect() {
         // Hidden WebViews left by an earlier server run would sit there forever; clear them once.
         if (!_resetDone) {
-            await control('/reset');
-            _resetDone = true;
+            await resetOnce();
         } else {
             await control('/ping');
         }
