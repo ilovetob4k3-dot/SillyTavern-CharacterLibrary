@@ -84,11 +84,19 @@ function rememberLast() {
     setSetting(SETTING_LAST, normalizeCardexState(cdxSearch).state);
 }
 
-/** The last search (v1 or v2) when "Come back to my last search" is on, else the defaults. */
+/**
+ * The last search (v1 or v2) when "Come back to my last search" is on, else the defaults. Parts it
+ * could not keep are named once, as a saved search does; it is then kept as it now is.
+ */
 function startingSearch() {
     const last = restoreLastEnabled() ? getSetting(SETTING_LAST) : null;
     cdxRestored = !!(last && typeof last === 'object');
-    return normalizeCardexState(cdxRestored ? last : {}).state;
+    const { state, dropped } = normalizeCardexState(cdxRestored ? last : {});
+    if (cdxRestored && dropped.length) {
+        setSetting(SETTING_LAST, state);
+        showToast(`Your last cardex search was saved by an older version; left out: ${dropped.map(k => FIELD_NAMES[k] || k).join(', ')}`, 'warning', 6000);
+    }
+    return state;
 }
 
 // ========================================

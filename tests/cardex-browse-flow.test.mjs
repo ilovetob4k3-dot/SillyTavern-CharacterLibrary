@@ -288,3 +288,30 @@ test('M10: rows from consecutive pages of one top-up are shown once each', async
     const all = painted();
     assert.equal(new Set(all).size, all.length, `after Load more: ${all.join(' ')}`);
 });
+
+// ── M3: coming back to the last search says what it lost ──
+
+test('M3: a last search that lost parts on the way back says so, once', async (t) => {
+    env.store.set('cardexRestoreLast', true);
+    t.after(() => env.store.set('cardexRestoreLast', false));
+    // left by an older version: a plain-name author, which cardex can no longer be asked for
+    env.store.set('cardexLastSearch', { q: 'dragon', author: 'Bob', tags: ['scaly'] });
+    toasts.length = 0;
+    view.deactivate();
+    view.activate(env.fakeEl(), { domRecreated: true });
+    await tick();
+    assert.equal(view.getFilterState().q, 'dragon');
+    const told = toasts.filter(x => /last cardex search/i.test(x.message));
+    assert.equal(told.length, 1, JSON.stringify(toasts));
+    assert.match(told[0].message, /author/);
+    assert.equal(told[0].type, 'warning');
+
+    // the next session starts from the search as it now is, and has nothing more to say
+    toasts.length = 0;
+    view.deactivate();
+    view.activate(env.fakeEl(), { domRecreated: true });
+    await tick();
+    assert.deepEqual(toasts.filter(x => /last cardex search/i.test(x.message)), []);
+    assert.equal(view.getFilterState().q, 'dragon');
+    assert.deepEqual(view.getFilterState().tags, ['scaly']);
+});
