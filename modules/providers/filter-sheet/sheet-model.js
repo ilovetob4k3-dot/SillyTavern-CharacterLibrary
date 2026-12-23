@@ -4,7 +4,7 @@
 /** @typedef {{ id: string, label: string, tone: 'include'|'exclude'|'neutral'|'default', patch: object }} Chip
  *  `patch` is merged into the state when the chip's ✕ is tapped. */
 
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /** Chips the user set, as opposed to the source's own defaults. @param {Chip[]} chips */
 export function realChipCount(chips) {
