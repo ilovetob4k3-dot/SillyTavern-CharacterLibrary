@@ -83,11 +83,12 @@ test('reduceUi: null for actions that change the filters', () => {
     ]) assert.equal(reduceUi({}, action), null);
 });
 
-test('keepsNode: focused text, date and number inputs stay in the document, other controls are re-made', () => {
+test('keepsNode: focused text, date and number inputs and selects stay in the document, other controls are re-made', () => {
     assert.equal(keepsNode({ tagName: 'INPUT', type: 'text' }), true);
     assert.equal(keepsNode({ tagName: 'INPUT', type: 'date' }), true);
     assert.equal(keepsNode({ tagName: 'INPUT', type: 'number' }), true);
-    assert.equal(keepsNode({ tagName: 'SELECT', type: 'select-one' }), false);
+    assert.equal(keepsNode({ tagName: 'SELECT', type: 'select-one' }), true, 'its picker may be open');
+    assert.equal(keepsNode({ tagName: 'INPUT', type: 'checkbox' }), false);
     assert.equal(keepsNode({ tagName: 'BUTTON', type: 'button' }), false);
     assert.equal(keepsNode(null), false);
 });

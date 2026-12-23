@@ -1,0 +1,199 @@
+// The filter sheet in headless Chrome: re-renders, focus and caret, the phone close path, and how the
+// sheet looks to CL's Back stack (library-mobile.js) while it slides out.
+
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { chromeMissing, startChrome, newPage, sleep } from './helpers/chrome.mjs';
+
+const missing = chromeMissing() || false; // a reason string skips the browser tests
+
+// makeSheet() opens a sheet with a search box, a select, a number box, the tag picker and the
+// author picker; `lookups` answers from window.TAGS, so a test can change them and call refresh()
+// the way a source's async lookup does.
+const SHEET_SCRIPT = `
+import { FilterSheet } from '/modules/providers/filter-sheet/filter-sheet.js';
+import { applyTagOp, tagPlace, orTargets } from '/modules/providers/filter-sheet/tag-groups.js';
+const KEYS = { inc: 'tags', exc: 'notTags', groups: 'anyTags' };
+window.TAGS = [{ slug: 'elf', label: 'Elf' }, { slug: 'orc', label: 'Orc' }, { slug: 'dwarf', label: 'Dwarf' }];
+window.SORTS = [{ value: 'new', label: 'Newest' }, { value: 'top', label: 'Most popular' }, { value: 'old', label: 'Oldest' }];
+window.commits = [];
+window.lookupCalls = [];
+window.makeSheet = (extra = {}) => {
+    let state = { q: '', sort: 'new', tags: [], notTags: [], anyTags: [], authors: [], authorMode: 'any', minTokens: null };
+    const sheet = new FilterSheet({
+        id: 'tSheet',
+        getState: () => state,
+        reduce: (s, a) => {
+            if (a.type === 'set') return { ...s, [a.key]: a.value };
+            if (a.type === 'tag') return applyTagOp(s, KEYS, a).state;
+            if (a.type === 'author' && a.op === 'toggle') return { ...s, authors: s.authors.includes(a.id) ? s.authors.filter(x => x !== a.id) : [...s.authors, a.id] };
+            return s;
+        },
+        lookups: (s) => {
+            const q = (s._ui?.text?.tags || '').trim().toLowerCase();
+            return {
+                tags: window.TAGS.filter(t => !q || t.slug.includes(q)).map(t => ({ ...t, place: tagPlace(s, KEYS, t.slug) })),
+                tagLabel: (slug) => window.TAGS.find(t => t.slug === slug)?.label,
+                tagTargets: (slug) => orTargets(s, KEYS, slug),
+                authors: [{ id: 'chub/bob', name: 'Bob', site: 'Chub', count: 3, on: s.authors.includes('chub/bob') }],
+            };
+        },
+        onLookup: (key, text) => window.lookupCalls.push([key, text]),
+        onCommit: (s) => { window.commits.push(s); state = s; },
+        ...extra,
+    });
+    // read live, so a test can change window.SORTS before a refresh (BrowseView keeps sections live too)
+    Object.defineProperty(sheet.opts, 'sections', { get: () => [
+        { type: 'search', key: 'q', placeholder: 'Search' },
+        { type: 'select', key: 'sort', label: 'Sort', options: window.SORTS },
+        { type: 'numbers', items: [{ key: 'minTokens', label: 'Min' }] },
+        { type: 'tagPicker', ...KEYS },
+        { type: 'authorPicker', key: 'authors', modeKey: 'authorMode' },
+    ] });
+    window.sheet = sheet;
+    sheet.open();
+    return true;
+};
+window.ready = true;
+`;
+
+const DESKTOP = `<!DOCTYPE html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="/modules/providers/filter-sheet/filter-sheet.css">
+<style>body { margin: 0; font: 16px sans-serif } .hidden { display: none }</style></head><body>
+<script type="module">${SHEET_SCRIPT}</script></body></html>`;
+
+// The phone: CL's mobile layer (its CSS and its Back stack) under the sheet.
+const PHONE = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<link rel="stylesheet" href="/app/library-mobile.css">
+<link rel="stylesheet" href="/modules/providers/filter-sheet/filter-sheet.css">
+<style>body { margin: 0; font: 16px sans-serif } .hidden { display: none }</style></head><body>
+<div class="topbar"><div class="search-area"><div class="search-box"><input id="searchInput"></div></div></div>
+<script>window.computeMobileMode = () => true;</script>
+<script src="/app/library-mobile.js"></script>
+<script type="module">${SHEET_SCRIPT}</script></body></html>`;
+
+let chrome;
+
+before(async () => {
+    if (missing) return;
+    chrome = await startChrome({ '/desktop.html': DESKTOP, '/phone.html': PHONE });
+});
+
+after(async () => {
+    await chrome?.close();
+});
+
+async function openDesktop() {
+    const page = await newPage(chrome, { width: 1200, height: 800 });
+    await page.goto(chrome.url('/desktop.html'));
+    await page.waitForFunction('window.ready');
+    await page.evaluate(() => makeSheet());
+    await sleep(350);
+    return page;
+}
+
+async function openPhone() {
+    const page = await newPage(chrome, { width: 390, height: 800, mobile: true });
+    await page.goto(chrome.url('/phone.html'));
+    await page.waitForFunction(() => window.ready && typeof window.clCloseTopLayer === 'function', { timeout: 5000 });
+    await page.evaluate(() => makeSheet());
+    await sleep(350);
+    return page;
+}
+
+test('typing in the search box re-renders around the same box: value, caret and a mid-word insert survive', { skip: missing }, async () => {
+    const page = await openDesktop();
+    await page.click('input[data-key="q"]');
+    await page.evaluate(() => { document.querySelector('input[data-key="q"]').mark = 1; });
+    await page.keyboard.type('hello world');
+    await page.evaluate(() => document.querySelector('input[data-key="q"]').setSelectionRange(5, 5));
+    await page.keyboard.type('X');
+    const r = await page.evaluate(() => {
+        const box = document.querySelector('input[data-key="q"]');
+        return { same: box.mark === 1, focused: document.activeElement === box, value: box.value, caret: box.selectionStart, state: sheet.state.q };
+    });
+    assert.deepEqual(r, { same: true, focused: true, value: 'helloX world', caret: 6, state: 'helloX world' });
+    assert.deepEqual(page.errors, []);
+});
+
+test("an async refresh while a box is being typed in keeps the box, its caret and the source's new rows", { skip: missing }, async () => {
+    const page = await openDesktop();
+    await page.click('input[data-key="tags"]');
+    await page.keyboard.type('e');
+    const r = await page.evaluate(() => {
+        const box = document.querySelector('input[data-key="tags"]');
+        box.mark = 1;
+        box.setSelectionRange(0, 0);
+        window.TAGS = [...window.TAGS, { slug: 'elder', label: 'Elder' }];
+        sheet.refresh(); // the lookup's answer lands
+        const now = document.querySelector('input[data-key="tags"]');
+        return {
+            same: now.mark === 1, focused: document.activeElement === now, caret: [now.selectionStart, now.selectionEnd],
+            rows: [...document.querySelectorAll('.fs-tag-row .fs-tag-op--plus')].map(b => b.dataset.tag),
+        };
+    });
+    assert.deepEqual(r, { same: true, focused: true, caret: [0, 0], rows: ['elf', 'elder'] });
+});
+
+test('a select with focus keeps its node through an async refresh, so the pick being made counts', { skip: missing }, async () => {
+    const page = await openDesktop();
+    const r = await page.evaluate(() => {
+        const sel = document.querySelector('select[data-key="sort"]');
+        sel.focus();
+        sheet.refresh(); // a lookup answer lands while the picker is open
+        const after = document.querySelector('select[data-key="sort"]');
+        sel.value = 'top';
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        return { sameNode: after === sel, attached: sel.isConnected, focused: document.activeElement === sel, state: sheet.state.sort };
+    });
+    assert.deepEqual(r, { sameNode: true, attached: true, focused: true, state: 'top' });
+});
+
+test('a kept select still takes new options and a new value from the re-render', { skip: missing }, async () => {
+    const page = await openDesktop();
+    const r = await page.evaluate(() => {
+        const sel = document.querySelector('select[data-key="sort"]');
+        sel.focus();
+        window.SORTS = [...window.SORTS, { value: 'tokens', label: 'Most tokens' }];
+        sheet.refresh();
+        const options = [...sel.options].map(o => o.value);
+        sheet._state = { ...sheet._state, sort: 'old' }; // the source changed it (e.g. a saved search ran)
+        sheet.refresh();
+        return { sameNode: document.querySelector('select[data-key="sort"]') === sel, options, value: sel.value };
+    });
+    assert.deepEqual(r, { sameNode: true, options: ['new', 'top', 'old', 'tokens'], value: 'old' });
+});
+
+test("after a row's + is pressed, focus stays on that row's +, not on the new chip's ✕", { skip: missing }, async () => {
+    const page = await openDesktop();
+    await page.focus('.fs-tag-row .fs-tag-op--plus[data-tag="elf"]');
+    await page.keyboard.press('Space');
+    const r = await page.evaluate(() => {
+        const a = document.activeElement;
+        return {
+            tags: sheet.state.tags, inRow: !!a.closest('.fs-rows'), inChips: !!a.closest('.fs-chips'),
+            op: a.dataset.op, tag: a.dataset.tag, chip: !!document.querySelector('.fs-chips .fs-chip-x[data-tag="elf"]'),
+        };
+    });
+    assert.deepEqual(r, { tags: ['elf'], inRow: true, inChips: false, op: 'plus', tag: 'elf', chip: true });
+});
+
+test("after an author row is ticked, focus stays on that row, not on the new chip's ✕", { skip: missing }, async () => {
+    const page = await openDesktop();
+    await page.focus('.fs-rows .fs-check[data-id="chub/bob"]');
+    await page.keyboard.press('Space');
+    const r = await page.evaluate(() => {
+        const a = document.activeElement;
+        return { authors: sheet.state.authors, inRow: !!a.closest('.fs-rows'), cls: a.className };
+    });
+    assert.deepEqual(r, { authors: ['chub/bob'], inRow: true, cls: 'fs-check' });
+});
+
+test("a chip's ✕ that removes its chip hands focus to the same control in the list", { skip: missing }, async () => {
+    const page = await openDesktop();
+    await page.evaluate(() => sheet._dispatch({ type: 'tag', op: 'plus', tag: 'elf' }));
+    await page.focus('.fs-chips .fs-chip-x[data-tag="elf"]');
+    await page.keyboard.press('Space');
+    const r = await page.evaluate(() => ({ tags: sheet.state.tags, inSheet: !!document.activeElement.closest('.fs-panel') }));
+    assert.deepEqual(r, { tags: [], inSheet: true });
+});
