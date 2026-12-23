@@ -62,6 +62,9 @@ export const CARDEX_NSFW = Object.freeze([
     { value: 'only', label: 'NSFW only' },
 ]);
 
+/** Why a lorebook is not imported (CL imports characters; cardex offers the lorebook as a download). */
+export const CARDEX_LOREBOOK_REFUSAL = 'This is a lorebook, not a character: CL imports characters only. Open it on cardex to download it.';
+
 // cardex refuses pages past 417 (24 a page, so about ten thousand results)
 export const CARDEX_PAGE_SIZE = 24;
 const CARDEX_MAX_PAGE = 417;

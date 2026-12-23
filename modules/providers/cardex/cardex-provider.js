@@ -13,7 +13,7 @@ import { assignGalleryId, importFromPng, slugify } from '../provider-utils.js';
 import cardexBrowseView from './cardex-browse.js';
 import {
     CARDEX_SITE, cardexCardPageUrl, cardexSlugOf, cardexOriginOf, cardexOriginId, fetchCardexCard, fetchCardexOrigin,
-    downloadCardexJson, downloadCardexPicture,
+    downloadCardexJson, downloadCardexPicture, CARDEX_LOREBOOK_REFUSAL,
 } from './cardex-api.js';
 
 export const CARDEX_ID = 'cardexzip';
@@ -332,23 +332,39 @@ class CardexProvider extends ProviderBase {
     get supportsImport() { return true; }
 
     /**
+     * Everything an import needs from cardex, read before anything local changes: the card's
+     * detail, its JSON and its picture. A lorebook is refused here, before any download.
+     * The browse view's Replace calls this first and deletes the old character only once it has it.
+     * @param {string} identifier - a cardex slug
+     * @param {Object} [hitData] - the grid row or the preview's full detail
+     * @returns {Promise<{slug: string, detail: Object, characterCard: Object, imageBuffer: ArrayBuffer|null}>}
+     */
+    async prepareImport(identifier, hitData, options = {}) {
+        const slug = cardexSlugOf(identifier);
+        if (!slug) throw new Error(`"${identifier}" is not a cardex card`);
+        options.onProgress?.('Reading the card on cardex');
+        const detail = hitData?.jsonUrl && hitData.slug === slug ? hitData : await fetchCardexCard(slug);
+        if (!detail) throw new Error('cardex does not know this card');
+        if (detail.kind === 'lorebook') throw new Error(CARDEX_LOREBOOK_REFUSAL);
+
+        // One after the other: cardex refuses a download asked right on top of another
+        options.onProgress?.('Downloading the card');
+        const characterCard = await downloadCardexJson(detail);
+        options.onProgress?.('Downloading the picture');
+        const imageBuffer = await downloadCardexPicture(detail).catch(() => null);
+        return { slug, detail, characterCard, imageBuffer };
+    }
+
+    /**
      * @param {string} identifier - a cardex slug (from parseUrl or the grid)
      * @param {Object} [hitData] - the grid row or the preview's full detail
+     * @param {Object} [options] - options.prepared: what prepareImport read for this slug
      */
     async importCharacter(identifier, hitData, options = {}) {
         try {
-            const slug = cardexSlugOf(identifier);
-            if (!slug) throw new Error(`"${identifier}" is not a cardex card`);
-            options.onProgress?.('Reading the card on cardex');
-            const detail = hitData?.jsonUrl && hitData.slug === slug ? hitData : await fetchCardexCard(slug);
-            if (!detail) throw new Error('cardex does not know this card');
-            if (detail.kind === 'lorebook') throw new Error('This is a lorebook, not a character: open it on cardex to download it');
-
-            // One after the other: cardex refuses a download asked right on top of another
-            options.onProgress?.('Downloading the card');
-            const characterCard = await downloadCardexJson(detail);
-            options.onProgress?.('Downloading the picture');
-            const imageBuffer = await downloadCardexPicture(detail).catch(() => null);
+            const given = options.prepared;
+            const { slug, detail, characterCard, imageBuffer } = given && given.slug === cardexSlugOf(identifier)
+                ? given : await this.prepareImport(identifier, hitData, options);
 
             stripForeignProviderNamespaces(characterCard);
             characterCard.data.tags = mergeTags(characterCard.data.tags, detail.tags);

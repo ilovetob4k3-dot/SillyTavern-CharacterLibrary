@@ -10,7 +10,7 @@ import CoreAPI from '../../core-api.js';
 import { IMG_PLACEHOLDER, formatNumber, skeletonLines, deferCall, finishBrowseImport, renderBrowseError } from '../provider-utils.js';
 import {
     CARDEX_SORTS, CARDEX_SOURCES, CARDEX_PAGE_SIZE,
-    searchCardex, fetchCardexCard, cardexCardPageUrl, cardexSearchPageUrl,
+    searchCardex, fetchCardexCard, cardexCardPageUrl, cardexSearchPageUrl, CARDEX_LOREBOOK_REFUSAL,
 } from './cardex-api.js';
 import { normalizeCardexState, countCardexFilters } from './cardex-filters.js';
 import { cardexSheetSpec, rememberAuthorNames, onCardexSheetOpen, cardexCountFor, cardexKnownCount } from './cardex-sheet.js';
@@ -398,13 +398,22 @@ function fillDetail(detail) {
     if (charxNote) charxNote.classList.toggle('hidden', !(detail.fileKind === 'charx' && detail.assetCount > 0));
 }
 
+// The kind cardex gives the card in the preview: its full detail once read, else the grid row's
+const kindOf = (row) => (cdxDetail && cdxDetail.slug === row?.slug ? cdxDetail.kind : row?.kind) || 'character';
+
 function stampImportButton(row) {
     const importBtn = document.getElementById('cdxImportBtn');
     if (!importBtn) return;
     const inLibrary = isCharInLocalLibrary(row);
     const possible = !inLibrary && isCharPossibleMatchObj(row);
     importBtn.classList.remove('primary', 'secondary', 'warning');
-    if (inLibrary) {
+    importBtn.title = 'Download to SillyTavern';
+    if (kindOf(row) === 'lorebook') {
+        // a tap says why rather than doing nothing (a disabled button is a dead zone on a phone)
+        importBtn.innerHTML = '<i class="fa-solid fa-book"></i> Lorebook: can\'t import';
+        importBtn.title = CARDEX_LOREBOOK_REFUSAL;
+        importBtn.classList.add('secondary');
+    } else if (inLibrary) {
         importBtn.innerHTML = '<i class="fa-solid fa-check"></i> In Library';
         importBtn.classList.add('secondary');
     } else if (possible) {
@@ -462,6 +471,8 @@ function openPreviewModal(row) {
         if (token !== cdxDetailToken || cdxSelected !== row || !detail) return;
         cdxDetail = detail;
         fillDetail(detail);
+        // the full card may say lorebook where the row did not (or the other way round)
+        if (detail.kind !== row.kind && !document.getElementById('cdxImportBtn')?.disabled) stampImportButton(row);
     }).catch(err => {
         if (token !== cdxDetailToken) return;
         const o = document.getElementById('cdxCharOrigins');
@@ -501,6 +512,7 @@ async function importCharacter(row) {
     }
 
     let inheritedGalleryId = null;
+    let prepared = null;
     try {
         const provider = CoreAPI.getProvider(PROVIDER_ID);
         if (!provider?.importCharacter) throw new Error('cardex provider not available');
@@ -512,6 +524,14 @@ async function importCharacter(row) {
         const data = cdxDetail && cdxDetail.slug === row.slug ? cdxDetail : row;
         const charName = data.name || row.name || '';
         const charCreator = data.author || row.author || '';
+        const onProgress = (msg) => { if (importBtn) importBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${escapeHtml(msg)}...`; };
+
+        // A lorebook is not imported: say so before the duplicate check can offer to replace anything
+        if (kindOf(row) === 'lorebook') {
+            showToast(CARDEX_LOREBOOK_REFUSAL, 'info', 5000);
+            stampImportButton(row);
+            return;
+        }
 
         // === PRE-IMPORT DUPLICATE CHECK ===
         const duplicateMatches = await checkCharacterForDuplicatesAsync({
@@ -537,6 +557,9 @@ async function importCharacter(row) {
                 return;
             }
             if (result.choice === 'replace') {
+                // The new card first: a lorebook, a failed download or a dropped network leaves the
+                // old character where it is
+                prepared = await provider.prepareImport(row.slug, data, { onProgress });
                 const toReplace = duplicateMatches[0].char;
                 inheritedGalleryId = getCharacterGalleryId(toReplace);
                 if (importBtn) importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Replacing...';
@@ -547,10 +570,7 @@ async function importCharacter(row) {
         // === END DUPLICATE CHECK ===
 
         if (importBtn) importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Importing...';
-        const result = await provider.importCharacter(row.slug, data, {
-            inheritedGalleryId,
-            onProgress: (msg) => { if (importBtn) importBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${escapeHtml(msg)}...`; },
-        });
+        const result = await provider.importCharacter(row.slug, data, { inheritedGalleryId, prepared, onProgress });
         if (!result.success) throw new Error(result.error || 'Import failed');
 
         const mediaUrls = result.embeddedMediaUrls || [];
