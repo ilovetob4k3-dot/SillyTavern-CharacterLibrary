@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseAction, reduceUi } from '../modules/providers/filter-sheet/filter-sheet.js';
+
+const el = (dataset, extra = {}) => ({ dataset, value: '', checked: false, ...extra });
+
+const CASES = [
+    ['orWith a group', el({ fsAction: 'tag', op: 'orWith', tag: 'elf', targetGroup: '0' }),
+        { type: 'tag', op: 'orWith', tag: 'elf', target: { group: 0 } }],
+    ['set from a select', el({ fsAction: 'set', key: 'sort' }, { value: 'name' }), { type: 'set', key: 'sort', value: 'name' }],
+    ['set from a button (data-value wins)', el({ fsAction: 'set', key: 'mode', value: 'semantic' }),
+        { type: 'set', key: 'mode', value: 'semantic' }],
+    ['set clearing to empty', el({ fsAction: 'set', key: 'q', value: '' }, { value: 'x' }), { type: 'set', key: 'q', value: '' }],
+    ['toggle', el({ fsAction: 'toggle', key: 'excludeForks' }), { type: 'toggle', key: 'excludeForks' }],
+    ['toggle with a value', el({ fsAction: 'toggle', key: 'kinds', value: 'lorebook' }),
+        { type: 'toggle', key: 'kinds', value: 'lorebook' }],
+    ['tag plus', el({ fsAction: 'tag', op: 'plus', tag: 'elf' }), { type: 'tag', op: 'plus', tag: 'elf' }],
+    ['tag minus', el({ fsAction: 'tag', op: 'minus', tag: 'elf' }), { type: 'tag', op: 'minus', tag: 'elf' }],
+    ['tag or', el({ fsAction: 'tag', op: 'or', tag: 'elf' }), { type: 'tag', op: 'or', tag: 'elf' }],
+    ['tag orWith a tag', el({ fsAction: 'tag', op: 'orWith', tag: 'elf', targetTag: 'orc' }),
+        { type: 'tag', op: 'orWith', tag: 'elf', target: { tag: 'orc' } }],
+    ['tag ungroup', el({ fsAction: 'tag', op: 'ungroup', tag: 'elf' }), { type: 'tag', op: 'ungroup', tag: 'elf' }],
+    ['tag dropGroup', el({ fsAction: 'tag', op: 'dropGroup', targetGroup: '1' }), { type: 'tag', op: 'dropGroup', target: { group: 1 } }],
+    ['author toggle', el({ fsAction: 'author', op: 'toggle', id: 'chub/bob' }), { type: 'author', op: 'toggle', id: 'chub/bob' }],
+    ['author mode', el({ fsAction: 'author', op: 'mode', value: 'exclude' }), { type: 'author', op: 'mode', value: 'exclude' }],
+    ['source toggle', el({ fsAction: 'source', op: 'toggle', key: 'sources', value: 'chub' }),
+        { type: 'source', op: 'toggle', key: 'sources', value: 'chub' }],
+    ['source mode', el({ fsAction: 'source', op: 'mode', key: 'sources', value: 'out' }),
+        { type: 'source', op: 'mode', key: 'sources', value: 'out' }],
+    ['date', el({ fsAction: 'date', key: 'created', part: 'from' }, { value: '2026-01-01' }),
+        { type: 'date', key: 'created', part: 'from', value: '2026-01-01' }],
+    ['more', el({ fsAction: 'more', key: 'tags' }), { type: 'more', key: 'tags' }],
+    ['lookup', el({ fsAction: 'lookup', key: 'tags', fsEnter: 'tags' }, { value: 'el' }), { type: 'lookup', key: 'tags', value: 'el' }],
+    ['uiToggle', el({ fsAction: 'uiToggle', key: 'sources' }), { type: 'uiToggle', key: 'sources' }],
+    ['savedRun', el({ fsAction: 'savedRun', name: 'Mine' }), { type: 'savedRun', name: 'Mine' }],
+    ['savedNew', el({ fsAction: 'savedNew' }), { type: 'savedNew' }],
+    ['savedMenu', el({ fsAction: 'savedMenu', name: 'Mine' }), { type: 'savedMenu', name: 'Mine' }],
+];
+
+for (const [name, input, expected] of CASES) {
+    test(`parseAction: ${name}`, () => assert.deepEqual(parseAction(input), expected));
+}
+
+test('parseAction: an element without an action gives null', () => {
+    assert.equal(parseAction(el({})), null);
+});
+
+/** Freezes all the way down, so a write to the input throws. */
+const frozen = (o) => { Object.values(o).forEach(v => v && typeof v === 'object' && frozen(v)); return Object.freeze(o); };
+
+test('reduceUi: uiToggle flips _ui.open[key], creating what is missing', () => {
+    const start = frozen({ q: 'a' });
+    const opened = reduceUi(start, { type: 'uiToggle', key: 'sources' });
+    assert.deepEqual(opened, { q: 'a', _ui: { open: { sources: true } } });
+    assert.deepEqual(reduceUi(frozen(opened), { type: 'uiToggle', key: 'sources' })._ui.open, { sources: false });
+});
+
+test('reduceUi: lookup stores the typed text and keeps the rest of _ui', () => {
+    const start = frozen({ _ui: { orOpen: 'elf', text: { authors: 'bo' } } });
+    assert.deepEqual(reduceUi(start, { type: 'lookup', key: 'tags', value: 'el' })._ui,
+        { orOpen: 'elf', text: { authors: 'bo', tags: 'el' } });
+});
+
+test('reduceUi: source mode stores _ui.mode[key]', () => {
+    const start = frozen({ sources: ['chub'], _ui: { mode: { rows: 'x' } } });
+    const next = reduceUi(start, { type: 'source', op: 'mode', key: 'sources', value: 'out' });
+    assert.deepEqual(next, { sources: ['chub'], _ui: { mode: { rows: 'x', sources: 'out' } } });
+});
+
+test('reduceUi: null for actions that change the filters', () => {
+    for (const action of [
+        { type: 'source', op: 'toggle', key: 'sources', value: 'chub' },
+        { type: 'author', op: 'mode', value: 'exclude' },
+        { type: 'set', key: 'q', value: 'a' },
+        { type: 'toggle', key: 'nsfw' },
+        { type: 'enter', key: 'tags', value: 'elf' },
+    ]) assert.equal(reduceUi({}, action), null);
+});

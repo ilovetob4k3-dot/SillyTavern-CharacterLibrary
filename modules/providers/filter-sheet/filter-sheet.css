@@ -1,0 +1,248 @@
+/* Shared search and filter sheet, its chip strip and saved-search row. Prefix: .fs- */
+
+/* ---- Frame: phone sheet (inside .mobile-sheet-overlay) and wide-screen panel ---- */
+
+html.cl-mobile .mobile-sheet.fs-sheet {
+    display: flex;
+    flex-direction: column;
+    height: 90vh;
+    height: 90dvh;
+    max-height: 90vh;
+    max-height: 90dvh;
+    overflow: hidden;
+    padding-bottom: 0;
+}
+
+.fs-panel-overlay { position: fixed; inset: 0; z-index: 1200; }
+.fs-panel-overlay.hidden { display: none; }
+.fs-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.45); }
+.fs-panel {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    flex-direction: column;
+    width: min(420px, 100vw);
+    background: var(--cl-glass-bg, var(--bg-secondary));
+    border-left: 1px solid var(--glass-border);
+    transform: translateX(100%);
+    transition: transform 0.25s ease;
+}
+.fs-panel.open { transform: none; }
+.fs-closing { pointer-events: none; }
+
+.fs-header { display: flex; flex-shrink: 0; align-items: center; gap: 4px; padding: 2px 8px 8px 18px; }
+.fs-panel .fs-header { padding-top: 10px; }
+.fs-header-title { flex: 1; font-size: 1.05rem; font-weight: 700; color: var(--text-primary); }
+.fs-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 18px 16px; color: var(--text-primary); }
+.fs-footer { flex-shrink: 0; padding: 10px 18px max(12px, var(--safe-bottom, 0px)); border-top: 1px solid var(--glass-border); }
+
+/* ---- Controls ---- */
+
+.fs-body button,
+.fs-header button,
+.fs-footer button {
+    min-height: 44px;
+    min-width: 44px;
+    box-sizing: border-box;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+.fs-body button:disabled,
+.fs-body [aria-disabled="true"],
+.fs-select:disabled { opacity: 0.45; cursor: default; }
+
+.fs-header .fs-reset { border: none; color: var(--accent); font-weight: 600; }
+.fs-header .fs-close { border: none; border-radius: 50%; color: var(--text-primary); background: rgba(127, 127, 127, 0.18); }
+.fs-footer .fs-show { width: 100%; min-height: 48px; border: none; background: var(--accent); color: var(--accent-text, #fff); font-weight: 700; }
+
+.fs-section { margin-top: 18px; }
+.fs-section:first-child { margin-top: 4px; }
+.fs-group { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--glass-border); }
+.fs-group-title,
+.fs-title { font-weight: 700; margin-bottom: 8px; }
+.fs-title-note { font-weight: 400; color: var(--text-secondary); }
+.fs-label,
+.fs-rows-title { display: block; margin-bottom: 6px; font-size: var(--font-sm); font-weight: 600; color: var(--text-secondary); }
+.fs-rows-title { margin-top: 10px; }
+.fs-help,
+.fs-hint,
+.fs-legend,
+.fs-empty,
+.fs-note { margin: 6px 0; font-size: var(--font-sm); color: var(--text-secondary); }
+.fs-note { color: var(--cl-error-bright, #e74c3c); }
+.fs-count,
+.fs-badge,
+.fs-saved-summary,
+.fs-switch-hint,
+.fs-tag-alias { font-size: var(--font-sm); color: var(--text-secondary); }
+.fs-badge { padding: 1px 6px; border: 1px solid var(--glass-border); border-radius: var(--radius-pill, 999px); }
+
+.fs-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.fs-body .fs-input,
+.fs-body .fs-select {
+    width: 100%;
+    min-height: 44px;
+    box-sizing: border-box;
+    padding: 8px 12px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-md);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font: inherit;
+}
+.fs-field { display: block; margin-top: 8px; }
+.fs-search-box { display: flex; gap: 6px; }
+.fs-search-box .fs-input { flex: 1; min-width: 0; }
+.fs-date-pair { display: flex; gap: 8px; }
+.fs-date-pair .fs-field { flex: 1; min-width: 0; }
+
+.fs-segmented { display: flex; gap: 4px; margin-bottom: 6px; }
+.fs-segmented .fs-segment { flex: 1; padding: 6px 8px; }
+
+.fs-body .fs-switch { display: flex; width: 100%; align-items: center; gap: 12px; padding: 6px 0; border: none; text-align: left; }
+.fs-switch-text { flex: 1; min-width: 0; }
+.fs-switch-label,
+.fs-switch-hint { display: block; }
+.fs-switch-track { position: relative; flex-shrink: 0; width: 42px; height: 24px; border-radius: 12px; background: rgba(127, 127, 127, 0.4); }
+.fs-switch-knob { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
+.fs-switch[aria-checked="true"] .fs-switch-track { background: var(--accent); }
+.fs-switch[aria-checked="true"] .fs-switch-knob { transform: translateX(18px); }
+
+.fs-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.fs-body .fs-toggle-chip,
+.fs-body .fs-chips button.fs-chip { padding: 6px 14px; border-radius: var(--radius-pill, 999px); }
+.fs-body .fs-segment[aria-pressed="true"],
+.fs-body .fs-segment[aria-checked="true"],
+.fs-body .fs-toggle-chip[aria-pressed="true"],
+.fs-body .fs-saved-run[aria-pressed="true"],
+.fs-saved-chip[aria-pressed="true"] { border-color: var(--accent); background: rgba(var(--accent-rgb), 0.2); }
+
+/* ---- Rows: tri-state, checks, tags, saved ---- */
+
+.fs-body .fs-tri-row,
+.fs-body .fs-check { display: flex; width: 100%; align-items: center; gap: 10px; padding: 4px 6px; border: none; text-align: left; }
+.fs-tri-mark,
+.fs-check-mark {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-md);
+    font-weight: 700;
+}
+.fs-tri-label,
+.fs-check-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.fs-tri-state { font-size: var(--font-sm); color: var(--text-secondary); }
+.fs-tri-row--inc .fs-tri-mark,
+.fs-check[aria-checked="true"] .fs-check-mark { border-color: var(--accent); background: rgba(var(--accent-rgb), 0.25); }
+.fs-tri-row--exc .fs-tri-mark,
+.fs-checks--out .fs-check[aria-checked="true"] .fs-check-mark {
+    border-color: var(--cl-error-bright, #e74c3c);
+    background: rgba(var(--cl-error-bright-rgb, 231, 76, 60), 0.25);
+}
+.fs-check--other { opacity: 0.45; }
+.fs-checks--extra { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--glass-border); }
+.fs-body .fs-collapse { width: 100%; padding: 6px 12px; text-align: left; font-weight: 700; }
+
+.fs-tag-line { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
+.fs-tag-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.fs-body .fs-tag-op { flex-shrink: 0; padding: 0 8px; font-weight: 700; }
+.fs-body .fs-tag-op--plus[aria-pressed="true"] { border-color: var(--accent); background: rgba(var(--accent-rgb), 0.25); }
+.fs-body .fs-tag-op--or[aria-pressed="true"] { border-color: var(--cl-success-bright, #2ecc71); background: rgba(var(--cl-success-bright-rgb, 46, 204, 113), 0.2); }
+.fs-body .fs-tag-op--minus[aria-pressed="true"] { border-color: var(--cl-error-bright, #e74c3c); background: rgba(var(--cl-error-bright-rgb, 231, 76, 60), 0.25); }
+.fs-or-with { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 0 8px; }
+.fs-or-lead,
+.fs-group-lead,
+.fs-group-or { font-size: var(--font-sm); color: var(--text-secondary); }
+.fs-body .fs-or-target { padding: 6px 12px; }
+.fs-body .fs-more { width: 100%; margin-top: 6px; }
+
+.fs-saved-line { display: flex; gap: 6px; margin-bottom: 6px; }
+.fs-body .fs-saved-run { flex: 1; min-width: 0; padding: 6px 12px; text-align: left; }
+.fs-saved-name,
+.fs-saved-summary { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fs-body .fs-saved-save { width: 100%; border-style: dashed; }
+
+/* ---- Chips (in the sheet and in the strip above the results) ---- */
+
+.fs-chip {
+    display: inline-flex;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    min-height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-pill, 999px);
+    font-size: var(--font-sm);
+}
+.fs-body .fs-chip--include,
+.fs-chip--include { border-color: rgba(var(--accent-rgb), 0.6); background: rgba(var(--accent-rgb), 0.15); }
+.fs-body .fs-chip--exclude,
+.fs-chip--exclude {
+    border-color: rgba(var(--cl-error-bright-rgb, 231, 76, 60), 0.6);
+    background: rgba(var(--cl-error-bright-rgb, 231, 76, 60), 0.15);
+}
+.fs-chip--default { border-style: dashed; color: var(--text-secondary); }
+.fs-chip--strike .fs-chip-name { text-decoration: line-through; }
+.fs-group-member { display: inline-flex; align-items: center; }
+
+/* The ✕ stays slim in the line, with a 44px hit area around it. */
+.fs-chip-x {
+    position: relative;
+    border: none;
+    background: transparent;
+    color: inherit;
+    padding: 0;
+    cursor: pointer;
+}
+.fs-body .fs-chip-x { min-width: 30px; min-height: 30px; border: none; }
+.fs-chip-x::after { content: ''; position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+.fs-chip > .fs-chip-x:last-child { margin-right: -8px; }
+
+/* ---- Strip and saved row outside the sheet ---- */
+
+.fs-default-line { font-size: var(--font-sm); color: var(--text-secondary); }
+.fs-chip > .fs-chip-x[data-chip-x] { min-width: 30px; min-height: 30px; }
+.fs-clear-all,
+.fs-update,
+.fs-saved-chip,
+.fs-saved-new {
+    flex-shrink: 0;
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-pill, 999px);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: var(--font-sm);
+    cursor: pointer;
+}
+.fs-clear-all { border: none; color: var(--accent); }
+.fs-edited { display: inline-flex; flex-shrink: 0; align-items: center; gap: 6px; font-size: var(--font-sm); color: var(--text-secondary); }
+.fs-saved-new { border-style: dashed; }
+
+@media (prefers-reduced-motion: reduce) {
+    .fs-panel,
+    .fs-switch-knob { transition: none; }
+}

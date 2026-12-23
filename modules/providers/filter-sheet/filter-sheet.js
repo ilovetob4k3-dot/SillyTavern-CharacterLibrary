@@ -1,0 +1,288 @@
+// Controller for the shared filter sheet: a bottom sheet on phones, a right-hand panel on wider screens.
+// Markup comes from sheet-sections.js; each source supplies the state logic. No DOM access until open().
+
+import { renderSections } from './sheet-sections.js';
+import { sameState } from './sheet-model.js';
+
+const CLOSE_MS = 300;
+
+/** The action a `data-fs-*` control stands for, or null. */
+export function parseAction(el) {
+    const d = el.dataset;
+    const type = d.fsAction;
+    switch (type) {
+        case 'set': return { type, key: d.key, value: d.value ?? el.value };
+        case 'toggle': return { type, key: d.key, ...(d.value !== undefined && { value: d.value }) };
+        case 'tag': return {
+            type, op: d.op,
+            ...(d.tag !== undefined && { tag: d.tag }),
+            ...(d.targetGroup !== undefined && { target: { group: Number(d.targetGroup) } }),
+            ...(d.targetTag !== undefined && { target: { tag: d.targetTag } }),
+        };
+        case 'author': return d.op === 'mode' ? { type, op: d.op, value: d.value } : { type, op: d.op, id: d.id };
+        case 'source': return { type, op: d.op, key: d.key, value: d.value };
+        case 'date': return { type, key: d.key, part: d.part, value: el.value };
+        case 'lookup': return { type, key: d.key, value: el.value };
+        case 'more':
+        case 'uiToggle': return { type, key: d.key };
+        case 'savedRun':
+        case 'savedMenu': return { type, name: d.name };
+        case 'savedNew': return { type };
+        default: return null;
+    }
+}
+
+const withUi = (state, slot, key, value) => ({
+    ...state,
+    _ui: { ...state._ui, [slot]: { ...state._ui?.[slot], [key]: value } },
+});
+
+/** Actions that only change what is on screen. @returns the new state, or null for any other action */
+export function reduceUi(state, action) {
+    const { type, op, key, value } = action;
+    if (type === 'uiToggle') return withUi(state, 'open', key, !state._ui?.open?.[key]);
+    if (type === 'lookup') return withUi(state, 'text', key, value);
+    if (type === 'source' && op === 'mode') return withUi(state, 'mode', key, value);
+    return null;
+}
+
+const saved = ({ _ui, ...state }) => state;
+
+const isTextBox = (el) => el?.tagName === 'INPUT' && el.type === 'text';
+const sameData = (a, b) => a.tagName === b.tagName && JSON.stringify({ ...a.dataset }) === JSON.stringify({ ...b.dataset });
+
+/**
+ * Swaps in new content around `kept`, which stays in the document: removing a focused text box
+ * drops the phone keyboard's half-typed word. False when the new content has no matching place.
+ */
+function replaceAround(live, fresh, kept, twin) {
+    const pairs = [];
+    let a = kept;
+    let b = twin;
+    for (; a !== live && b !== fresh; a = a.parentNode, b = b.parentNode) pairs.push([a, b]);
+    if (a !== live || b !== fresh || pairs.some(([x, y]) => x.tagName !== y.tagName)) return false;
+    if (kept.value !== twin.value) kept.value = twin.value;
+    for (const [node, match] of pairs) {
+        const siblings = [...match.parentNode.childNodes];
+        const at = siblings.indexOf(match);
+        while (node.previousSibling) node.previousSibling.remove();
+        while (node.nextSibling) node.nextSibling.remove();
+        node.before(...siblings.slice(0, at));
+        node.after(...siblings.slice(at + 1));
+        if (node !== kept) node.className = match.className;
+    }
+    return true;
+}
+
+export class FilterSheet {
+    /**
+     * @param {object} opts
+     * @param {string} opts.id DOM id of the overlay
+     * @param {string} [opts.title]
+     * @param {Array<{type: string}>} opts.sections see sheet-sections.js
+     * @param {() => object} opts.getState
+     * @param {(state: object, action: object) => object} opts.reduce
+     * @param {(state: object) => object} [opts.lookups]
+     * @param {(state: object) => object} [opts.normalize] used to tell whether anything changed
+     * @param {(state: object) => void} opts.onCommit runs the search
+     * @param {(state: object) => (string|number|Promise<string|number>)} [opts.countText] the N in "Show N results"
+     * @param {(key: string, text: string) => void} [opts.onLookup]
+     * @param {(key: string) => void} [opts.onMore]
+     * @param {(name: string) => void} [opts.onSavedRun]
+     * @param {() => void} [opts.onSavedNew]
+     * @param {(name: string) => void} [opts.onSavedMenu]
+     * @param {() => object|void} [opts.onReset] returns the reset state
+     */
+    constructor(opts) {
+        this.opts = { title: 'Search & filters', normalize: s => s, lookups: () => ({}), ...opts };
+        this._els = null;
+        this._countToken = 0;
+    }
+
+    isOpen() {
+        return !!this._els;
+    }
+
+    /** The filters as they stand in the sheet (not yet committed). */
+    get state() {
+        return this._state ? saved(this._state) : null;
+    }
+
+    /** Takes the source's state afresh, e.g. after a saved search ran: nothing is left to commit. */
+    reload() {
+        this._start = saved(this.opts.getState());
+        this._state = { ...this._start, _ui: this._state?._ui };
+        this.refresh();
+    }
+
+    open() {
+        if (this.isOpen()) return;
+        const phone = document.documentElement.classList.contains('cl-mobile');
+        const els = this._build(phone);
+        this._els = els;
+        this._state = undefined;
+        this._countKey = undefined;
+        this.reload();
+
+        const { overlay, sheet } = els;
+        // Above whatever is on top, as openSheet in library-mobile.js does.
+        let topZ = 0;
+        document.querySelectorAll('.cl-modal.visible, .modal-glass:not(.hidden), .confirm-modal:not(.hidden), .cl-confirm-overlay:not(.hidden), .mobile-sheet-overlay:not(.hidden)').forEach(el => {
+            const z = parseInt(getComputedStyle(el).zIndex, 10);
+            if (el !== overlay && Number.isFinite(z) && z > topZ) topZ = z;
+        });
+        if (topZ >= 1200) overlay.style.zIndex = String(topZ + 1);
+        overlay.classList.remove('hidden');
+        sheet.offsetHeight; // reflow, so the slide-in animates
+        requestAnimationFrame(() => { if (this._els === els) sheet.classList.add('open'); });
+
+        if (phone) {
+            // Android back hides the overlay itself, without calling any close function.
+            els.observer = new MutationObserver(() => {
+                if (overlay.classList.contains('hidden')) this.close(true);
+            });
+            els.observer.observe(overlay, { attributes: true, attributeFilter: ['class'] });
+            window.pushOverlayGuard?.();
+        }
+    }
+
+    close(commit = true) {
+        const els = this._els;
+        if (!els) return;
+        this._els = null;
+        this._countToken++;
+        els.observer?.disconnect();
+        if (els.overlay.contains(document.activeElement)) document.activeElement.blur();
+        els.sheet.classList.remove('open');
+        els.overlay.classList.add('fs-closing');
+        setTimeout(() => els.overlay.remove(), CLOSE_MS);
+        const { normalize, onCommit } = this.opts;
+        const current = saved(this._state);
+        if (commit && !sameState(this._start, current, normalize)) onCommit(current);
+    }
+
+    refresh() {
+        if (!this._els) return;
+        const { body } = this._els;
+        const scroll = body.scrollTop;
+        const focused = body.contains(document.activeElement) ? document.activeElement : null;
+        const fresh = document.createElement('div');
+        fresh.innerHTML = renderSections(this.opts.sections, this._state, this.opts.lookups(this._state));
+        const twin = focused && [...fresh.querySelectorAll('[data-fs-action]')].find(el => sameData(el, focused));
+        const caret = isTextBox(focused) ? [focused.selectionStart, focused.selectionEnd] : null;
+
+        if (!(caret && twin && replaceAround(body, fresh, focused, twin))) {
+            body.replaceChildren(...fresh.childNodes);
+            if (twin) {
+                twin.focus({ preventScroll: true });
+                if (caret) twin.setSelectionRange(...caret);
+            }
+        }
+        body.scrollTop = scroll;
+        this._updateCount();
+    }
+
+    async _updateCount() {
+        const { countText, normalize } = this.opts;
+        if (!countText) return;
+        const key = JSON.stringify(normalize(saved(this._state)));
+        if (key === this._countKey) return;
+        this._countKey = key;
+        const token = ++this._countToken;
+        const { show } = this._els;
+        let n = '';
+        try {
+            n = String(await countText(saved(this._state)) ?? '');
+        } catch (err) {
+            console.warn('[FilterSheet] count failed', err);
+            if (token === this._countToken) this._countKey = undefined;
+        }
+        if (token !== this._countToken) return;
+        show.textContent = n === '0' ? 'No results'
+            : n ? `Show ${n} result${n === '1' ? '' : 's'}` : 'Show results';
+    }
+
+    _build(phone) {
+        const { id, title } = this.opts;
+        document.getElementById(id)?.remove(); // one still sliding out
+        const make = (tag, className, parent) => {
+            const el = document.createElement(tag);
+            el.className = className;
+            parent?.appendChild(el);
+            return el;
+        };
+        const overlay = make('div', `${phone ? 'mobile-sheet-overlay' : 'fs-panel-overlay'} hidden`);
+        overlay.id = id;
+        const backdrop = make('div', phone ? 'mobile-sheet-backdrop' : 'fs-backdrop', overlay);
+        const sheet = make('div', phone ? 'mobile-sheet fs-sheet' : 'fs-panel', overlay);
+        sheet.setAttribute('role', 'dialog');
+        sheet.setAttribute('aria-label', title);
+        if (phone) make('div', 'mobile-sheet-handle', sheet);
+
+        const header = make('div', 'fs-header', sheet);
+        make('div', 'fs-header-title', header).textContent = title;
+        const action = (className, parent, html, onClick) => {
+            const el = make('button', className, parent);
+            el.type = 'button';
+            el.innerHTML = html;
+            el.addEventListener('click', onClick);
+            return el;
+        };
+        action('fs-reset', header, 'Reset', () => this._reset());
+        action('fs-close', header, '<i class="fa-solid fa-xmark"></i>', () => this.close(true))
+            .setAttribute('aria-label', 'Close');
+        const body = make('div', 'fs-body', sheet);
+        const show = action('fs-show', make('div', 'fs-footer', sheet), 'Show results', () => this.close(true));
+
+        overlay._closeFn = () => this.close(true); // drag-to-dismiss
+        backdrop.addEventListener('click', overlay._closeFn);
+        this._wire(body);
+        document.body.appendChild(overlay);
+        return { overlay, sheet, body, show };
+    }
+
+    _wire(body) {
+        const control = (e) => e.target.closest('[data-fs-action]');
+        body.addEventListener('click', (e) => {
+            const el = control(e);
+            if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
+            if (el.getAttribute('aria-disabled') === 'true') return;
+            this._dispatch(parseAction(el));
+        });
+        // Text boxes act as you type; selects and date boxes once a value is picked.
+        body.addEventListener('input', (e) => {
+            const el = control(e);
+            if (isTextBox(el)) this._dispatch(parseAction(el));
+        });
+        body.addEventListener('change', (e) => {
+            const el = control(e);
+            if (el && !isTextBox(el) && (el.tagName === 'INPUT' || el.tagName === 'SELECT')) this._dispatch(parseAction(el));
+        });
+        body.addEventListener('keydown', (e) => {
+            const key = e.target.dataset?.fsEnter;
+            if (!key || e.key !== 'Enter' || e.isComposing) return;
+            e.preventDefault();
+            this._dispatch({ type: 'enter', key, value: e.target.value });
+        });
+    }
+
+    _dispatch(action) {
+        if (!action || !this._els) return;
+        const { opts } = this;
+        switch (action.type) {
+            case 'savedRun': opts.onSavedRun?.(action.name); return;
+            case 'savedNew': opts.onSavedNew?.(); return;
+            case 'savedMenu': opts.onSavedMenu?.(action.name); return;
+            case 'more': opts.onMore?.(action.key); return;
+        }
+        this._state = reduceUi(this._state, action) ?? opts.reduce(this._state, action) ?? this._state;
+        this.refresh();
+        if (action.type === 'lookup') opts.onLookup?.(action.key, action.value);
+    }
+
+    _reset() {
+        const next = this.opts.onReset?.() ?? this.opts.getState();
+        this._state = { ...saved(next), _ui: {} };
+        this.refresh();
+    }
+}
