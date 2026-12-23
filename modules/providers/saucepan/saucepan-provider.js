@@ -420,6 +420,8 @@ class SaucepanProvider extends ProviderBase {
      * @param {Object} [hitData] - optional pre-fetched normalized hit
      */
     async importCharacter(identifier, hitData, options = {}) {
+        // Set once options.beforeWrite (a Replace's delete) has run: the write must follow.
+        let committed = false;
         try {
             const charId = String(identifier);
             const companionUrl = saucepanCompanionUrl(charId);
@@ -515,6 +517,12 @@ class SaucepanProvider extends ProviderBase {
                 : (hit.portrait_count || 0) > 0;
 
             if (options.signal?.aborted) throw Object.assign(new Error('Cancelled'), { cancelled: true });
+            // Everything for the new card is in hand: only now may a Replace delete the old one,
+            // and from here a cancel no longer stops the write.
+            if (options.beforeWrite) {
+                committed = true;
+                await options.beforeWrite();
+            }
 
             return await importFromPng({
                 characterCard, imageBuffer,
@@ -528,7 +536,7 @@ class SaucepanProvider extends ProviderBase {
             });
         } catch (error) {
             // Closing the preview aborts the signal: a cancel, which callers keep quiet about.
-            const cancelled = !!(error?.cancelled || options?.signal?.aborted);
+            const cancelled = !committed && !!(error?.cancelled || options?.signal?.aborted);
             if (!cancelled) console.error(`[SaucepanProvider] importCharacter failed for ${identifier}:`, error);
             return { success: false, error: cancelled ? 'Cancelled' : error.message, cancelled };
         }
