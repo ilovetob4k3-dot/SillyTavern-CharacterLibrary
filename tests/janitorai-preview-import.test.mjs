@@ -193,3 +193,18 @@ test('the lorebook note promises a capture only when the import will run one', a
     await openCard();
     assert.ok(await until(() => /importing fires/.test(note())), note());
 });
+
+test('a failed import says so and arms Import again', async () => {
+    env.st.fail = true;
+    try {
+        await openCard();
+        btn().click();
+        assert.ok(await until(() => lore.requests.length === 1));
+        lore.finish(json({ ok: true, card: '', context: {}, books: [], lorebook: { text: 'The harbour is foggy.', passes: 1 } }));
+        assert.ok(await until(() => dom.toasts.some(([t, m]) => t === 'error' && /Import failed/.test(m))), JSON.stringify(dom.toasts));
+        assert.equal(btn().disabled, false);
+        assert.equal(dom.el('janitoraiRecoverProgress'), null, 'the progress banner is gone');
+    } finally {
+        env.st.fail = false;
+    }
+});

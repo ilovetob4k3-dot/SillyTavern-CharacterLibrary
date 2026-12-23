@@ -11,7 +11,7 @@ export const json = (data, status = 200) => ({ ok: status >= 200 && status < 300
 
 /**
  * @param {Object} settings - CL settings for getSetting
- * @returns {Promise<{ dom, CoreAPI, routes: Map<string, Function>, calls: Array<{url, body}>, saved: Object[], toasts: Array<[string, string]>, initProvider: (p) => Promise<void> }>}
+ * @returns {Promise<{ dom, CoreAPI, routes: Map<string, Function>, calls: Array<{url, body}>, saved: Object[], toasts: Array<[string, string]>, st: {fail: boolean}, initProvider: (p) => Promise<void> }>}
  */
 export async function installImportEnv(settings = {}) {
     const dom = installPermissiveDom(settings);
@@ -25,9 +25,15 @@ export async function installImportEnv(settings = {}) {
         for (const [part, answer] of routes) if (url.includes(part)) return answer(body, opts, url);
         return json({});
     };
+    // st.fail: SillyTavern's import endpoint refuses the card.
+    const st = { fail: false };
     globalThis.fetch = async (url) => {
         url = String(url);
-        if (url.includes('/api/characters/import')) return new Response(JSON.stringify({ file_name: 'imported' }), { status: 200 });
+        if (url.includes('/api/characters/import')) {
+            return st.fail
+                ? new Response('disk full', { status: 500 })
+                : new Response(JSON.stringify({ file_name: 'imported' }), { status: 200 });
+        }
         return new Response(TINY_PNG, { status: 200 });
     };
     const saved = [];
@@ -41,7 +47,7 @@ export async function installImportEnv(settings = {}) {
         apiRequest: (...a) => window.apiRequest(...a),
     };
     return {
-        dom, CoreAPI, routes, calls, saved, toasts,
+        dom, CoreAPI, routes, calls, saved, toasts, st,
         initProvider: (provider) => provider.init(fakeApi),
     };
 }

@@ -1261,12 +1261,13 @@ async function importCharacter(hit) {
             firstMessage: hit._recoveredFirstMessage || '',
         });
         const stillOpen = live();
-        if (stillOpen) { endRecoverRun(run); clearRecoverProgress(); }
         if (!result.success) {
-            // The reader closed the card: that is a cancel, not a failure to report.
+            // The reader closed the card: that is a cancel, not a failure to report. A real
+            // failure is reported below, while this import still owns the card.
             if (result.cancelled || !stillOpen) return;
             throw new Error(result.error || 'Import failed');
         }
+        if (stillOpen) { endRecoverRun(run); clearRecoverProgress(); }
 
         const mediaUrls = result.embeddedMediaUrls || [];
         const galleryPageUrls = result.galleryPageUrls || [];
