@@ -184,3 +184,107 @@ test('I2: Replace deletes the old character only once the new card is in hand, t
     assert.ok(toasts.some(x => x.type === 'success'), JSON.stringify(toasts));
     duplicates = [];
 });
+
+// ── I4 and M10: what the grid shows after leaving the Online view mid-load, and across pages ──
+
+let excludeTags = [];
+globalThis.getProviderExcludeTags = () => excludeTags;
+
+/** cardex's pages for each search word: pages[q][page] is a list of slugs, has_more while a next page exists. */
+function paging(pages) {
+    return (u) => {
+        const q = decodeURIComponent((/[?&]q=([^&]*)/.exec(u) || [0, ''])[1]);
+        const list = pages[q] || pages[''] || [];
+        const page = pageOf(u);
+        const slugs = list[page - 1] || [];
+        return { items: slugs.map(s => item(s, { tags: s.startsWith('x-') ? ['gore'] : [] })), has_more: page < list.length };
+    };
+}
+const run = async (patch) => {
+    view.applyFilterState({ ...fresh(), ...patch }, { run: true });
+    await tick();
+};
+const leaveAndComeBack = async (between = async () => {}) => {
+    view.deactivate();
+    await between();
+    view.activate(env.fakeEl(), { domRecreated: false });
+    await tick();
+};
+const page = (prefix, n = 24) => Array.from({ length: n }, (_, i) => `${prefix}-${i}`);
+
+test('I4: a new search cut off by leaving the Online view is not shown with the previous search\'s cards', async (t) => {
+    answering(t, { search: paging({ first: [['first-0', 'first-1', 'first-2']], dragon: [['dragon-0', 'dragon-1', 'dragon-2']] }) });
+    await run({ q: 'first' });
+    assert.deepEqual(painted(), ['first-0', 'first-1', 'first-2']);
+
+    const release = hold(u => u.includes('q=dragon'));
+    view.applyFilterState({ ...fresh(), q: 'dragon' }, { run: true }); // the user searches "dragon"
+    await tick();
+    await leaveAndComeBack(async () => { release(); await tick(); }); // Library, then back, while cardex answers
+    assert.equal(view.getFilterState().q, 'dragon');
+    assert.deepEqual(painted(), ['dragon-0', 'dragon-1', 'dragon-2']);
+});
+
+test('I4: a Load more cut off by leaving the Online view does not skip its page', async (t) => {
+    answering(t, { search: paging({ '': [page('p1'), page('p2'), page('p3'), page('p4')] }) });
+    await run({});
+    requests.length = 0;
+    const release = hold(u => /\/api\/v1\/search\?/.test(u) && pageOf(u) === 2);
+    view.loadMore();
+    await tick();
+    await leaveAndComeBack(async () => { release(); await tick(); });
+    view.loadMore();
+    await tick();
+    assert.deepEqual(searches().map(pageOf), [2, 2], 'page 2 is asked again, not page 3');
+    const shown = painted();
+    assert.equal(shown.length, 48);
+    assert.ok(shown.includes('p2-0') && shown.includes('p2-23'));
+    view.loadMore();
+    await tick();
+    assert.deepEqual(searches().map(pageOf), [2, 2, 3]);
+});
+
+test('I4: leaving and coming back after a finished search repaints it without asking cardex again', async (t) => {
+    answering(t, { search: paging({ calm: [['calm-0', 'calm-1']] }) });
+    await run({ q: 'calm' });
+    requests.length = 0;
+    $('cdxGrid').innerHTML = '';
+    await leaveAndComeBack();
+    assert.deepEqual(painted(), ['calm-0', 'calm-1']);
+    assert.deepEqual(searches(), []);
+});
+
+test('I4: coming back while the search is still on its way lets it land, without asking twice', async (t) => {
+    answering(t, { search: paging({ slow: [['slow-0', 'slow-1']] }) });
+    await run({ q: 'calm' });
+    requests.length = 0;
+    const release = hold(u => u.includes('q=slow'));
+    view.applyFilterState({ ...fresh(), q: 'slow' }, { run: true });
+    await tick();
+    await leaveAndComeBack(); // back before cardex answers
+    release();
+    await tick();
+    assert.deepEqual(painted(), ['slow-0', 'slow-1']);
+    assert.equal(searches().length, 1);
+});
+
+test('M10: rows from consecutive pages of one top-up are shown once each', async (t) => {
+    // Settings > Online exclude "gore": page 1 keeps 4 cards, so pages 2 and 3 top it up. A card
+    // ingested meanwhile shifts the newest list by one: page 2 starts with page 1's last card.
+    excludeTags = ['gore'];
+    t.after(() => { excludeTags = []; });
+    const p1 = [...page('x-a', 20), 'k-0', 'k-1', 'k-2', 'k-3'];
+    const p2 = ['k-3', ...page('x-b', 19), 'k-4', 'k-5', 'k-6', 'k-7'];
+    const p3 = ['k-7', ...page('x-c', 15), ...page('k-8', 8)];
+    const p4 = ['k-8-7', ...page('x-d', 10), ...page('k-9', 13)];
+    const p5 = [...page('k-9', 13).slice(-1), ...page('k-10', 23)];
+    answering(t, { search: paging({ '': [p1, p2, p3, p4, p5] }) });
+    await run({});
+    const first = painted();
+    assert.equal(new Set(first).size, first.length, `first load: ${first.join(' ')}`);
+    assert.deepEqual(first.slice(0, 8), ['k-0', 'k-1', 'k-2', 'k-3', 'k-4', 'k-5', 'k-6', 'k-7']);
+    view.loadMore();
+    await tick();
+    const all = painted();
+    assert.equal(new Set(all).size, all.length, `after Load more: ${all.join(' ')}`);
+});
