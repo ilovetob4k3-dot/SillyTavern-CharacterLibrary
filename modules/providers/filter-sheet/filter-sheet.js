@@ -54,6 +54,9 @@ export function keyAction({ key, isComposing, target }) {
     return null;
 }
 
+/** Escape, but not one that an IME takes to cancel what is being composed (keyCode 229 is a key the IME has). */
+const isEscape = (e) => e.key === 'Escape' && !e.isComposing && e.keyCode !== 229;
+
 const withUi = (state, slot, key, value) => ({
     ...state,
     _ui: { ...state._ui, [slot]: { ...state._ui?.[slot], [key]: value } },
@@ -302,13 +305,13 @@ export class FilterSheet {
         overlay._closeFn = () => this.close(true); // drag-to-dismiss
         backdrop.addEventListener('click', overlay._closeFn);
         const onEscape = (e) => {
-            if (e.key !== 'Escape') return;
+            if (!isEscape(e)) return;
             e.stopPropagation(); // nothing under the sheet closes on the same press
             this.close(true);
         };
         overlay.addEventListener('keydown', onEscape);
         // Focus on the page itself: only while nothing else is open above the sheet (the saved-search menu)
-        const onPageKey = (e) => { if (e.key === 'Escape' && isTopmost(overlay)) onEscape(e); };
+        const onPageKey = (e) => { if (isEscape(e) && isTopmost(overlay)) onEscape(e); };
         this._wire(body);
         document.body.appendChild(overlay);
         return { overlay, sheet, body, show, onPageKey };

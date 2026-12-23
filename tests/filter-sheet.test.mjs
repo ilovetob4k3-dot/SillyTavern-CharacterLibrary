@@ -283,3 +283,17 @@ test('the wide panel takes focus when it opens, and Escape closes it with commit
         globalThis.requestAnimationFrame = saved.raf;
     }
 });
+
+test('Escape during IME composition does not close the sheet, in the panel or on the page', async () => {
+    await withFakeDom((doc) => {
+        const { sheet, overlay } = openFakeSheet(doc, []);
+        const composing = [{ isComposing: true }, { isComposing: false, keyCode: 229 }];
+        for (const extra of composing) {
+            overlay.fire('keydown', escape(extra));
+            doc.fire('keydown', escape({ target: doc.body, ...extra }));
+            assert.equal(sheet.isOpen(), true, JSON.stringify(extra));
+        }
+        overlay.fire('keydown', escape({ isComposing: false, keyCode: 27 }));
+        assert.equal(sheet.isOpen(), false);
+    });
+});
