@@ -5,7 +5,7 @@ import {
     CARDEX_SORTS, CARDEX_SOURCES, CARDEX_KINDS, CARDEX_NSFW, cardexTagSlug,
     fetchCardexTags, fetchCardexAuthors, fetchCardexCount,
 } from './cardex-api.js';
-import { normalizeCardexState, cardexChips, reduceCardex } from './cardex-filters.js';
+import { normalizeCardexState, cardexChips, cardexTagName, reduceCardex } from './cardex-filters.js';
 import { tagPlace, orTargets } from '../filter-sheet/tag-groups.js';
 
 /** Debounce for typing into a lookup box, and for the footer's count. Tests set these to 0. */
@@ -120,6 +120,7 @@ function storeOf(view) {
             tags: kind(),
             authors: kind(),
             names: new Map(), // author id -> { name, site }, for chips whose author is not among the rows
+            tagNames: new Map(), // tag slug -> cardex's label ("\uFE0F-elf" -> "elf"), for chips and or-with targets
             counts: new Map(), // normalised state -> count text
             count: { token: 0, timer: null, cancel: null },
         };
@@ -144,10 +145,15 @@ export function rememberAuthorNames(view, rows, chosen = []) {
     return learnt;
 }
 
-/** cardex's chips, an author's named as cardex lists it rather than by its handle. */
+/** A tag's name: cardex's label once a lookup has listed it, else the slug made readable. */
+function tagLabel(view, slug) {
+    return storeOf(view).tagNames.get(slug) || cardexTagName(slug);
+}
+
+/** cardex's chips, tags and authors named as cardex lists them rather than by slug or handle. */
 function chips(view, state) {
     const { names } = storeOf(view);
-    return cardexChips(state).map((c) => {
+    return cardexChips(state, { tagLabel: (slug) => tagLabel(view, slug) }).map((c) => {
         const name = c.id.startsWith('author:') && names.get(c.id.slice('author:'.length))?.name;
         return name ? { ...c, label: c.label.replace(/^(Not by|By) .*$/s, (_, lead) => `${lead} ${name}`) } : c;
     });
@@ -179,6 +185,9 @@ async function runLookup(view, kind, q, cursor = null) {
         if (kind === 'authors') {
             const { names } = storeOf(view);
             for (const a of rows) names.set(a.id, { name: a.name, site: siteLabel(a.source) });
+        } else {
+            const { tagNames } = storeOf(view);
+            for (const t of rows) if (t.label) tagNames.set(t.slug, t.label);
         }
         const id = kind === 'tags' ? 'slug' : 'id';
         const seen = new Set(cursor ? k.rows.map(r => r[id]) : []);
@@ -218,7 +227,14 @@ function lookups(view, state) {
     });
     return {
         tags: L.tags.rows.map(r => ({ ...r, place: tagPlace(state, TAG_KEYS, r.slug) })),
-        tagTargets: (slug) => orTargets(state, TAG_KEYS, slug),
+        tagLabel: (slug) => tagLabel(view, slug), // the chosen chips' names
+        // the targets as orTargets gives them, named as cardex names them
+        tagTargets: (slug) => orTargets(state, TAG_KEYS, slug).map(({ target }) => ({
+            target,
+            label: 'group' in target
+                ? (state.anyTags?.[target.group] || []).map(t => tagLabel(view, t)).join(' or ')
+                : tagLabel(view, target.tag),
+        })),
         tagsMore: L.tags.next != null ? (L.tags.q ? 'Load more matches' : 'Load more tags') : null,
         authors: [...missing, ...authorRows],
     };
@@ -274,13 +290,19 @@ function countText(view, state) {
 
 const sameWord = (a, b) => !!a && !!b && cardexTagSlug(a) === cardexTagSlug(b);
 
-/** Enter in the tag box: a word that reaches a tag through an alias adds that tag. */
+/**
+ * Enter in the tag box: a word that is a listed tag's name adds that tag (cardex's slug for "elf" is
+ * "\uFE0F-elf", so the typed word alone would add a second, different tag); a word that reaches a tag
+ * through an alias adds that tag.
+ */
 function aliasEnter(view, action) {
     const typed = String(action.value ?? '').trim();
     if (!typed || typed.includes(',')) return action;
     const minus = typed.startsWith('-');
     const word = (minus ? typed.slice(1) : typed).trim();
     const { q, rows } = storeOf(view).tags;
+    const named = rows.find(r => String(r.label ?? '').trim().toLowerCase() === word.toLowerCase());
+    if (named) return { ...action, value: `${minus ? '-' : ''}${named.slug}` };
     const first = rows[0];
     if (!first?.matched || !sameWord(q, word) || !sameWord(first.matched, word)) return action;
     return { ...action, value: `${minus ? '-' : ''}${first.slug}` };

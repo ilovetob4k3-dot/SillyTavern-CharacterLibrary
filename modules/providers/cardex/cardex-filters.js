@@ -214,9 +214,24 @@ function dateText(verb, { preset, from, to }) {
     return b ? `${verb} until ${b}` : null;
 }
 
-/** One chip per difference from the defaults, plus cardex's own filters where it applies them. @returns {Chip[]} */
-export function cardexChips(state) {
+/**
+ * A tag's name when no lookup has given cardex's own: the slug less a leading U+FE0F and "-"
+ * (cardex's slug for "elf" is "\uFE0F-elf", which would read as an exclusion).
+ */
+export function cardexTagName(slug) {
+    const s = String(slug ?? '');
+    return s.replace(/^\uFE0F*-?/, '') || s;
+}
+
+/**
+ * One chip per difference from the defaults, plus cardex's own filters where it applies them.
+ * @param {object} state
+ * @param {{tagLabel?: (slug: string) => string|undefined}} [names] cardex's names for tags
+ * @returns {Chip[]}
+ */
+export function cardexChips(state, { tagLabel } = {}) {
     const s = normalizeCardexState(state).state;
+    const tag = (slug) => tagLabel?.(slug) || cardexTagName(slug);
     const semantic = isSemantic(s);
     const chips = [];
     const add = (id, label, patch, tone = 'neutral') => chips.push({ id, label, tone, patch });
@@ -229,9 +244,9 @@ export function cardexChips(state) {
     if (!semantic && s.fields.length && s.fields.length < CARDEX_DEFAULT_STATE.fields.length) {
         add('fields', `Search in: ${s.fields.map(f => FIELD_LABELS[f]).join(', ')}`, { fields: [...CARDEX_DEFAULT_STATE.fields] });
     }
-    for (const t of s.tags) add(`tag:${t}`, `+ ${t}`, without('tags', t), 'include');
-    s.anyTags.forEach((g, i) => add(`group:${i}`, `Any of ${g.join(' or ')}`, { anyTags: s.anyTags.filter((_, n) => n !== i) }, 'include'));
-    for (const t of s.notTags) add(`notTag:${t}`, `− ${t}`, without('notTags', t), 'exclude');
+    for (const t of s.tags) add(`tag:${t}`, `+ ${tag(t)}`, without('tags', t), 'include');
+    s.anyTags.forEach((g, i) => add(`group:${i}`, `Any of ${g.map(tag).join(' or ')}`, { anyTags: s.anyTags.filter((_, n) => n !== i) }, 'include'));
+    for (const t of s.notTags) add(`notTag:${t}`, `− ${tag(t)}`, without('notTags', t), 'exclude');
     const exclude = s.authorMode === 'exclude';
     for (const id of s.authors) {
         add(`author:${id}`, `${exclude ? 'Not by' : 'By'} ${id.slice(id.indexOf('/') + 1)}`, without('authors', id), exclude ? 'exclude' : 'include');

@@ -398,3 +398,41 @@ test('"Come back to my last search" is the same setting, switched in the sheet',
     assert.deepEqual(spec.normalize(next), spec.normalize(fresh()));
     env.store.set('cardexRestoreLast', false);
 });
+
+test('tag chips, or-with targets and saved summaries show cardex tag names, not slugs', async () => {
+    const spec = view.getSheetSpec();
+    const ELF = '\uFE0F-elf';
+    replies.tags = (u) => u.includes('q=elf&')
+        ? { tags: [{ slug: ELF, label: 'elf', card_count: 9 }, { slug: 'elf-girl', label: 'elf girl', card_count: 3 }], next: null }
+        : { tags: [], next: null };
+    spec.onLookup('tags', 'elf');
+    await tick();
+    const st = { ...fresh(), tags: [ELF, 'orc'], anyTags: [['elf-girl', '\uFE0F-dwarf']], notTags: ['\uFE0F-goblin'] };
+    const lookups = spec.lookups(withUi(st, { text: { tags: 'elf' } }));
+    assert.equal(lookups.tagLabel(ELF), 'elf');
+    assert.equal(lookups.tagLabel('elf-girl'), 'elf girl');
+    // a slug no lookup has named: without its leading U+FE0F and "-"
+    assert.equal(lookups.tagLabel('\uFE0F-dwarf'), 'dwarf');
+    assert.deepEqual(lookups.tagTargets('knight').map(t => t.label), ['elf girl or dwarf', 'elf', 'orc']);
+    const labels = spec.chips(st).filter(c => /^(tag|group|notTag):/.test(c.id)).map(c => c.label);
+    assert.deepEqual(labels, ['+ elf', '+ orc', 'Any of elf girl or dwarf', '− goblin']);
+    saveSearch(store, CARDEX_ID, 'named tags', st);
+    const row = view._savedRows(spec).find(r => r.name === 'named tags');
+    assert.match(row.summary, /^\+ elf · \+ orc · Any of elf girl or dwarf · − goblin/);
+});
+
+test('Enter on a word that is a listed tag\'s name adds that tag, so it cannot be added twice', async () => {
+    const spec = view.getSheetSpec();
+    const ELF = '\uFE0F-elf';
+    replies.tags = (u) => u.includes('q=elf&')
+        ? { tags: [{ slug: ELF, label: 'elf', card_count: 9 }], next: null }
+        : { tags: [], next: null };
+    spec.onLookup('tags', 'elf');
+    await tick();
+    const base = withUi(fresh(), { text: { tags: 'elf' } });
+    assert.deepEqual(spec.reduce(base, { type: 'enter', key: 'tags', value: 'Elf' }).tags, [ELF]);
+    assert.deepEqual(spec.reduce(base, { type: 'enter', key: 'tags', value: '-elf' }).notTags, [ELF]);
+    // the row's + then Enter on the same word: still one tag
+    const plussed = spec.reduce(base, { type: 'tag', op: 'plus', tag: ELF });
+    assert.deepEqual(spec.reduce(plussed, { type: 'enter', key: 'tags', value: 'elf' }).tags, [ELF]);
+});
