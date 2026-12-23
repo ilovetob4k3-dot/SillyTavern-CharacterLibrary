@@ -42,7 +42,7 @@ function search({ key, placeholder }, state) {
     const value = getPath(state, key) ?? '';
     return section('search',
         `<label class="fs-label" for="fs-search-${esc(key)}">Search</label><div class="fs-search-box">`
-        + `<input type="text" id="fs-search-${esc(key)}" class="fs-input"${data({ fsAction: 'set', key })} value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off">`
+        + `<input type="text" id="fs-search-${esc(key)}" class="fs-input"${data({ fsAction: 'set', key })} value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off" enterkeyhint="search" data-fs-submit="1">`
         + (value ? button('fs-search-clear', { fsAction: 'set', key, value: '' }, XMARK, ' aria-label="Clear search"') : '')
         + '</div>');
 }

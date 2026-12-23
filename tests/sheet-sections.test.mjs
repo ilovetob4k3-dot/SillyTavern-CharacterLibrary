@@ -18,6 +18,7 @@ test('search: box carries set and key, with a clear button once typed', () => {
     const input = tagOf(empty, '<input');
     assert.match(input, /data-fs-action="set" data-key="q"/);
     assert.match(input, /placeholder="Search cards"/);
+    assert.match(input, /data-fs-submit="1"/, 'Enter in the box shows the results');
     assert.doesNotMatch(empty, /Clear search/);
     const typed = one(section, { q: 'elf' });
     assert.match(tagOf(typed, '<input'), /value="elf"/);

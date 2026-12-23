@@ -37,6 +37,19 @@ export function parseAction(el) {
     }
 }
 
+/**
+ * What a key press in the sheet's body stands for: Enter in a box with data-fs-enter (the tag box) is
+ * an 'enter' action for that key; Enter in one with data-fs-submit (the search box) closes the sheet
+ * and runs the search. Null for anything else.
+ */
+export function keyAction({ key, isComposing, target }) {
+    if (key !== 'Enter' || isComposing) return null;
+    const d = target?.dataset || {};
+    if (d.fsEnter) return { type: 'enter', key: d.fsEnter, value: target.value };
+    if (d.fsSubmit !== undefined) return { type: 'submit' };
+    return null;
+}
+
 const withUi = (state, slot, key, value) => ({
     ...state,
     _ui: { ...state._ui, [slot]: { ...state._ui?.[slot], [key]: value } },
@@ -282,10 +295,10 @@ export class FilterSheet {
             if (el && !isTextBox(el) && !isNumberBox(el) && (el.tagName === 'INPUT' || el.tagName === 'SELECT')) this._dispatch(parseAction(el));
         });
         body.addEventListener('keydown', (e) => {
-            const key = e.target.dataset?.fsEnter;
-            if (!key || e.key !== 'Enter' || e.isComposing) return;
+            const action = keyAction(e);
+            if (!action) return;
             e.preventDefault();
-            this._dispatch({ type: 'enter', key, value: e.target.value });
+            this._dispatch(action);
         });
     }
 
@@ -297,6 +310,7 @@ export class FilterSheet {
             case 'savedNew': opts.onSavedNew?.(); return;
             case 'savedMenu': opts.onSavedMenu?.(action.name); return;
             case 'more': opts.onMore?.(action.key); return;
+            case 'submit': this.close(true); return;
         }
         this._state = reduceUi(this._state, action) ?? opts.reduce(this._state, action) ?? this._state;
         this.refresh();

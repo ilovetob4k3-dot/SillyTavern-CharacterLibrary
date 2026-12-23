@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseAction, reduceUi, keepsNode, sameBoxValue } from '../modules/providers/filter-sheet/filter-sheet.js';
+import { parseAction, reduceUi, keepsNode, sameBoxValue, keyAction, FilterSheet } from '../modules/providers/filter-sheet/filter-sheet.js';
 
 const el = (dataset, extra = {}) => ({ dataset, value: '', checked: false, ...extra });
 
@@ -100,4 +100,34 @@ test('sameBoxValue: a number box mid-typing is left as typed, other changes are 
     assert.equal(sameBoxValue(box('number', '300'), box('number', '')), false);
     assert.equal(sameBoxValue(box('number', '12'), box('number', '120')), false);
     assert.equal(sameBoxValue(box('text', 'a '), box('text', 'a')), false);
+});
+
+test('keyAction: Enter in a tag box is an enter, in the search box a submit, elsewhere nothing', () => {
+    const key = (k, dataset, extra = {}) => keyAction({ key: k, isComposing: false, target: el(dataset, { value: 'elf' }), ...extra });
+    assert.deepEqual(key('Enter', { fsAction: 'lookup', key: 'tags', fsEnter: 'tags' }), { type: 'enter', key: 'tags', value: 'elf' });
+    assert.deepEqual(key('Enter', { fsAction: 'set', key: 'q', fsSubmit: '1' }), { type: 'submit' });
+    assert.equal(key('Enter', { fsAction: 'set', key: 'q', fsSubmit: '1' }, { isComposing: true }), null, 'mid-composition');
+    assert.equal(key('a', { fsAction: 'set', key: 'q', fsSubmit: '1' }), null);
+    assert.equal(key('Enter', { fsAction: 'set', key: 'minTokens', fsNumber: '1' }), null);
+});
+
+/** A sheet that is open as far as close() is concerned, without a DOM. */
+function openSheet(opts) {
+    const sheet = new FilterSheet({ getState: () => ({ q: '' }), reduce: (s, a) => (a.type === 'set' ? { ...s, [a.key]: a.value } : s), ...opts });
+    const node = () => ({ classList: { add() {}, remove() {} }, contains: () => false, remove() {} });
+    sheet._els = { overlay: node(), sheet: node(), body: node(), show: node() };
+    sheet._start = { q: '' };
+    sheet._state = { q: '', _ui: {} };
+    sheet.refresh = () => {};
+    return sheet;
+}
+
+test('submit closes the sheet and runs the search typed into it', () => {
+    globalThis.document ??= {};
+    const commits = [];
+    const sheet = openSheet({ onCommit: (s) => commits.push(s) });
+    sheet._dispatch({ type: 'set', key: 'q', value: 'elf' });
+    sheet._dispatch(keyAction({ key: 'Enter', isComposing: false, target: el({ fsAction: 'set', key: 'q', fsSubmit: '1' }, { value: 'elf' }) }));
+    assert.equal(sheet.isOpen(), false);
+    assert.deepEqual(commits, [{ q: 'elf' }]);
 });
