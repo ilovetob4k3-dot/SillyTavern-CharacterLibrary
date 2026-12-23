@@ -372,6 +372,22 @@ test('Sort and Search in grey out only for a semantic search with words', () => 
     assert.equal(sort.options.length, 10);
 });
 
+test('M2: the cover switch is not shown On for lorebooks, where cardex does not filter by cover', () => {
+    const coverSwitch = (state) => flat(view.getSheetSpec().sections(state)).flatMap(s => s.items || []).find(i => i.key === 'hasCover');
+    assert.ok(coverSwitch(fresh()));
+    assert.ok(coverSwitch({ ...fresh(), kind: 'character' }));
+    assert.equal(coverSwitch({ ...fresh(), kind: 'lorebook' }), undefined);
+    const cards = view.getSheetSpec().sections({ ...fresh(), kind: 'lorebook' }).find(s => s.type === 'group' && s.title === 'Cards');
+    assert.match(cards.note, /cover/i);
+});
+
+test('M2: with no "Search in" box checked the sheet says every field is searched', () => {
+    const searchIn = (state) => view.getSheetSpec().sections(state).find(s => s.type === 'group' && s.title === 'Search in');
+    assert.equal(searchIn(fresh()).note, undefined);
+    assert.match(searchIn({ ...fresh(), fields: [] }).note, /all/i);
+    assert.equal(searchIn({ ...fresh(), fields: [], mode: 'semantic', q: 'elf' }).note, 'Text only');
+});
+
 test('the sheet holds every filter, wired to the state', () => {
     const sections = flat(view.getSheetSpec().sections(fresh()));
     const tags = sections.find(s => s.type === 'tagPicker');

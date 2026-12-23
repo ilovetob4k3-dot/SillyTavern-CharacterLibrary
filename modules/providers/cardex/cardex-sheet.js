@@ -44,6 +44,8 @@ const stateKey = (s) => JSON.stringify(normalize(s));
 /** @param {object} state the sheet's working state (no `_ui`) */
 function sections(state) {
     const semantic = semanticWithWords(state || {});
+    const noFields = Array.isArray(state?.fields) && state.fields.length === 0;
+    const lorebooks = state?.kind === 'lorebook';
     return [
         { type: 'search', key: 'q', placeholder: 'Search cards…' },
         {
@@ -52,7 +54,8 @@ function sections(state) {
             help: (st) => st.mode === 'semantic' ? 'Semantic finds cards by meaning, not exact words.' : 'Text matches the words you type.',
         },
         {
-            type: 'group', title: 'Search in', note: semantic ? 'Text only' : undefined,
+            // none checked is searched as all: say so rather than show four empty boxes over it
+            type: 'group', title: 'Search in', note: semantic ? 'Text only' : noFields ? 'none checked: all are searched' : undefined,
             sections: [{ type: 'checkChips', key: 'fields', options: FIELDS, disabled: semanticWithWords }],
         },
         {
@@ -88,10 +91,11 @@ function sections(state) {
             ],
         },
         {
-            type: 'group', title: 'Cards',
+            // cardex does not filter lorebooks by cover, so for them the switch would read On for nothing
+            type: 'group', title: 'Cards', note: lorebooks ? 'lorebooks show with or without a cover' : undefined,
             sections: [{
                 type: 'switches', items: [
-                    { key: 'hasCover', label: 'Only cards with a cover', hint: 'On by default on cardex' },
+                    ...(lorebooks ? [] : [{ key: 'hasCover', label: 'Only cards with a cover', hint: 'On by default on cardex' }]),
                     { key: 'deletedAll', label: 'Deleted from all sources', hint: 'Only cards gone everywhere' },
                     { key: 'deletedSome', label: 'Deleted from a source', hint: 'Gone from at least one site' },
                 ],

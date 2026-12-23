@@ -73,7 +73,9 @@ export function normalizeCardexState(raw) {
     const q = String(r.q ?? '').trim().slice(0, 500);
     const mode = oneOf('mode', ['fts', 'semantic']);
     const allFields = CARDEX_DEFAULT_STATE.fields;
-    const fields = Array.isArray(r.fields) ? allFields.filter(f => r.fields.includes(f)) : [...allFields];
+    // no box checked is how cardex reads a missing `fields`: every field, so that is what is kept
+    const chosenFields = Array.isArray(r.fields) ? allFields.filter(f => r.fields.includes(f)) : [];
+    const fields = chosenFields.length ? chosenFields : [...allFields];
     if (given(r.fields) && !(Array.isArray(r.fields) && r.fields.every(f => allFields.includes(f)))) dropped.add('fields');
     const sort = oneOf('sort', CARDEX_SORTS.map(s => s.value));
 
@@ -118,8 +120,13 @@ export function normalizeCardexState(raw) {
     const notSource = sourceList('notSource');
     const nsfw = oneOf('nsfw', CARDEX_NSFW.map(n => n.value));
     const kind = oneOf('kind', CARDEX_KINDS.map(k => k.value));
-    const minTokens = tokens('minTokens');
-    const maxTokens = tokens('maxTokens');
+    let minTokens = tokens('minTokens');
+    let maxTokens = tokens('maxTokens');
+    // a minimum above the maximum is sent as the range between them, so it is kept that way
+    // (cardex's own 300 is not a minimum the user set: under a lower maximum cardex drops it)
+    if (minTokens !== CARDEX_DEFAULT_STATE.minTokens && maxTokens != null && minTokens > maxTokens) {
+        [minTokens, maxTokens] = [maxTokens, minTokens];
+    }
 
     // custom dates are kept as typed (a date box reports partial years); cardexParams checks them
     const date = (key) => {
@@ -187,8 +194,8 @@ export function cardexParams(state, page, today = new Date()) {
     if (chubOnly(s) && s.chubRecommended) p.chub_recommended = 'true';
     if (s.nsfw !== 'include') p.nsfw = s.nsfw;
     if (s.kind !== 'both') p.kind = s.kind;
-    let [min, max] = [s.minTokens === CARDEX_DEFAULT_STATE.minTokens ? null : s.minTokens, s.maxTokens];
-    if (min != null && max != null && min > max) [min, max] = [max, min];
+    // normalize keeps min <= max
+    const [min, max] = [s.minTokens === CARDEX_DEFAULT_STATE.minTokens ? null : s.minTokens, s.maxTokens];
     if (min != null) p.min_tokens = String(min);
     if (max != null) p.max_tokens = String(max);
     for (const key of ['added', 'created']) {
@@ -197,7 +204,8 @@ export function cardexParams(state, page, today = new Date()) {
         if (before) p[`${key}_before`] = before;
     }
     if (s.excludeForks) p.exclude_forks = 'true';
-    if (!s.hasCover) p.has_cover = 'false';
+    // cardex filters lorebooks by cover not at all (the same count with true, false or neither)
+    if (!s.hasCover && s.kind !== 'lorebook') p.has_cover = 'false';
     if (s.deletedAll) p.deleted_from_source = 'true';
     if (s.deletedSome) p.deleted_from_any_source = 'true';
     if (page > 1) p.page = String(Math.min(page, semantic ? MAX_SEMANTIC_PAGE : MAX_PAGE));
@@ -289,12 +297,14 @@ export function cardexChips(state, { tagLabel } = {}) {
         const label = dateText(verb, s[key]);
         if (label) add(key, label, { [key]: { ...CARDEX_DEFAULT_STATE[key] } });
     }
-    if (!s.hasCover) add('hasCover', 'Cards without a cover shown', { hasCover: true });
+    if (characters && !s.hasCover) add('hasCover', 'Cards without a cover shown', { hasCover: true });
     else if (characters) add('hasCover', 'No cover hidden (default)', { hasCover: false }, 'default');
     off('excludeForks', 'No forks');
     off('deletedAll', 'Deleted from all sources');
     off('deletedSome', 'Deleted from a source');
-    if (!semantic && s.sort !== 'newest') add('sort', labelOf(CARDEX_SORTS, s.sort), { sort: 'newest' });
+    // relevance without words is sent as newest (cardexParams), so it is not a filter in force
+    const sent = s.sort === 'relevance' && !s.q ? 'newest' : s.sort;
+    if (!semantic && sent !== 'newest') add('sort', labelOf(CARDEX_SORTS, s.sort), { sort: 'newest' });
     off('hideOwned', 'Hide owned');
     off('hidePossible', 'Hide possible matches');
     return chips;
