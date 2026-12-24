@@ -2819,6 +2819,7 @@ function cleanupWyvernCharModal() {
 // ========================================
 
 async function downloadWyvernCharacter() {
+    let replaceGuard = null;   // puts the old card back if the new one is never written
     if (!wyvernSelectedChar) return;
 
     abortWyvernDetailFetch();
@@ -2870,7 +2871,8 @@ async function downloadWyvernCharacter() {
                     debugLog('[WyvernDownload] Inheriting gallery_id from replaced character:', inheritedGalleryId);
                 }
                 downloadBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Replacing...';
-                const deleteSuccess = await deleteCharacter(toReplace, false);
+                replaceGuard = await CoreAPI.deleteCharacterForReplace(toReplace);
+                const deleteSuccess = replaceGuard.deleted;
                 if (deleteSuccess) {
                     debugLog('[WyvernDownload] Deleted existing character:', toReplace.avatar);
                 } else {
@@ -2886,6 +2888,7 @@ async function downloadWyvernCharacter() {
 
         const result = await provider.importCharacter(charId, wyvernSelectedChar, { inheritedGalleryId });
         if (!result.success) throw new Error(result.error || 'Import failed');
+        replaceGuard = null;   // the new card is written: nothing to put back
 
         const localAvatarFileName = result.fileName;
         const hasGallery = result.hasGallery;
@@ -2928,7 +2931,9 @@ async function downloadWyvernCharacter() {
 
     } catch (e) {
         console.error('[Wyvern] Download error:', e);
-        showToast(`Import failed: ${e.message}`, 'error');
+        // a Replace whose new card was never written puts the old one back
+        const back = await replaceGuard?.restore();
+        showToast(`Import failed: ${e.message}` + (back ? '. The character it was replacing was put back as it was.' : ''), 'error');
     } finally {
         if (downloadBtn) {
             downloadBtn.innerHTML = originalHtml;

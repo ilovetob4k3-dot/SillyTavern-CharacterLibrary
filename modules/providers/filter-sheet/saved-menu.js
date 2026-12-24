@@ -101,8 +101,9 @@ function showNameForm(view, menu, value, submit) {
 
 /** A bottom sheet on phones, a popover by the anchor on wider screens. Null when one is already up. */
 function buildMenu(view, title, anchor) {
-    if (view._menu && !view._menu.classList.contains('hidden')) return null;
-    view._menu?.remove(); // one that Android back only hid
+    const m = view._menu;
+    if (m && !m.classList.contains('hidden') && !m.classList.contains('cl-sheet-closing')) return null;
+    view._menu?.remove(); // one that Android back hid, or is still sliding down
     const phone = document.documentElement.classList.contains('cl-mobile');
     const rect = anchor && anchor !== document.body ? anchor.getBoundingClientRect?.() : null;
     const overlay = document.createElement('div');
@@ -135,6 +136,9 @@ function buildMenu(view, title, anchor) {
     });
     document.body.appendChild(overlay);
     view._menu = overlay;
+    // where focus goes back to when the menu closes (the sheet's row, or the Saved button)
+    const from = document.activeElement;
+    view._menuOpener = from && from !== document.body && !overlay.contains(from) ? from : (anchor !== document.body ? anchor : null);
     if (phone) {
         box.offsetHeight; // reflow, so the slide-in animates
         requestAnimationFrame(() => box.classList.add('open'));
@@ -153,6 +157,10 @@ function buildMenu(view, title, anchor) {
 }
 
 export function closeSavedMenu(view) {
+    const hadFocus = !!view._menu?.contains(document.activeElement);
     view._menu?.remove();
     view._menu = null;
+    const back = view._menuOpener;
+    view._menuOpener = null;
+    if (hadFocus && back?.isConnected && back.offsetParent !== null && typeof back.focus === 'function') back.focus({ preventScroll: true });
 }

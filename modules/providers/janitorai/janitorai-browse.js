@@ -1169,6 +1169,11 @@ function importStepLabel(extra) {
     return 'Importing...';
 }
 
+/** Closing the card stopped an import that had begun its work. */
+function sayImportStopped(name) {
+    showToast(`"${name || 'The character'}" was not imported: closing its card stopped the import. Open it again and press Import to finish.`, 'info', 8000);
+}
+
 async function importCharacter(hit) {
     const charId = String(hit?.character_id || hit?.id || '');
     if (!charId || jaImportsInFlight.has(charId)) return;
@@ -1194,6 +1199,7 @@ async function importCharacter(hit) {
     // Replace: the character to delete, but only once the new card is ready to be written.
     let toReplace = null;
     let replaced = false;
+    let replaceGuard = null;   // puts the old card back if the new one is never written
     let charName = hit.name || '';
 
     try {
@@ -1261,7 +1267,8 @@ async function importCharacter(hit) {
             // writes it even if the card is closed, so a Replace never ends with neither.
             beforeWrite: toReplace ? async () => {
                 setBtn('<i class="fa-solid fa-spinner fa-spin"></i> Replacing...');
-                replaced = await deleteCharacter(toReplace, false);
+                replaceGuard = await CoreAPI.deleteCharacterForReplace(toReplace);
+                replaced = replaceGuard.deleted;
                 if (!replaced) console.warn('[JanitoraiBrowse] Could not delete existing character, importing anyway');
             } : undefined,
             onProgress: (label, extra) => {
@@ -1280,16 +1287,20 @@ async function importCharacter(hit) {
             // The old character is gone and the new one was not written: say so, card open or not.
             if (replaced) {
                 if (stillOpen) { endRecoverRun(run); clearRecoverProgress(); }
-                showToast(`Import failed: "${charName}" was removed from your library and not replaced (${result.error || 'import failed'}).`, 'error', 12000);
+                const back = await replaceGuard?.restore();
+                showToast(back
+                    ? `Import failed (${result.error || 'import failed'}): "${charName}" was put back as it was.`
+                    : `Import failed: "${charName}" was removed from your library and not replaced (${result.error || 'import failed'}).`, 'error', 12000);
                 if (stillOpen && importBtn) {
                     importBtn.disabled = false;
                     importBtn.innerHTML = '<i class="fa-solid fa-download"></i> Import';
                 }
                 return;
             }
-            // The reader closed the card: that is a cancel, not a failure to report. A real
-            // failure is reported below, while this import still owns the card.
-            if (result.cancelled || !stillOpen) return;
+            // The reader closed the card: that is a cancel, not a failure, but it is said, since a
+            // phone's Back looks like it would leave the import running. A real failure is
+            // reported below, while this import still owns the card.
+            if (result.cancelled || !stillOpen) { sayImportStopped(charName); return; }
             throw new Error(result.error || 'Import failed');
         }
         if (stillOpen) { endRecoverRun(run); clearRecoverProgress(); }
@@ -1323,7 +1334,10 @@ async function importCharacter(hit) {
             markImported: () => markCardAsImported(charId),
         });
     } catch (err) {
-        if (!live()) return;
+        if (!live()) {
+            if (started && run.controller.signal.aborted) sayImportStopped(charName);
+            return;
+        }
         endRecoverRun(run);
         clearRecoverProgress();
         console.error('[JanitoraiBrowse] Import failed:', err);

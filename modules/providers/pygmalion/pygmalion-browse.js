@@ -946,6 +946,7 @@ function closePreviewModal() {
 // ========================================
 
 async function importCharacter(charData) {
+    let replaceGuard = null;   // puts the old card back if the new one is never written
     if (!charData?.id) return;
 
     const importBtn = document.getElementById('pygImportBtn');
@@ -996,7 +997,8 @@ async function importCharacter(charData) {
                 const toReplace = duplicateMatches[0].char;
                 inheritedGalleryId = getCharacterGalleryId(toReplace);
                 if (importBtn) importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Replacing...';
-                const deleteSuccess = await deleteCharacter(toReplace, false);
+                replaceGuard = await CoreAPI.deleteCharacterForReplace(toReplace);
+                const deleteSuccess = replaceGuard.deleted;
                 if (!deleteSuccess) {
                     console.warn('[PygBrowse] Could not delete existing character, proceeding with import anyway');
                 }
@@ -1009,6 +1011,7 @@ async function importCharacter(charData) {
         const fullChar = charData._fullDetail || charData;
         const result = await provider.importCharacter(charData.id, fullChar, { inheritedGalleryId });
         if (!result.success) throw new Error(result.error || 'Import failed');
+        replaceGuard = null;   // the new card is written: nothing to put back
 
         const hasGallery = result.hasGallery;
         const mediaUrls = result.embeddedMediaUrls || [];
@@ -1050,7 +1053,9 @@ async function importCharacter(charData) {
 
     } catch (err) {
         console.error('[PygBrowse] Import failed:', err);
-        showToast(`Import failed: ${err.message}`, 'error');
+        // a Replace whose new card was never written puts the old one back
+        const back = await replaceGuard?.restore();
+        showToast(`Import failed: ${err.message}` + (back ? '. The character it was replacing was put back as it was.' : ''), 'error');
         if (importBtn) {
             importBtn.disabled = false;
             importBtn.innerHTML = '<i class="fa-solid fa-download"></i> Import';

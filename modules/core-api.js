@@ -754,6 +754,44 @@ export function deleteCharacter(charOrAvatar, deleteChats) {
 }
 
 /**
+ * Replace's delete. Keeps a copy of the old card file first, so `restore()` can put it back,
+ * under its own file name, if the new card is never written: a Replace never ends with neither.
+ * Chats are kept (they reattach to the card put back).
+ * @param {Object|string} charOrAvatar
+ * @returns {Promise<{deleted: boolean, restore: () => Promise<boolean>}>}
+ */
+export async function deleteCharacterForReplace(charOrAvatar) {
+    const avatar = typeof charOrAvatar === 'string' ? charOrAvatar : charOrAvatar?.avatar;
+    let copy = null;
+    if (avatar) {
+        try {
+            const res = await fetch(`/characters/${encodeURIComponent(avatar)}`, { cache: 'no-store' });
+            if (res.ok) copy = new Blob([await res.arrayBuffer()], { type: 'image/png' });
+        } catch { /* no copy: a failed Replace then says the character is gone */ }
+    }
+    const deleted = !!(await deleteCharacter(charOrAvatar, false));
+    let restored = false;
+    return {
+        deleted,
+        async restore() {
+            if (!deleted || !copy || restored) return false;
+            const form = new FormData();
+            form.append('avatar', new File([copy], avatar, { type: 'image/png' }));
+            form.append('file_type', 'png');
+            // the same file name, so the kept chats belong to it again
+            form.append('preserved_name', avatar);
+            const res = await fetch('/api/characters/import', {
+                method: 'POST', headers: { 'X-CSRF-Token': getCSRFToken() }, body: form,
+            }).catch(() => null);
+            if (!res?.ok) return false;
+            restored = true;
+            await Promise.resolve(window.fetchAndAddCharacter?.(avatar)).catch(() => {});
+            return true;
+        },
+    };
+}
+
+/**
  * Open the single-character delete confirmation dialog (gallery + chat-delete options, ST sync).
  * @param {Object} char
  */
@@ -1599,6 +1637,7 @@ export default {
     // Character actions
     loadCharInMain,
     deleteCharacter,
+    deleteCharacterForReplace,
     showDeleteConfirmation,
     fetchCharacters,
     fetchAndAddCharacter,

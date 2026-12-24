@@ -205,3 +205,42 @@ test('a capture refused because another one still holds the browser fails the im
         routes.set('/janitorai-lore-capture', () => json({ ok: true, card: '', context: {}, books: [], ...capture }));
     }
 });
+
+test('a public script lorebook is kept as source even when no capture runs (the rebuild off)', async (t) => {
+    dom.store.set('janitoraiLoreRebuild', false);
+    const SID = '22222222-3333-4444-5555-666666666666';
+    let captures = 0;
+    const was = routes.get('/janitorai-lore-capture');
+    routes.set('/janitorai-lore-capture', (...a) => { captures++; return was(...a); });
+    routes.set('/janitorai-browser-fetch', (body) => json(body.path === `/hampter/script/${SID}`
+        ? { ok: true, status: 200, body: JSON.stringify({ id: SID, title: 'Merrow', script: SCRIPT_SRC }) }
+        : { ok: true, status: 404, body: '{}' }));
+    t.after(() => { routes.set('/janitorai-lore-capture', was); routes.delete('/janitorai-browser-fetch'); });
+    model = () => { throw new Error('the model must not be called with the rebuild off'); };
+    const card = await importCard({ ...closedDetail(), scripts: [{ type: 'advanced', is_public: true, id: SID, title: 'Merrow' }] });
+    assert.equal(captures, 0, 'a public script book alone needs no capture');
+    assert.equal(closedLoreOf(card)?.scripts?.[0]?.source, SCRIPT_SRC);
+    const kept = card.data.character_book?.entries?.find(e => e.content.includes(SCRIPT_SRC));
+    assert.ok(kept, 'the source is in the lorebook, as an entry');
+    assert.equal(kept.enabled, false);
+});
+
+test('two public lorebooks that both number their entries from 0 keep every entry, each with its own id', async () => {
+    const { extractCharacterBookFromScripts } = await import('../modules/providers/janitorai/janitorai-api.js');
+    const book = (title, names) => ({ type: 'lorebook', is_public: true, title, script: JSON.stringify(names.map((n, i) => ({ id: i, key: [n], content: `${n} lore` }))) });
+    const out = extractCharacterBookFromScripts({ scripts: [book('A', ['elf', 'orc']), book('B', ['ship', 'sea'])] });
+    assert.equal(out.entries.length, 4);
+    assert.equal(new Set(out.entries.map(e => e.id)).size, 4, JSON.stringify(out.entries.map(e => e.id)));
+    assert.deepEqual(out.entries.map(e => e.content), ['elf lore', 'orc lore', 'ship lore', 'sea lore']);
+});
+
+test('coverage in a script without spaces: a faithful rebuild that adds punctuation still covers the text', async () => {
+    const { textCoverage } = await import('../modules/providers/janitorai/janitorai-lore-build.js');
+    const text = '佐藤美咲は図書館で働いている。彼女は古い地図を集めるのが好きだ。';
+    const faithfulCjk = [{ comment: '美咲', content: '佐藤美咲は、図書館で働いている。彼女は、古い地図を集めるのが好きだ。' }];
+    assert.ok(textCoverage(text, faithfulCjk) >= 0.85, String(textCoverage(text, faithfulCjk)));
+    const unrelated = [{ comment: 'x', content: '海辺の町には灯台がひとつある。' }];
+    assert.ok(textCoverage(text, unrelated) < 0.5, String(textCoverage(text, unrelated)));
+    // spaced scripts still go by word
+    assert.ok(textCoverage('The keep never sleeps.', [{ content: 'The keep, never sleeps!' }]) === 1);
+});

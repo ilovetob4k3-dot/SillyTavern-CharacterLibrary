@@ -169,8 +169,8 @@ export function normalizeCardexItem(raw) {
         kind: String(raw.kind ?? 'character'),
         tokens: Number.isFinite(raw.token_count) ? raw.token_count : null,
         popularity: Number.isFinite(raw.stats?.popularity) ? raw.stats.popularity : null,
-        thumb: cardexAbsolute(raw.thumbnail_url),
-        image: cardexAbsolute(raw.image_url),
+        thumb: cardexOwnUrl(raw.thumbnail_url),
+        image: cardexOwnUrl(raw.image_url),
         updatedAt: raw.updated_at || null,
     };
 }
@@ -248,11 +248,21 @@ export async function searchCardex(search, page = 1, { signal = null } = {}) {
     const resp = await cardexFetch(`${API}/search${qs ? `?${qs}` : ''}`, { signal });
     const body = await readJsonClassified(resp);
     const items = Array.isArray(body?.items) ? body.items : [];
+    const a = body?.author;
     return {
         rows: items.map(normalizeCardexItem).filter(Boolean),
         hasMore: body?.has_more === true && page < maxPage,
         unknownTags: Array.isArray(body?.unknown_tags) ? body.unknown_tags.map(String) : [],
+        // a search by one author names that author, even when none of their cards is on this page
+        author: a?.source && a?.handle && a?.display_name ? { id: `${a.source}/${a.handle}`, name: String(a.display_name) } : null,
     };
+}
+
+/** The account handle in a creator's page path (/u/<source>/<handle>), or ''. */
+function handleFromCreatorPath(creator) {
+    const m = /^\/u\/([^/]+)\/([^/?#]+)$/.exec(String(creator?.path || ''));
+    if (!m || (creator?.source && m[1] !== creator.source)) return '';
+    try { return decodeURIComponent(m[2]); } catch { return m[2]; }
 }
 
 async function fetchJson(path, signal) {
@@ -307,13 +317,19 @@ export async function fetchCardexAuthors({ q = '', cursor = null, signal = null 
 }
 
 /**
- * How many results a search has; `capped` means cardex stopped counting there.
- * @returns {Promise<{total: number|null, capped: boolean}>}
+ * How many results a search has. `capped`: cardex stopped counting at its cap; `timedOut`: it ran
+ * out of time, so the total is a lower bound; `pages`: how many pages of CARDEX_PAGE_SIZE it serves.
+ * @returns {Promise<{total: number|null, capped: boolean, timedOut: boolean, pages: number|null}>}
  */
 export async function fetchCardexCount(state, { signal = null } = {}) {
     const qs = stateParams(normalizeCardexState(state).state, 1); // page 1 writes no `page`
     const body = await fetchJson(`/search/count${qs ? `?${qs}` : ''}`, signal);
-    return { total: Number.isFinite(body?.total) ? body.total : null, capped: body?.capped === true };
+    return {
+        total: Number.isFinite(body?.total) ? body.total : null,
+        capped: body?.capped === true,
+        timedOut: body?.timed_out === true,
+        pages: Number.isFinite(body?.pages) ? body.pages : null,
+    };
 }
 
 /**
@@ -352,14 +368,15 @@ function normalizeCardexDetail(d) {
         name: String(top.name?.value ?? def.name ?? '').trim(),
         author: String(d.creator?.name ?? top.creator?.value ?? '').trim(),
         authorSource: String(d.creator?.source ?? ''),
+        authorHandle: d.creator?.handle ? String(d.creator.handle) : handleFromCreatorPath(d.creator),
         tags: Array.isArray(card.tags) ? card.tags.map(t => String(t?.label ?? t?.slug ?? '').trim()).filter(Boolean) : [],
         tagline: typeof top.tagline?.value === 'string' ? top.tagline.value : '',
         nsfw: card.nsfw === true,
         kind: String(card.kind ?? 'character'),
         tokens: Number.isFinite(card.token_budget) ? card.token_budget : null,
         popularity: Number.isFinite(main?.stats?.download_count) ? main.stats.download_count : null,
-        image: cardexAbsolute(top.cover?.image?.url),
-        thumb: cardexAbsolute(top.cover?.image?.thumb_url),
+        image: cardexOwnUrl(top.cover?.image?.url),
+        thumb: cardexOwnUrl(top.cover?.image?.thumb_url),
         firstSeen: card.first_seen_at || null,
         createdAt: d.estimated_creation?.at || null,
         description: typeof top.description?.value === 'string' ? top.description.value : (def.description || ''),

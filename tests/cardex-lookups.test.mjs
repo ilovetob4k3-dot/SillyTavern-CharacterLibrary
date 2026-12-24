@@ -11,7 +11,7 @@ globalThis.fetch = async (url, opts) => {
 };
 await import('../modules/core-api.js');
 const {
-    searchCardex, cardexSearchPageUrl, fetchCardexTags, fetchCardexAuthors, fetchCardexCount, normalizeCardexItem,
+    searchCardex, cardexSearchPageUrl, fetchCardexTags, fetchCardexAuthors, fetchCardexCount, normalizeCardexItem, fetchCardexCard,
 } = await import('../modules/providers/cardex/cardex-api.js');
 const { CARDEX_DEFAULT_STATE } = await import('../modules/providers/cardex/cardex-filters.js');
 
@@ -100,10 +100,44 @@ test('count: the search without its page', async () => {
     const out = await sent(body, () => fetchCardexCount(state({ q: 'knight', tags: ['fantasy'] }), { signal }));
     assert.deepEqual(out.urls, [`${API}/search/count?q=knight&sort=newest&tags=fantasy`]);
     assert.deepEqual(out.signals, [signal]);
-    assert.deepEqual(out.result, { total: 15119, capped: false });
+    assert.deepEqual(out.result, { total: 15119, capped: false, timedOut: false, pages: 417 });
+});
+
+test('count: a count cardex ran out of time on says so (M9)', async () => {
+    const { result } = await sent({ total: 812, capped: false, pages: 34, timed_out: true }, () => fetchCardexCount(state({ q: 'x' })));
+    assert.equal(result.timedOut, true);
 });
 
 test('an item carries the author handle', () => {
     assert.equal(normalizeCardexItem({ slug: 'a-1', creator: { name: 'n', source: 'risuai', handle: 'h' } }).authorHandle, 'h');
     assert.equal(normalizeCardexItem({ slug: 'a-1' }).authorHandle, '');
+});
+
+test('a search by one author carries that author\'s display name (M7)', async () => {
+    const { result } = await sent({ items: [], author: { source: 'chub', handle: '8466', display_name: 'Yvh' } },
+        () => searchCardex(state({ authors: ['chub/8466'] }), 1));
+    assert.deepEqual(result.author, { id: 'chub/8466', name: 'Yvh' });
+    const none = await sent({ items: [], author: null }, () => searchCardex(state({}), 1));
+    assert.equal(none.result.author, null);
+});
+
+test('a card page names its creator\'s account from the creator path, so the preview can filter by it (M7)', async () => {
+    const detail = (creator) => ({ card: { slug: 'urumi-a1', kind: 'character', tags: [] }, top: { name: { value: 'Urumi' } }, creator, files: [], origins: [] });
+    const { result } = await sent(detail({ kind: 'account', name: 'Khandorr', path: '/u/chub/Khandorr', source: 'chub' }), () => fetchCardexCard('urumi-a1'));
+    assert.equal(result.authorHandle, 'Khandorr');
+    assert.equal(result.authorSource, 'chub');
+    const odd = await sent(detail({ kind: 'account', name: 'A B', path: '/u/risuai/a%20b', source: 'risuai' }), () => fetchCardexCard('urumi-a1'));
+    assert.equal(odd.result.authorHandle, 'a b');
+    const unnamed = await sent(detail({ kind: 'name', name: 'Someone', path: null, source: null }), () => fetchCardexCard('urumi-a1'));
+    assert.equal(unnamed.result.authorHandle, '');
+});
+
+test('grid and preview pictures come from cardex.zip only, like downloads', async () => {
+    const row = normalizeCardexItem({ slug: 'a-1', thumbnail_url: '/t/abc.512.webp?v=1', image_url: 'https://elsewhere.example/i.png' });
+    assert.equal(row.thumb, 'https://cardex.zip/t/abc.512.webp?v=1');
+    assert.equal(row.image, null);
+    const { result } = await sent({ card: { slug: 'a-1', kind: 'character', tags: [] }, top: { name: { value: 'A' }, cover: { image: { url: '//tracker.example/p.png', thumb_url: '/t/x.webp' } } }, files: [], origins: [] },
+        () => fetchCardexCard('a-1'));
+    assert.equal(result.image, null);
+    assert.equal(result.thumb, 'https://cardex.zip/t/x.webp');
 });

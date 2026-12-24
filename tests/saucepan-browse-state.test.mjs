@@ -20,6 +20,7 @@ api.setApiRequest(async (url, method = 'GET', body) => {
     if (u.includes('/api/v1/search')) { rec.calls.push(body); data = replies.search(body); }
     else if (u.includes('saucepan-me')) data = replies.me();
     else if (u.includes('/api/v1/fandoms')) { fandomAsks++; data = replies.fandoms(); }
+    else if (/\/api\/v2\/users\/[^/]+\/companions/.test(u)) { rec.creatorAsks = (rec.creatorAsks || 0) + 1; data = replies.creator ? replies.creator() : { companions: [] }; }
     return { ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) };
 });
 
@@ -310,17 +311,101 @@ test('the result line shows Saucepan’s total for the search that ran', async (
     const line = env.fakeEl();
     env.elements.set('saucepanResultLine', line);
     try {
-        replies.search = () => ({ companions: [], total_count: 1234 });
+        replies.search = () => ({ companions: companions(80), total_count: 1234 });
         view.applyFilterState({ ...fresh(), query: 'result line' }, { run: true });
         await tick();
         assert.equal(line.textContent, '1,234 companions');
-        replies.search = () => ({ companions: [], total_count: 1 });
+        replies.search = () => ({ companions: companions(1), total_count: 1 });
         view.applyFilterState({ ...fresh(), query: 'one' }, { run: true });
         await tick();
         assert.equal(line.textContent, '1 companion');
     } finally {
         replies.search = () => ({ companions: [], total_count: 0 });
         env.elements.delete('saucepanResultLine');
+    }
+});
+
+const companions = (n, prefix = 'c') => Array.from({ length: n }, (_, i) => ({ id: `${prefix}${i}`, name: `${prefix}${i}`, tags: [], is_nsfw: false }));
+
+async function lineFor(reply, state = {}) {
+    const line = env.fakeEl();
+    env.elements.set('saucepanResultLine', line);
+    try {
+        replies.search = reply;
+        view.applyFilterState({ ...fresh(), query: `line ${Math.random()}`, ...state }, { run: true });
+        await tick();
+        return line.textContent;
+    } finally {
+        replies.search = () => ({ companions: [], total_count: 0 });
+        env.elements.delete('saucepanResultLine');
+    }
+}
+
+test('Saucepan M1: a total that is whole pages reads as about that many', async () => {
+    assert.equal(await lineFor(() => ({ companions: companions(80), total_count: 26352 })), 'about 26,352 companions');
+});
+
+test('Saucepan M1: a first page that is not full is the whole result, whatever the total says', async () => {
+    assert.equal(await lineFor(() => ({ companions: companions(3), total_count: 24 })), '3 companions');
+    assert.equal(await lineFor(() => ({ companions: [], total_count: 24 })), 'No companions');
+});
+
+test("Saucepan M1: with CL's own filters on, the line says the count is Saucepan's and some are hidden here", async () => {
+    assert.equal(await lineFor(() => ({ companions: companions(80), total_count: 1234 }), { hideOwned: true }),
+        '1,234 companions on Saucepan · your filters hide some here');
+});
+
+test('Saucepan M2: a saved search from before the full content-warning list says the switch now hides more', async () => {
+    const toasts = [];
+    const was = globalThis.showToast;
+    globalThis.showToast = (m, type) => toasts.push({ m: String(m), type });
+    try {
+        view.applyFilterState({ query: 'old cw', hideExtreme: true }, { run: false });
+        assert.equal(toasts.length, 1, JSON.stringify(toasts));
+        assert.match(toasts[0].m, /27/);
+        view.applyFilterState({ query: 'old cw again', hideExtreme: true }, { run: false });
+        assert.equal(toasts.length, 1, 'said once a session');
+        view.applyFilterState({ query: 'new', contentWarnings: false }, { run: false });
+        assert.equal(toasts.length, 1);
+    } finally { globalThis.showToast = was; }
+});
+
+test('Saucepan M2: the Content warnings switch says what turning it off hides', () => {
+    const sw = flat(view.getSheetSpec().sections(fresh())).find(s => s.type === 'switches' && s.items.some(i => i.key === 'contentWarnings'));
+    assert.match(sw.items.find(i => i.key === 'contentWarnings').hint, /27/);
+});
+
+test('Saucepan M10: browsing a creator, the strip shows only what the creator list applies, and ✕ on one stays on the creator', async () => {
+    view.applyFilterState({ ...fresh(), tags: ['omegaverse'], sort: 'popular', hideOwned: true }, { run: true });
+    await tick();
+    view.browseCreator('someone', { name: 'Someone' });
+    await tick();
+    const strip = view._sheetTopContent().strip;
+    assert.doesNotMatch(strip, /omegaverse|Omegaverse/);
+    assert.match(strip, /Hide owned/);
+    rec.calls.length = 0;
+    rec.creatorAsks = 0;
+    view._removeChip('hideOwned');
+    await tick();
+    assert.equal(rec.calls.length, 0, 'it left the creator for a search');
+    assert.equal(view.getFilterState().hideOwned, false);
+    // with nothing that applies left, the line names the creator
+    assert.match(view._sheetTopContent().strip, /Someone/);
+    view.applyFilterState(fresh(), { run: true });
+    await tick();
+});
+
+test('Saucepan M12: the Filters button counts what the phone pill counts', async () => {
+    const label = env.fakeEl();
+    env.elements.set('saucepanFiltersBtnLabel', label);
+    try {
+        view.applyFilterState({ ...fresh(), hideOwned: true, tags: ['omegaverse'] }, { run: false });
+        const n = /Filters · (\d+)/.exec(view._sheetTopContent().pillCount)?.[1];
+        assert.ok(n, view._sheetTopContent().pillCount);
+        assert.equal(label.textContent, `Filters (${n})`);
+    } finally {
+        env.elements.delete('saucepanFiltersBtnLabel');
+        view.applyFilterState(fresh(), { run: false });
     }
 });
 

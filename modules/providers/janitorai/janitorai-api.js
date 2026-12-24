@@ -563,6 +563,16 @@ export function hasClosedLorebook(detail) {
         && (s.is_public === false || s.is_code_public === false));
 }
 
+/**
+ * Public script (JavaScript) lorebooks whose source an import fetched (hydrateJanitoraiScripts with
+ * `advanced`), in the shape buildClosedLoreEntries takes as a capture's books.
+ */
+export function publicScriptBooks(detail) {
+    return (Array.isArray(detail?.scripts) ? detail.scripts : [])
+        .filter(s => s && s.type === 'advanced' && s.is_public !== false && typeof s.script === 'string' && s.script.trim())
+        .map(s => ({ id: s.id, title: String(s.title || ''), description: String(s.description || ''), isPublic: true, jsSource: s.script.trim() }));
+}
+
 /** Advanced (JavaScript) lorebooks whose source is public, which still need an LLM to convert. */
 export function hasScriptLorebook(detail) {
     return (Array.isArray(detail?.scripts) ? detail.scripts : []).some(s => s && s.type === 'advanced' && s.is_public !== false);
@@ -692,11 +702,15 @@ export function hasUnfetchedLorebook(character) {
  * @param {AbortSignal} [opts.signal]
  * @returns {Promise<boolean>} true when every listed lorebook now has content
  */
-export async function hydrateJanitoraiScripts(character, { signal } = {}) {
+export async function hydrateJanitoraiScripts(character, { signal, advanced = false } = {}) {
     const scripts = character?.scripts;
     if (!Array.isArray(scripts) || !scripts.length) return true;
     for (const s of scripts) {
-        if (!s || s.type !== 'lorebook' || !s.is_public || s.script) continue;
+        if (!s || s.script) continue;
+        const lorebook = s.type === 'lorebook' && s.is_public;
+        // with `advanced`, a public script (JavaScript) lorebook's source too, so an import keeps it
+        const script = advanced && s.type === 'advanced' && s.is_public !== false;
+        if (!lorebook && !script) continue;
         // Listed publicly but the creator locked the content; hampter serves metadata only.
         if (s.is_code_public === false) continue;
         let path = null;
@@ -727,6 +741,16 @@ export function extractCharacterBookFromScripts(character) {
     if (!usable.length) return null;
 
     const allEntries = [];
+    // Books number their entries from 0 each: an id seen already gets the next free one, so no
+    // entry of a second book replaces one of the first.
+    const usedIds = new Set();
+    let nextFree = 0;
+    const uniqueId = (wanted) => {
+        if (wanted !== undefined && wanted !== null && !usedIds.has(wanted)) { usedIds.add(wanted); return wanted; }
+        while (usedIds.has(nextFree)) nextFree++;
+        usedIds.add(nextFree);
+        return nextFree;
+    };
     for (const s of usable) {
         let parsed;
         try { parsed = JSON.parse(s.script); } catch { continue; }
@@ -746,7 +770,7 @@ export function extractCharacterBookFromScripts(character) {
                 case_sensitive: false,
                 name: e.name || '',
                 priority: typeof e.priority === 'number' ? e.priority : 10,
-                id: e.id ?? allEntries.length,
+                id: uniqueId(e.id ?? allEntries.length),
                 comment: '',
                 selective: false,
                 constant: e.constant === true,

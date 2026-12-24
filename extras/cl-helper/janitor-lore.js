@@ -230,16 +230,25 @@ function wholeName(name) {
     return new RegExp(`${left}${escaped}${right}`, 'gv');
 }
 
+// Long enough to put back: 3+ characters, or 2 when both are in a script without spaces
+// (美咲, 민수), where two characters are a normal full name. A two-letter Latin name ("An", "Al")
+// could be a common word, so it is left alone.
+function restorableName(name) {
+    const chars = [...name];
+    if (chars.length >= 3) return true;
+    return chars.length === 2 && chars.every(c => UNSPACED_RE.test(c));
+}
+
 /**
- * Puts {{char}} / {{user}} back; names under 3 characters are left alone. A name is replaced only
- * as a whole word, so "Ann" leaves "Annual" alone. The user name is cl-helper's random sentinel,
- * which occurs nowhere else, so it is replaced wherever it appears.
+ * Puts {{char}} / {{user}} back; shorter names (see restorableName) are left alone. A name is
+ * replaced only as a whole word, so "Ann" leaves "Annual" alone. The user name is cl-helper's
+ * random sentinel, which occurs nowhere else, so it is replaced wherever it appears.
  */
 export function restoreMacros(text, { charNames = [], userName = '' } = {}) {
     if (!text) return text || '';
     let out = String(text);
-    const chars = [...new Set(charNames.map(n => String(n || '').trim()).filter(n => n.length >= 3))]
-        .sort((a, b) => b.length - a.length);
+    const chars = [...new Set(charNames.map(n => String(n || '').trim()).filter(restorableName))]
+        .sort((a, b) => [...b].length - [...a].length);
     for (const name of chars) out = out.replace(wholeName(name), '{{char}}');
     const user = String(userName || '').trim();
     if (user.length >= 3) out = out.split(user).join('{{user}}');

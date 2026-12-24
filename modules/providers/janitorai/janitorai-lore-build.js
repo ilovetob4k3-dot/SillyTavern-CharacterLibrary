@@ -248,7 +248,22 @@ export function rawEntries(text) {
 
 // Coverage is measured on words, so reordering, retitling and re-splitting cost nothing, while an
 // entry the model left out or cut short shows up as words that never came back.
-const wordsOf = (t) => String(t || '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+// Scripts written without spaces: a run of them is one "word" however long, and a rebuild that adds
+// a comma splits it, so such runs count as overlapping character pairs instead.
+const UNSPACED = String.raw`\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}`;
+const UNSPACED_RUN = new RegExp(`^[${UNSPACED}]+$`, 'u');
+const PIECES = new RegExp(`[${UNSPACED}]+|[[\\p{L}\\p{N}\\p{M}]--[${UNSPACED}]]+`, 'gv');
+
+function wordsOf(t) {
+    const out = [];
+    for (const piece of String(t || '').toLowerCase().match(PIECES) || []) {
+        if (!UNSPACED_RUN.test(piece)) { out.push(piece); continue; }
+        const chars = [...piece];
+        if (chars.length === 1) out.push(piece);
+        for (let i = 0; i + 1 < chars.length; i++) out.push(chars[i] + chars[i + 1]);
+    }
+    return out;
+}
 
 function countWords(texts) {
     const counts = new Map();
@@ -288,8 +303,9 @@ function missedBlocks(text, entries) {
  * @returns {Promise<{entries: Object[], mode: string, error?: string, raw: string, coverage?: number,
  *   missed: number, scripts: Array<{title: string, description: string, source: string, converted: boolean}>}>}
  */
-export async function buildClosedLoreEntries(capture, { onProgress, signal } = {}) {
-    const useLlm = CoreAPI.getSetting('janitoraiLoreRebuild') !== false;
+export async function buildClosedLoreEntries(capture, { onProgress, signal, convert } = {}) {
+    // `convert: false` keeps every source as it is, whatever the rebuild setting says
+    const useLlm = convert ?? CoreAPI.getSetting('janitoraiLoreRebuild') !== false;
     const context = { ...(capture?.context || {}), extra: CoreAPI.getSetting('janitoraiLoreExtra') || '' };
     const entries = [];
     const errors = [];

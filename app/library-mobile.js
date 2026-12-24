@@ -264,6 +264,12 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
 (function MobileEnhancements() {
     'use strict';
 
+    // Up here because init() can run before the rest of this file has been evaluated.
+    // A sheet sliding down (300 ms) is closed already: it carries cl-sheet-closing until it is hidden,
+    // and CL's Back stack skips it, so a second Back right after the first reaches the layer below.
+    const OPEN_SHEET_OVERLAY = '.mobile-sheet-overlay:not(.hidden):not(.cl-sheet-closing)';
+    const SHEET_SLIDE_MS = 300;
+
     // Only run in mobile mode (html.cl-mobile, owned by the boot policy + the mode-sync block below)
     function isMobile() {
         return document.documentElement.classList.contains('cl-mobile');
@@ -639,7 +645,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         const DRAGGABLE_SHEET_SELECTOR = [
             '.cl-confirm-overlay:not(.hidden) .confirm-modal-content',
             '.cl-modal.cl-modal-drawer.visible .cl-modal-content',
-            '.mobile-sheet-overlay:not(.hidden) .mobile-sheet',
+            '.mobile-sheet-overlay:not(.hidden):not(.cl-sheet-closing) .mobile-sheet',
             '.mobile-fixed-popup:not(.hidden)',
             '.ccss-sidebar.drawer-open',
         ].join(', ');
@@ -1204,6 +1210,9 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         // null when that layer is not open; the closer is told whether Back came through history.
         // closeTopLayer (Back) and hasOpenModals (the app, the leave-page safety net) both read this one
         // list, so they agree on what is open.
+        // A Back-stack entry for typed search text: Back clears it, but it is not a layer to lose.
+        const searchTextLayer = (find) => Object.assign(find, { searchText: true });
+
         const stack = [
             // Tier 0 - avatar/gallery quick-view (highest z-index)
             ['#browseAvatarViewer', el => el.remove()],
@@ -1306,11 +1315,9 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             // Tier 2 - confirm/dialog modals (z-2000+)
             ['#disableGalleryFoldersModal',          el => el.remove()],
             // Tier 2.5 - mobile sheets & overlays (.mobile-search-overlay lives in Tier 1.56).
-            ['.mobile-sheet-overlay:not(.hidden)', () => {
-                const overlays = document.querySelectorAll('.mobile-sheet-overlay:not(.hidden)');
-                const el = overlays[overlays.length - 1];
-                el.querySelector('.mobile-sheet')?.classList.remove('open');
-                setTimeout(() => el.classList.add('hidden'), 300);
+            [OPEN_SHEET_OVERLAY, () => {
+                const overlays = document.querySelectorAll(OPEN_SHEET_OVERLAY);
+                slideSheetClosed(overlays[overlays.length - 1]);
             }],
             ['#tagFilterPopup:not(.hidden)', el => el.classList.add('hidden')],
             ['#playlistFilterPopup:not(.hidden)', el => el.classList.add('hidden')],
@@ -1347,7 +1354,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
 
             // Tier 7 - active text search on characters / chats view
             // (both views share #searchInput; chats listens to 'input' for re-render)
-            () => {
+            searchTextLayer(() => {
                 const view = window.getCurrentView?.();
                 if (view !== 'characters' && view !== 'chats') return null;
                 const input = document.getElementById('searchInput');
@@ -1360,10 +1367,10 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                     // input listeners) pick up the cleared state too.
                     input.dispatchEvent(new Event('input', { bubbles: true }));
                 };
-            },
+            }),
 
             // Tier 7 - active search on online view (current provider, any mode)
-            () => {
+            searchTextLayer(() => {
                 if (window.getCurrentView?.() !== 'online') return null;
                 const provider = window.ProviderRegistry?.getActiveProvider?.();
                 const browseView = provider?.browseView;
@@ -1375,7 +1382,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 });
                 if (!modes.length) return null;
                 return () => { for (const mode of modes) browseView.performSearch?.(mode, ''); };
-            },
+            }),
         ];
 
         // location.hash guards. Chromium / Brave silently skip pushState
@@ -1392,9 +1399,13 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         }
         window.pushOverlayGuard = pushGuard;
 
-        /** The function that closes the top open layer, or null when nothing is open. */
-        function findTopLayer() {
+        /**
+         * The function that closes the top open layer, or null when nothing is open. With
+         * `realOnly`, typed search text (which Back clears) does not count.
+         */
+        function findTopLayer({ realOnly = false } = {}) {
             for (const entry of stack) {
+                if (realOnly && entry.searchText) continue;
                 if (typeof entry === 'function') {
                     const close = entry();
                     if (close) return close;
@@ -1516,8 +1527,10 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         window.clHasOpenLayer = hasOpenModals;
 
         // Safety net for Android skipping our guards: show "Leave site?" instead of dropping the tab.
+        // Only for a real open layer: typed search text alone is nothing to lose, and asking then
+        // made every reload with a search in the box ask first.
         window.addEventListener('beforeunload', function(e) {
-            if (hasOpenModals()) {
+            if (findTopLayer({ realOnly: true })) {
                 e.preventDefault();
                 e.returnValue = '';
                 return '';
@@ -1958,13 +1971,6 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             if (realBtn) { close(); setTimeout(() => realBtn.click(), 300); }
         });
 
-        const genericSavedChip = createChip('<i class="fa-solid fa-bookmark"></i> Saved');
-        genericSavedChip.addEventListener('click', () => {
-            const ids = window.ProviderRegistry?.getActiveMobileFilterIds?.();
-            const realBtn = ids?.saved ? document.getElementById(ids.saved) : null;
-            if (realBtn) { close(); setTimeout(() => realBtn.click(), 300); }
-        });
-
         const genericNsfwChip = createChip('<i class="fa-solid fa-shield-halved"></i> SFW Only');
         function syncGenericNsfwState() {
             const ids = window.ProviderRegistry?.getActiveMobileFilterIds?.();
@@ -1985,7 +1991,6 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         genericFilterRow.appendChild(genericTagsChip);
         genericFilterRow.appendChild(genericFandomsChip);
         genericFilterRow.appendChild(genericFeaturesChip);
-        genericFilterRow.appendChild(genericSavedChip);
         genericFilterRow.appendChild(genericNsfwChip);
         genericFilterSection.appendChild(genericFilterRow);
         genericSection.appendChild(genericFilterSection);
@@ -2105,7 +2110,6 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                     syncGenericNsfwState();
                     genericFandomsChip.style.display = ids?.fandoms ? '' : 'none';
                     genericFeaturesChip.style.display = ids?.filters ? '' : 'none';
-                    genericSavedChip.style.display = ids?.saved ? '' : 'none';
                 }
 
                 if (hasModeToggle) {
@@ -2541,6 +2545,18 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         return h;
     }
 
+    // A sliding-down sheet is closed already (see OPEN_SHEET_OVERLAY).
+    function slideSheetClosed(overlay) {
+        if (!overlay) return;
+        overlay.querySelector('.mobile-sheet')?.classList.remove('open');
+        overlay.classList.add('cl-sheet-closing');
+        clearTimeout(overlay._clHideTimer);
+        overlay._clHideTimer = setTimeout(() => {
+            overlay.classList.add('hidden');
+            overlay.classList.remove('cl-sheet-closing');
+        }, SHEET_SLIDE_MS);
+    }
+
     function createBottomSheet() {
         const overlay = document.createElement('div');
         overlay.className = 'mobile-sheet-overlay hidden';
@@ -2554,10 +2570,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         overlay.appendChild(backdrop);
         overlay.appendChild(sheet);
 
-        function close() {
-            sheet.classList.remove('open');
-            setTimeout(() => overlay.classList.add('hidden'), 300);
-        }
+        const close = () => slideSheetClosed(overlay);
 
         backdrop.addEventListener('click', close);
         overlay._closeFn = close;   // drag-to-dismiss routes through the canonical close
@@ -2566,7 +2579,9 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
     }
 
     function openSheet(overlay, sheet) {
-        overlay.classList.remove('hidden');
+        // opened again while it was still sliding down: that slide's hide must not land on it
+        clearTimeout(overlay._clHideTimer);
+        overlay.classList.remove('hidden', 'cl-sheet-closing');
         // lift the sheet above whatever's currently on top (eg. the AI Studio pool selector opens over the 10001 studio overlay) so it isnt buried at the 1200 sheet layer
         let topZ = 0;
         document.querySelectorAll('.cl-modal.visible, .modal-glass:not(.hidden), .ai-studio-overlay:not(.hidden), .creator-modal-glass:not(.hidden), .confirm-modal:not(.hidden), .cl-confirm-overlay:not(.hidden), .mobile-sheet-overlay:not(.hidden)').forEach(el => {
@@ -3486,7 +3501,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 document.querySelector('.mobile-avatar-viewer') ||
                 document.querySelector('.browse-avatar-viewer') ||
                 document.querySelector('.mobile-search-overlay:not(.hidden)') ||
-                document.querySelector('.mobile-sheet-overlay:not(.hidden)') ||
+                document.querySelector('.mobile-sheet-overlay:not(.hidden):not(.cl-sheet-closing)') ||
                 document.querySelector('.tag-editor-sheet:not(.hidden)') ||
                 document.querySelector('#tagFilterPopup:not(.hidden)') ||
                 document.querySelector('.custom-select-menu:not(.hidden)') ||

@@ -61,3 +61,15 @@ test('Escape that an IME takes to cancel composing leaves the name box and its t
     assert.equal(await page.$('#stubSavedMenu'), null);
     assert.deepEqual(page.errors, []);
 });
+
+test('closing the saved-search menu gives focus back to what opened it (audit M7)', { skip: missing }, async () => {
+    const page = await newPage(chrome, { width: 1200, height: 800 });
+    await page.goto(chrome.url('/menu.html'));
+    await page.waitForFunction('window.ready');
+    await page.focus('#anchor');
+    await page.evaluate(() => view._openSaveNew(document.getElementById('anchor')));
+    assert.equal(await page.evaluate(() => document.activeElement?.className), 'fs-menu-input');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => !!document.getElementById('stubSavedMenu')), false);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'anchor');
+});

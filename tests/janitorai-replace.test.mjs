@@ -115,6 +115,20 @@ test('if the write fails after the old character was deleted, the user is told p
     assert.equal(saved.length, 1, 'the write was attempted'); // the PNG step ran; SillyTavern refused it
 });
 
+test('if the write fails after the old character was deleted, the old card is put back as it was', async () => {
+    env.st.fail = false;
+    env.st.failTimes = 1;
+    env.st.imports.length = 0;
+    onDelete = () => {};
+    await openCard();
+    btn().click();
+    assert.ok(await until(() => capture.started));
+    capture.finish();
+    assert.ok(await until(() => dom.toasts.some(([t, m]) => t === 'error' && /put back/i.test(m) && /Ysolde/.test(m))), JSON.stringify(dom.toasts));
+    assert.deepEqual(env.st.imports.slice(-1), ['Ysolde.png'], 'the copy went back under its own file name');
+    env.st.failTimes = 0;
+});
+
 test('Back on the duplicate warning, then closing and reopening the card: Import works again', async () => {
     // the warning hidden without an answer (what CL's overlay close used to do)
     choice = () => new Promise(() => {});

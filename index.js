@@ -321,6 +321,26 @@ function hideEmbedded() {
     }
 }
 
+/**
+ * For a host that owns the Back button (the Jiuguan CL app), as window.clEmbeddedBack: with the
+ * embedded panel showing, Back closes the panel's top layer, or the panel itself when nothing is
+ * open in it. true: Back is dealt with; false: the panel is not showing, so Back is SillyTavern's.
+ */
+function embeddedBack() {
+    if (!isEmbeddedActive()) return false;
+    let closed = false;
+    try {
+        closed = !!_iframe?.contentWindow?.clCloseTopLayer?.();
+    } catch (e) {
+        // CL's contract: a throw means stay as it is, never close by accident
+        console.warn(`${EXTENSION_NAME}: the panel's clCloseTopLayer failed`, e);
+        return true;
+    }
+    if (!closed) hideEmbedded();
+    return true;
+}
+window.clEmbeddedBack = embeddedBack;
+
 let _exclusivePanesObserver = null;
 
 function setupExclusivePanesWatcher() {

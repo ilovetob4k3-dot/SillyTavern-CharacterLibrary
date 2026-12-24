@@ -76,7 +76,7 @@ test('old presets appear in the Saved list and features apply before the first l
     assert.equal(searches().length, 1);
     assert.match(lastSearch(), /exclude_forks=true/);
     // the sheet's top area replaces the old Saved button
-    assert.equal(view.renderSavedSearchesControl(), '');
+    assert.equal(view.renderSavedSearchesControl, undefined);
     assert.match(view.renderSheetTopArea(), /id="cardexzipSheetTop"/);
 });
 

@@ -27,6 +27,7 @@ import {
     hasClosedLorebook,
     closedLorePlan,
     loreProgressText,
+    publicScriptBooks,
 } from './janitorai-api.js';
 import { buildClosedLoreEntries, captureIncomplete, closedLoreReport } from './janitorai-lore-build.js';
 
@@ -464,7 +465,8 @@ class JanitoraiProvider extends ProviderBase {
             }
             stopIfCancelled();
 
-            await hydrateJanitoraiScripts(detail);
+            // a capture brings script lorebooks' source itself; without one, the import fetches it
+            await hydrateJanitoraiScripts(detail, { signal, advanced: !loreCapture });
             const characterCard = buildV2FromJanitorai(detail, { definition, firstMessage, ...extractedFields });
             if (!characterCard?.data) throw new Error('Failed to build character card');
 
@@ -494,6 +496,27 @@ class JanitoraiProvider extends ProviderBase {
                 };
                 const report = closedLoreReport(built, loreCapture.lorebook, { expectedClosed: hasClosedLorebook(detail) });
                 if (report) api?.showToast?.(report.message, report.type, report.type === 'success' ? 6000 : 10000);
+            } else if (publicScriptBooks(detail).length) {
+                // No capture ran (the rebuild is off, closed lore is off, no browser) or it failed:
+                // a public script lorebook's source came with the card, so it is kept all the same.
+                // It is converted only where the user has both closed lore and the rebuild on.
+                const convert = CoreAPI.getSetting('janitoraiClosedLore') !== false && CoreAPI.getSetting('janitoraiLoreRebuild') !== false;
+                const built = await buildClosedLoreEntries({ books: publicScriptBooks(detail) }, {
+                    onProgress: options?.onProgress ? (label) => options.onProgress(label, { phase: 'rebuild' }) : undefined,
+                    signal, convert,
+                });
+                stopIfCancelled();
+                attachClosedLore(characterCard, built.entries, characterCard.data.name);
+                characterCard.data.extensions.janitorai = {
+                    ...(characterCard.data.extensions.janitorai || {}),
+                    closedLore: {
+                        entries: built.entries.length,
+                        rebuilt: built.mode,
+                        scripts: built.scripts,
+                        error: [loreError, built.error].filter(Boolean).join('; ') || undefined,
+                    },
+                };
+                if (built.error) api?.showToast?.(`JanitorAI lorebook: ${built.error}.`, 'warning', 10000);
             } else if (loreError) {
                 characterCard.data.extensions.janitorai = { ...(characterCard.data.extensions.janitorai || {}), closedLore: { error: loreError } };
             }

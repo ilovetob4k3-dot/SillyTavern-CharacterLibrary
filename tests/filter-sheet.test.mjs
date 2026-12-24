@@ -284,8 +284,8 @@ test('the wide panel takes focus when it opens, and Escape closes it with commit
         const overlay = doc.body.children[0];
         const panel = overlay.children[1];
         assert.equal(panel.className, 'fs-panel');
-        assert.ok(doc.activeElement && panel.contains(doc.activeElement), 'focus is inside the panel');
-        assert.equal(doc.activeElement.tagName, 'BUTTON');
+        // the panel itself, not its first button (Reset), so Tab starts at the top (audit M7)
+        assert.equal(doc.activeElement, panel);
 
         sheet._dispatch({ type: 'set', key: 'q', value: 'elf' });
         let stopped = false;

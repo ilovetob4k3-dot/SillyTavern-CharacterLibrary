@@ -89,6 +89,14 @@ test('Replace, then Back while the capture runs: the old character stays, nothin
     assert.ok(!dom.toasts.some(([t]) => t === 'error' || t === 'success'), JSON.stringify(dom.toasts));
 });
 
+test('closing the card during the capture says the import stopped (re-review Minor 12)', async () => {
+    await openCard();
+    btn().click();
+    assert.ok(await until(() => capture.started), 'capture never started');
+    view.closePreview();
+    assert.ok(await until(() => dom.toasts.some(([t, m]) => t === 'info' && /stopped/i.test(m))), JSON.stringify(dom.toasts));
+});
+
 test('Replace deletes the old character only once the new one is ready, right before writing it', async () => {
     await openCard();
     btn().click();

@@ -451,9 +451,7 @@ export function getActiveMobileFilterIds() {
     const view = getActiveProvider()?.browseView;
     const ids = view?.mobileFilterIds;
     if (!ids) return null;
-    // Every source with saved searches gets the phone sheet's Saved chip
-    const saved = ids.saved ?? (view.supportsSavedSearches ? `${view.provider?.id}SavedBtn` : null);
-    return { ...ids, saved };
+    return { ...ids };
 }
 
 export function activeProviderHasModeToggle() {
