@@ -35,7 +35,13 @@ array came back empty, so the order could not be compared; only the totals could
 | posted_at_from | 2026-12-15 | 960 | yes |
 | posted_at_to | 2025-01-01 | 24 | yes |
 
-**Result: every field in the plan applies. Nothing is left out.**
+**Result: every filter field in the table changes the total, so those apply.** That is less than "every field in the plan applies" (audit M9):
+
+- **Sorts: not confirmed.** `companions` came back empty in every answer, so no sort was ever seen to reorder results. All they showed was HTTP 200 rather than 422.
+- **Fandoms: not checked.** `fandom_tags`, `excluded_fandom_tags` and `match_all_fandom_tags` were not in this check. "Match all fandoms" is new in this release.
+- **Totals are rounded.** Every total above is a whole multiple of the request's `limit` (24), so `total_count` looks like pages × limit rather than an exact count. CL's result line therefore reads such a total as "about N", and reads a first page that is not full as the whole result.
+
+To confirm the sorts and fandoms, run one signed-in search per sort and per fandom field, and record the first few companion ids of each.
 
 Note: only `order_by: created` with `asc: false` filters out low-effort bots (26,352 against 32,376).
 Every other sort, including created ascending ("Oldest first"), returns all 32,376 cards.
