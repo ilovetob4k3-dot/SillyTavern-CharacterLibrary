@@ -1463,6 +1463,7 @@ async function importSaucepanCharacter(hit, opts = {}) {
     // Replace: the character to delete, but only once the new card is ready to be written.
     let toReplace = null;
     let replaced = false;
+    let replaceGuard = null;   // puts the old card back if the new one is never written
     let charName = hit.name || '';
 
     try {
@@ -1525,7 +1526,8 @@ async function importSaucepanCharacter(hit, opts = {}) {
             // writes it even if the card is closed, so a Replace never ends with neither.
             beforeWrite: toReplace ? async () => {
                 setBtn('<i class="fa-solid fa-spinner fa-spin"></i> Replacing...');
-                replaced = await deleteCharacter(toReplace, false);
+                replaceGuard = await CoreAPI.deleteCharacterForReplace(toReplace);
+                replaced = replaceGuard.deleted;
                 if (!replaced) console.warn('[SaucepanBrowse] Could not delete existing character, proceeding anyway');
             } : undefined,
             allowPartial: !!opts.allowPartial,
@@ -1542,7 +1544,10 @@ async function importSaucepanCharacter(hit, opts = {}) {
             // The old character is gone and the new one was not written: say so, card open or not.
             if (replaced) {
                 if (stillOpen) { saucepanImportRun = null; setImportButtonState(failState, hit); }
-                showToast(`Import failed: "${charName}" was removed from your library and not replaced (${result.error || 'import failed'}).`, 'error', 12000);
+                const back = await replaceGuard?.restore();
+                showToast(back
+                    ? `Import failed (${result.error || 'import failed'}): "${charName}" was put back as it was.`
+                    : `Import failed: "${charName}" was removed from your library and not replaced (${result.error || 'import failed'}).`, 'error', 12000);
                 return;
             }
             // The reader closed the card: a cancel, not a failure, but it is said (a phone's Back

@@ -771,6 +771,7 @@ function closePreviewModal() {
 // ========================================
 
 async function importCharacter(charData) {
+    let replaceGuard = null;   // puts the old card back if the new one is never written
     if (!charData?.path) return;
 
     const importBtn = document.getElementById('ctImportBtn');
@@ -823,7 +824,8 @@ async function importCharacter(charData) {
                 const toReplace = duplicateMatches[0].char;
                 inheritedGalleryId = getCharacterGalleryId(toReplace);
                 if (importBtn) importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Replacing...';
-                const deleteSuccess = await deleteCharacter(toReplace, false);
+                replaceGuard = await CoreAPI.deleteCharacterForReplace(toReplace);
+                const deleteSuccess = replaceGuard.deleted;
                 if (!deleteSuccess) {
                     console.warn('[CTBrowse] Could not delete existing character, proceeding with import anyway');
                 }
@@ -835,6 +837,7 @@ async function importCharacter(charData) {
 
         const result = await provider.importCharacter(charData.path, charData, { inheritedGalleryId });
         if (!result.success) throw new Error(result.error || 'Import failed');
+        replaceGuard = null;   // the new card is written: nothing to put back
 
         const mediaUrls = result.embeddedMediaUrls || [];
         const galleryPageUrls = result.galleryPageUrls || [];
@@ -866,7 +869,9 @@ async function importCharacter(charData) {
 
     } catch (err) {
         console.error('[CTBrowse] Import failed:', err);
-        showToast(`Import failed: ${err.message}`, 'error');
+        // a Replace whose new card was never written puts the old one back
+        const back = await replaceGuard?.restore();
+        showToast(`Import failed: ${err.message}` + (back ? '. The character it was replacing was put back as it was.' : ''), 'error');
         if (importBtn) {
             importBtn.disabled = false;
             importBtn.innerHTML = '<i class="fa-solid fa-download"></i> Import';

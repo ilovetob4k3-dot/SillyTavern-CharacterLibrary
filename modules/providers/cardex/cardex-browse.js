@@ -590,6 +590,7 @@ async function importCharacter(row) {
 
     let inheritedGalleryId = null;
     let prepared = null;
+    let replaceGuard = null;   // puts the old card back if the new one is never written
     try {
         const provider = CoreAPI.getProvider(PROVIDER_ID);
         if (!provider?.importCharacter) throw new Error('cardex provider not available');
@@ -640,8 +641,8 @@ async function importCharacter(row) {
                 const toReplace = duplicateMatches[0].char;
                 inheritedGalleryId = getCharacterGalleryId(toReplace);
                 if (importBtn) importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Replacing...';
-                const deleted = await deleteCharacter(toReplace, false);
-                if (!deleted) console.warn('[cardexBrowse] Could not delete the existing character, importing anyway');
+                replaceGuard = await CoreAPI.deleteCharacterForReplace(toReplace);
+                if (!replaceGuard.deleted) console.warn('[cardexBrowse] Could not delete the existing character, importing anyway');
             }
         }
         // === END DUPLICATE CHECK ===
@@ -649,6 +650,7 @@ async function importCharacter(row) {
         if (importBtn) importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Importing...';
         const result = await provider.importCharacter(row.slug, data, { inheritedGalleryId, prepared, onProgress });
         if (!result.success) throw new Error(result.error || 'Import failed');
+        replaceGuard = null;   // the new card is written: nothing to put back
 
         const mediaUrls = result.embeddedMediaUrls || [];
         const showSummary = mediaUrls.length > 0 && getSetting('importMediaAction') !== 'none';
@@ -675,7 +677,9 @@ async function importCharacter(row) {
         });
     } catch (err) {
         console.error('[cardexBrowse] Import failed:', err);
-        showToast(`Import failed: ${err.message}`, 'error');
+        // a Replace whose new card was never written puts the old one back
+        const back = await replaceGuard?.restore();
+        showToast(back ? `Import failed: ${err.message}. The character it was replacing was put back as it was.` : `Import failed: ${err.message}`, 'error');
         stampImportButton(row);
     }
 }

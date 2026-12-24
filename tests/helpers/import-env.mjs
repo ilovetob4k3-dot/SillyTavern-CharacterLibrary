@@ -25,12 +25,16 @@ export async function installImportEnv(settings = {}) {
         for (const [part, answer] of routes) if (url.includes(part)) return answer(body, opts, url);
         return json({});
     };
-    // st.fail: SillyTavern's import endpoint refuses the card.
-    const st = { fail: false };
-    globalThis.fetch = async (url) => {
+    // st.fail: SillyTavern's import endpoint refuses the card; st.failTimes: only the next n imports.
+    // st.imports: the file names sent to it, in order.
+    const st = { fail: false, failTimes: 0, imports: [] };
+    globalThis.fetch = async (url, init = {}) => {
         url = String(url);
         if (url.includes('/api/characters/import')) {
-            return st.fail
+            st.imports.push(init.body?.get?.('preserved_name') || init.body?.get?.('avatar')?.name || '');
+            const refuse = st.fail || st.failTimes > 0;
+            if (st.failTimes > 0) st.failTimes--;
+            return refuse
                 ? new Response('disk full', { status: 500 })
                 : new Response(JSON.stringify({ file_name: 'imported' }), { status: 200 });
         }

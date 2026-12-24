@@ -72,6 +72,7 @@ const detailOf = (slug, { kind = 'character', name = slug } = {}) => ({
 });
 const cardOf = (name) => ({ spec: 'chara_card_v2', spec_version: '2.0', data: { name, description: 'd', first_mes: 'hi', tags: [], extensions: {} } });
 
+let importFailsOnce = false;
 const requests = [];
 const replies = {
     search: () => ({ items: [], has_more: false }),
@@ -94,7 +95,12 @@ globalThis.fetch = async (url) => {
     requests.push(u);
     const at = gates.findIndex(g => g.match(u));
     if (at >= 0) await gates.splice(at, 1)[0].promise;
-    if (u === '/api/characters/import') { log.push('import'); return respond(200, { file_name: 'imported' }); }
+    if (u === '/api/characters/import') {
+        log.push('import');
+        if (importFailsOnce) { importFailsOnce = false; return respond(500, { error: 'disk full' }); }
+        return respond(200, { file_name: 'imported' });
+    }
+    if (u.startsWith('/characters/')) { log.push(`copy ${decodeURIComponent(u.slice(12))}`); return respond(200, null, PNG); }
     if (u.startsWith(`${API}/search/count`)) return respond(200, replies.count(u));
     if (u.startsWith(`${API}/search`)) return respond(200, replies.search(u));
     if (u.startsWith(`${API}/tags`) || u.startsWith(`${API}/search/authors`)) return respond(200, { tags: [], authors: [], next: null });
@@ -180,8 +186,20 @@ test('I2: Replace deletes the old character only once the new card is in hand, t
     duplicates = [{ char: { avatar: 'Red Hood.png', name: 'Red Hood' } }];
     duplicateChoice = 'replace';
     await importFromPreview({ slug: 'red-hood-fe7f2429', name: 'Red Hood', author: 'maker', kind: 'character', tags: [] });
-    assert.deepEqual(log, ['download red-hood-fe7f2429', 'delete Red Hood.png', 'import']);
+    assert.deepEqual(log, ['download red-hood-fe7f2429', 'copy Red Hood.png', 'delete Red Hood.png', 'import']);
     assert.ok(toasts.some(x => x.type === 'success'), JSON.stringify(toasts));
+    duplicates = [];
+});
+
+test('Replace whose write SillyTavern refuses puts the old character back as it was', async () => {
+    log.length = 0;
+    toasts.length = 0;
+    duplicates = [{ char: { avatar: 'Red Hood.png', name: 'Red Hood' } }];
+    duplicateChoice = 'replace';
+    importFailsOnce = true;
+    await importFromPreview({ slug: 'red-hood-fe7f2429', name: 'Red Hood', author: 'maker', kind: 'character', tags: [] });
+    assert.deepEqual(log, ['download red-hood-fe7f2429', 'copy Red Hood.png', 'delete Red Hood.png', 'import', 'import']);
+    assert.ok(toasts.some(x => x.type === 'error' && /put back/.test(x.message)), JSON.stringify(toasts));
     duplicates = [];
 });
 
@@ -456,4 +474,16 @@ test('M7: a preview opened without the creator account (from the library) filter
     await fire('cdxCharCreator');
     await tick();
     assert.ok(searches().some(u => u.includes('author=chub/maker')), searches().join(' '));
+});
+
+test('a Replace that wrote the new card never puts the old one back, even if a later step fails', async (t) => {
+    log.length = 0;
+    toasts.length = 0;
+    duplicates = [{ char: { avatar: 'Red Hood.png', name: 'Red Hood' } }];
+    duplicateChoice = 'replace';
+    const was = globalThis.fetchAndAddCharacter;
+    globalThis.fetchAndAddCharacter = async () => { throw new Error('library refresh failed'); };
+    t.after(() => { globalThis.fetchAndAddCharacter = was; duplicates = []; });
+    await importFromPreview({ slug: 'red-hood-fe7f2429', name: 'Red Hood', author: 'maker', kind: 'character', tags: [] });
+    assert.equal(log.filter(l => l === 'import').length, 1, `the old card went back next to the new one: ${log.join(', ')}`);
 });

@@ -3157,6 +3157,7 @@ async function toggleBotbooruCharFavorite() {
 // ========================================
 
 async function downloadBotbooruCharacter() {
+    let replaceGuard = null;   // puts the old card back if the new one is never written
     if (!bbSelectedPost) return;
 
     const downloadBtn = document.getElementById('botbooruDownloadBtn');
@@ -3201,7 +3202,8 @@ async function downloadBotbooruCharacter() {
                 const toReplace = duplicateMatches[0].char;
                 inheritedGalleryId = getCharacterGalleryId(toReplace);
                 downloadBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Replacing...';
-                const deleteSuccess = await deleteCharacter(toReplace, false);
+                replaceGuard = await CoreAPI.deleteCharacterForReplace(toReplace);
+                const deleteSuccess = replaceGuard.deleted;
                 if (!deleteSuccess) {
                     console.warn('[BotbooruDownload] Could not delete existing character, proceeding with import anyway');
                 }
@@ -3216,6 +3218,7 @@ async function downloadBotbooruCharacter() {
 
         const result = await provider.importCharacter(String(post.id), post, { inheritedGalleryId });
         if (!result.success) throw new Error(result.error || 'Import failed');
+        replaceGuard = null;   // the new card is written: nothing to put back
 
         const localAvatarFileName = result.fileName;
         const mediaUrls = result.embeddedMediaUrls || [];
@@ -3258,7 +3261,9 @@ async function downloadBotbooruCharacter() {
 
     } catch (e) {
         console.error('[BotbooruDownload] Download error:', e);
-        showToast('Import failed: ' + e.message, 'error');
+        // a Replace whose new card was never written puts the old one back
+        const back = await replaceGuard?.restore();
+        showToast('Import failed: ' + e.message + (back ? '. The character it was replacing was put back as it was.' : ''), 'error');
     } finally {
         downloadBtn.innerHTML = originalHtml;
         downloadBtn.disabled = false;
