@@ -101,8 +101,9 @@ function showNameForm(view, menu, value, submit) {
 
 /** A bottom sheet on phones, a popover by the anchor on wider screens. Null when one is already up. */
 function buildMenu(view, title, anchor) {
-    if (view._menu && !view._menu.classList.contains('hidden')) return null;
-    view._menu?.remove(); // one that Android back only hid
+    const m = view._menu;
+    if (m && !m.classList.contains('hidden') && !m.classList.contains('cl-sheet-closing')) return null;
+    view._menu?.remove(); // one that Android back hid, or is still sliding down
     const phone = document.documentElement.classList.contains('cl-mobile');
     const rect = anchor && anchor !== document.body ? anchor.getBoundingClientRect?.() : null;
     const overlay = document.createElement('div');

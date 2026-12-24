@@ -264,6 +264,12 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
 (function MobileEnhancements() {
     'use strict';
 
+    // Up here because init() can run before the rest of this file has been evaluated.
+    // A sheet sliding down (300 ms) is closed already: it carries cl-sheet-closing until it is hidden,
+    // and CL's Back stack skips it, so a second Back right after the first reaches the layer below.
+    const OPEN_SHEET_OVERLAY = '.mobile-sheet-overlay:not(.hidden):not(.cl-sheet-closing)';
+    const SHEET_SLIDE_MS = 300;
+
     // Only run in mobile mode (html.cl-mobile, owned by the boot policy + the mode-sync block below)
     function isMobile() {
         return document.documentElement.classList.contains('cl-mobile');
@@ -639,7 +645,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         const DRAGGABLE_SHEET_SELECTOR = [
             '.cl-confirm-overlay:not(.hidden) .confirm-modal-content',
             '.cl-modal.cl-modal-drawer.visible .cl-modal-content',
-            '.mobile-sheet-overlay:not(.hidden) .mobile-sheet',
+            '.mobile-sheet-overlay:not(.hidden):not(.cl-sheet-closing) .mobile-sheet',
             '.mobile-fixed-popup:not(.hidden)',
             '.ccss-sidebar.drawer-open',
         ].join(', ');
@@ -1306,11 +1312,9 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             // Tier 2 - confirm/dialog modals (z-2000+)
             ['#disableGalleryFoldersModal',          el => el.remove()],
             // Tier 2.5 - mobile sheets & overlays (.mobile-search-overlay lives in Tier 1.56).
-            ['.mobile-sheet-overlay:not(.hidden)', () => {
-                const overlays = document.querySelectorAll('.mobile-sheet-overlay:not(.hidden)');
-                const el = overlays[overlays.length - 1];
-                el.querySelector('.mobile-sheet')?.classList.remove('open');
-                setTimeout(() => el.classList.add('hidden'), 300);
+            [OPEN_SHEET_OVERLAY, () => {
+                const overlays = document.querySelectorAll(OPEN_SHEET_OVERLAY);
+                slideSheetClosed(overlays[overlays.length - 1]);
             }],
             ['#tagFilterPopup:not(.hidden)', el => el.classList.add('hidden')],
             ['#playlistFilterPopup:not(.hidden)', el => el.classList.add('hidden')],
@@ -2541,6 +2545,18 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         return h;
     }
 
+    // A sliding-down sheet is closed already (see OPEN_SHEET_OVERLAY).
+    function slideSheetClosed(overlay) {
+        if (!overlay) return;
+        overlay.querySelector('.mobile-sheet')?.classList.remove('open');
+        overlay.classList.add('cl-sheet-closing');
+        clearTimeout(overlay._clHideTimer);
+        overlay._clHideTimer = setTimeout(() => {
+            overlay.classList.add('hidden');
+            overlay.classList.remove('cl-sheet-closing');
+        }, SHEET_SLIDE_MS);
+    }
+
     function createBottomSheet() {
         const overlay = document.createElement('div');
         overlay.className = 'mobile-sheet-overlay hidden';
@@ -2554,10 +2570,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         overlay.appendChild(backdrop);
         overlay.appendChild(sheet);
 
-        function close() {
-            sheet.classList.remove('open');
-            setTimeout(() => overlay.classList.add('hidden'), 300);
-        }
+        const close = () => slideSheetClosed(overlay);
 
         backdrop.addEventListener('click', close);
         overlay._closeFn = close;   // drag-to-dismiss routes through the canonical close
@@ -2566,7 +2579,9 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
     }
 
     function openSheet(overlay, sheet) {
-        overlay.classList.remove('hidden');
+        // opened again while it was still sliding down: that slide's hide must not land on it
+        clearTimeout(overlay._clHideTimer);
+        overlay.classList.remove('hidden', 'cl-sheet-closing');
         // lift the sheet above whatever's currently on top (eg. the AI Studio pool selector opens over the 10001 studio overlay) so it isnt buried at the 1200 sheet layer
         let topZ = 0;
         document.querySelectorAll('.cl-modal.visible, .modal-glass:not(.hidden), .ai-studio-overlay:not(.hidden), .creator-modal-glass:not(.hidden), .confirm-modal:not(.hidden), .cl-confirm-overlay:not(.hidden), .mobile-sheet-overlay:not(.hidden)').forEach(el => {
@@ -3486,7 +3501,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 document.querySelector('.mobile-avatar-viewer') ||
                 document.querySelector('.browse-avatar-viewer') ||
                 document.querySelector('.mobile-search-overlay:not(.hidden)') ||
-                document.querySelector('.mobile-sheet-overlay:not(.hidden)') ||
+                document.querySelector('.mobile-sheet-overlay:not(.hidden):not(.cl-sheet-closing)') ||
                 document.querySelector('.tag-editor-sheet:not(.hidden)') ||
                 document.querySelector('#tagFilterPopup:not(.hidden)') ||
                 document.querySelector('.custom-select-menu:not(.hidden)') ||
