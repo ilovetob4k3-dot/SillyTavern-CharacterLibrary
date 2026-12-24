@@ -303,3 +303,47 @@ test('wide panel: closing hides the overlay at once and keeps it drawn while it 
     await sleep(400);
     assert.equal(await page.$('#tSheet'), null);
 });
+
+// ── M7: the sheet as a dialog, for keyboard and screen-reader use ──
+
+test('wide panel: opening focuses the sheet itself (not Reset), and the sheet is a modal dialog', { skip: missing }, async () => {
+    const page = await openDesktop();
+    const r = await page.evaluate(() => {
+        const s = document.querySelector('#tSheet .fs-panel');
+        return { focused: document.activeElement === s, modal: s.getAttribute('aria-modal'), role: s.getAttribute('role') };
+    });
+    assert.deepEqual(r, { focused: true, modal: 'true', role: 'dialog' });
+});
+
+test('wide panel: Tab and Shift+Tab stay inside the sheet', { skip: missing }, async () => {
+    const page = await openDesktop();
+    const inside = () => page.evaluate(() => !!document.activeElement?.closest('#tSheet'));
+    for (let i = 0; i < 40; i++) {
+        await page.keyboard.press('Tab');
+        assert.equal(await inside(), true, `Tab ${i + 1} left the sheet`);
+    }
+    await page.keyboard.down('Shift');
+    for (let i = 0; i < 40; i++) {
+        await page.keyboard.press('Tab');
+        assert.equal(await inside(), true, `Shift+Tab ${i + 1} left the sheet`);
+    }
+    await page.keyboard.up('Shift');
+});
+
+test('wide panel: closing gives focus back to what opened the sheet', { skip: missing }, async () => {
+    const page = await newPage(chrome, { width: 1200, height: 800 });
+    await page.goto(chrome.url('/desktop.html'));
+    await page.waitForFunction('window.ready');
+    await page.evaluate(() => {
+        const b = document.createElement('button');
+        b.id = 'opener';
+        b.textContent = 'Filters';
+        document.body.prepend(b);
+        b.focus();
+        makeSheet();
+    });
+    await sleep(350);
+    await page.keyboard.press('Escape');
+    await sleep(50);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'opener');
+});

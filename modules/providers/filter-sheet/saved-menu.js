@@ -136,6 +136,9 @@ function buildMenu(view, title, anchor) {
     });
     document.body.appendChild(overlay);
     view._menu = overlay;
+    // where focus goes back to when the menu closes (the sheet's row, or the Saved button)
+    const from = document.activeElement;
+    view._menuOpener = from && from !== document.body && !overlay.contains(from) ? from : (anchor !== document.body ? anchor : null);
     if (phone) {
         box.offsetHeight; // reflow, so the slide-in animates
         requestAnimationFrame(() => box.classList.add('open'));
@@ -154,6 +157,10 @@ function buildMenu(view, title, anchor) {
 }
 
 export function closeSavedMenu(view) {
+    const hadFocus = !!view._menu?.contains(document.activeElement);
     view._menu?.remove();
     view._menu = null;
+    const back = view._menuOpener;
+    view._menuOpener = null;
+    if (hadFocus && back?.isConnected && back.offsetParent !== null && typeof back.focus === 'function') back.focus({ preventScroll: true });
 }

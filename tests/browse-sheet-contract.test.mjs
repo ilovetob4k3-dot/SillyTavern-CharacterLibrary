@@ -49,7 +49,8 @@ test('top area holds the saved row, the default line and the result line', () =>
     for (const part of ['id="stubSheetTop"', 'fs-saved-new', 'Everything, newest first', 'id="stubResultLine"', 'id="stubSheetPill"', 'Search Stub']) {
         assert.ok(html.includes(part), part);
     }
-    assert.equal(view.renderSavedSearchesControl(), '');
+    // the old Saved dropdown is gone; the sheet's top area is the only saved-search UI
+    assert.equal(view.renderSavedSearchesControl, undefined);
 });
 
 test('tapping a saved search runs it, tapping it again turns it off', () => {

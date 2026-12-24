@@ -244,8 +244,11 @@ export class FilterSheet {
         });
         if (topZ >= 1200) overlay.style.zIndex = String(topZ + 1);
         overlay.classList.remove('hidden');
-        // Focus goes into the sheet, so the keyboard (and Escape) works there; there is no focus trap.
-        (sheet.querySelector(FOCUSABLE) || sheet).focus({ preventScroll: true });
+        // Focus goes to the sheet itself (not its first button), so the keyboard and Escape work there
+        // and Tab starts at the top; Tab stays inside (see _build). Closing gives focus back to the opener.
+        const opener = document.activeElement;
+        els.opener = opener && opener !== document.body && !overlay.contains(opener) ? opener : null;
+        sheet.focus({ preventScroll: true });
         // Escape also works once focus has left the sheet (a click on the page behind a re-render)
         document.addEventListener('keydown', els.onPageKey);
         sheet.offsetHeight; // reflow, so the slide-in animates
@@ -272,7 +275,12 @@ export class FilterSheet {
         this._countToken++;
         els.observer?.disconnect();
         document.removeEventListener('keydown', els.onPageKey);
-        if (els.overlay.contains(document.activeElement)) document.activeElement.blur();
+        if (els.overlay.contains(document.activeElement)) {
+            document.activeElement.blur();
+            // back to what opened the sheet, if it is still on the page and can take focus
+            const back = els.opener;
+            if (back?.isConnected && back.offsetParent !== null && typeof back.focus === 'function') back.focus({ preventScroll: true });
+        }
         els.sheet.classList.remove('open');
         // hidden at once, so CL's Back stack no longer counts the sheet as open; CSS keeps it drawn
         // while it slides out
@@ -344,6 +352,7 @@ export class FilterSheet {
         const backdrop = make('div', phone ? 'mobile-sheet-backdrop' : 'fs-backdrop', overlay);
         const sheet = make('div', phone ? 'mobile-sheet fs-sheet' : 'fs-panel', overlay);
         sheet.setAttribute('role', 'dialog');
+        sheet.setAttribute('aria-modal', 'true');
         sheet.setAttribute('tabindex', '-1'); // a click on blank space or a label keeps focus in the sheet
         sheet.setAttribute('aria-label', title);
         if (phone) make('div', 'mobile-sheet-handle', sheet);
@@ -371,6 +380,17 @@ export class FilterSheet {
             this.close(true);
         };
         overlay.addEventListener('keydown', onEscape);
+        // Tab and Shift+Tab go round the sheet's own controls, never into the page behind it
+        overlay.addEventListener('keydown', (e) => {
+            if (e.key !== 'Tab' || e.defaultPrevented) return;
+            const all = [...sheet.querySelectorAll(FOCUSABLE)].filter(el => el.offsetParent !== null || el === document.activeElement);
+            if (!all.length) { e.preventDefault(); sheet.focus({ preventScroll: true }); return; }
+            const first = all[0];
+            const last = all[all.length - 1];
+            const at = document.activeElement;
+            if (e.shiftKey && (at === first || at === sheet || !sheet.contains(at))) { e.preventDefault(); last.focus(); }
+            else if (!e.shiftKey && (at === last || !sheet.contains(at))) { e.preventDefault(); first.focus(); }
+        });
         // Focus on the page itself: only while nothing else is open above the sheet (the saved-search menu)
         const onPageKey = (e) => { if (isEscape(e) && isTopmost(overlay)) onEscape(e); };
         this._wire(body);
