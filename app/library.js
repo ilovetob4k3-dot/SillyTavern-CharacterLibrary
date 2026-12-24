@@ -1757,15 +1757,16 @@ async function _fetchBundledClHelperVersion() {
 /**
  * What to tell someone without cl-helper inside the Jiuguan CL app, which has no terminal for the
  * install script but copies cl-helper itself. Null anywhere else (a browser, the upstream app).
- * @param {string} userAgent - the app adds "TavernDroid/<version>" and its CL builds end it in -cl
+ * @param {string} userAgent - the app adds "TavernDroid/<version>"; a CL build's version has -cl after the number
  * @returns {string|null}
  */
 function clHelperAppInstallHint(userAgent) {
     // The first app build with App settings > Install cl-helper.
     const CL_APP_INSTALLS_HELPER_FROM = '1.0.26122406';
-    const version = /\bTavernDroid\/(\S+)/.exec(String(userAgent || ''))?.[1];
-    if (!version || !version.endsWith('-cl')) return null;
-    if (compareVersions(version.replace(/-cl$/, ''), CL_APP_INSTALLS_HELPER_FROM) >= 0) {
+    // Local builds are 1.0.<code>-cl; GitHub builds add the run: 1.0.<code>-cl.<run>[.<attempt>].
+    const version = /\bTavernDroid\/(\d+\.\d+\.\d+)-cl(?:\.\d+)*(?:\s|$)/.exec(String(userAgent || ''))?.[1];
+    if (!version) return null;
+    if (compareVersions(version, CL_APP_INSTALLS_HELPER_FROM) >= 0) {
         return 'Not installed (optional, needed for some provider auth flows). In this app: SillyTavern\'s menu → 酒馆 App 设置 → Install cl-helper (under 高级). It copies cl-helper from Character Library and restarts SillyTavern.';
     }
     return `Not installed (optional, needed for some provider auth flows). Update the Jiuguan CL app: from version ${CL_APP_INSTALLS_HELPER_FROM} it installs cl-helper for you (酒馆 App 设置 → Install cl-helper).`;

@@ -132,6 +132,13 @@ test('an older Jiuguan CL app without the button is told to update the app', () 
     assert.match(hint, /1\.0\.26122406/);
 });
 
+test('an app built on GitHub (version 1.0.<code>-cl.<run>) is the CL app too', () => {
+    const { ctx } = missingFns('');
+    assert.match(ctx.clHelperAppInstallHint(`${UA} TavernDroid/1.0.26122409-cl.7 Jiuguan`), /Install cl-helper \(under/);
+    assert.match(ctx.clHelperAppInstallHint(`${UA} TavernDroid/1.0.26122410-cl.8.2 Jiuguan`), /Install cl-helper \(under/);
+    assert.match(ctx.clHelperAppInstallHint(`${UA} TavernDroid/1.0.26122300-cl.5 Jiuguan`), /Update the Jiuguan CL app/);
+});
+
 test('a browser, or the upstream Jiuguan app, keeps the setup guide', async () => {
     for (const ua of [UA, `${UA} TavernDroid/1.0.26112018 Jiuguan`]) {
         const { ctx, els } = missingFns(ua);
