@@ -101,3 +101,43 @@ test('an older helper without the plan route: its own short list, and a note tha
     const notes = shown().content.filter(c => c.type === 'note').map(c => c.text).join(' ');
     assert.match(notes, /Update once more/);
 });
+
+// On a phone there is no terminal for the install script; the Jiuguan CL app copies cl-helper itself.
+function missingFns(userAgent) {
+    const { els, document } = dom();
+    for (const id of ['clHelperMissingGuide', 'clHelperMissingApp']) {
+        els[id] = { id, textContent: '', innerHTML: '', classList: classList(id === 'clHelperMissingApp' ? ['cl-hidden'] : []) };
+    }
+    const ctx = loadFunctions(LIBRARY, ['refreshClHelperUpdateBanner', 'clHelperAppInstallHint', 'compareVersions'], {
+        document, debugLog() {}, _fetchBundledClHelperVersion: async () => '1.15.0', navigator: { userAgent },
+    }, STATE);
+    return { ctx, els };
+}
+const UA = 'Mozilla/5.0 (Linux; Android 16; SM-S936B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0 Mobile Safari/537.36';
+
+test('in the Jiuguan CL app, a missing cl-helper points to the app\'s Install cl-helper', async () => {
+    const { ctx, els } = missingFns(`${UA} TavernDroid/1.0.26122409-cl Jiuguan`);
+    await ctx.refreshClHelperUpdateBanner(false, null, false, true, null);
+    assert.equal(els.clHelperStatusMissing.classList.contains('cl-hidden'), false);
+    assert.equal(els.clHelperMissingGuide.classList.contains('cl-hidden'), true);
+    assert.equal(els.clHelperMissingApp.classList.contains('cl-hidden'), false);
+    assert.match(els.clHelperMissingApp.textContent, /酒馆 App 设置/);
+    assert.match(els.clHelperMissingApp.textContent, /Install cl-helper/);
+});
+
+test('an older Jiuguan CL app without the button is told to update the app', () => {
+    const { ctx } = missingFns('');
+    const hint = ctx.clHelperAppInstallHint(`${UA} TavernDroid/1.0.26122405-cl Jiuguan`);
+    assert.match(hint, /Update the Jiuguan CL app/);
+    assert.match(hint, /1\.0\.26122406/);
+});
+
+test('a browser, or the upstream Jiuguan app, keeps the setup guide', async () => {
+    for (const ua of [UA, `${UA} TavernDroid/1.0.26112018 Jiuguan`]) {
+        const { ctx, els } = missingFns(ua);
+        assert.equal(ctx.clHelperAppInstallHint(ua), null);
+        await ctx.refreshClHelperUpdateBanner(false, null, false, true, null);
+        assert.equal(els.clHelperMissingGuide.classList.contains('cl-hidden'), false);
+        assert.equal(els.clHelperMissingApp.classList.contains('cl-hidden'), true);
+    }
+});

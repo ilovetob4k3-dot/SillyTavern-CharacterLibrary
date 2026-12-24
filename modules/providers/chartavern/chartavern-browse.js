@@ -1766,7 +1766,7 @@ class ChartavernBrowseView extends BrowseView {
                         </span>
                         <span id="ctPluginStatusMissing" style="display:none;">
                             <i class="fa-solid fa-plug-circle-xmark" style="color: var(--cl-warning-bright-darker);"></i>
-                            cl-helper plugin not found — see <a href="https://github.com/Sillyanonymous/SillyTavern-CharacterLibrary#cl-helper-plugin-not-detected" target="_blank" style="color: var(--accent);">setup instructions</a>
+                            cl-helper plugin not found — see <a href="https://github.com/ilovetob4k3-dot/SillyTavern-CharacterLibrary#cl-helper-plugin-not-detected" target="_blank" style="color: var(--accent);">setup instructions</a>
                         </span>
                     </div>
 
