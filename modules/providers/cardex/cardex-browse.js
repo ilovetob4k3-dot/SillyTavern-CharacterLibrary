@@ -13,7 +13,7 @@ import {
     searchCardex, fetchCardexCard, cardexCardPageUrl, cardexSearchPageUrl, CARDEX_LOREBOOK_REFUSAL,
 } from './cardex-api.js';
 import { normalizeCardexState, countCardexFilters } from './cardex-filters.js';
-import { cardexSheetSpec, rememberAuthorNames, onCardexSheetOpen, cardexCountFor, cardexKnownCount } from './cardex-sheet.js';
+import { cardexSheetSpec, rememberAuthorNames, onCardexSheetOpen, cardexCountFor, cardexKnownCount, cardexBrowsableCount, forgetCardexCount } from './cardex-sheet.js';
 
 const PROVIDER_ID = 'cardexzip';
 const SETTING_LAST = 'cardexLastSearch';
@@ -59,6 +59,7 @@ let cdxPage = 1;             // the last page whose rows are in cdxRows
 let cdxRowsKey = null;       // the normalised search cdxRows belong to
 let cdxFirstPagePending = false; // a page-1 load started and has not landed (or was cut off)
 let cdxHasMore = true;
+let cdxAllHidden = false;     // page 1 came back, but CL's own filters hid every card
 let cdxIsLoading = false;
 let cdxLoadToken = 0;
 let cdxCountToken = 0;
@@ -117,11 +118,30 @@ function syncToolbar() {
     if (a) a.href = cardexSearchPageUrl(cdxSearch);
 }
 
+/** The filters CL applies itself after cardex answers, by name (empty when none is on). */
+function clientFilterNames(search = cdxSearch) {
+    const names = [];
+    if (search.hideOwned) names.push('Hide owned');
+    if (search.hidePossible) names.push('Hide possible matches');
+    if ((getProviderExcludeTags(PROVIDER_ID) || []).length) names.push('your excluded tags');
+    return names;
+}
+
+/**
+ * "N cards" for the search in force. cardex counts before CL's own filters, so with any of them on
+ * the line says the count is cardex's; and when cardex pages through fewer cards than it counts,
+ * it says how many can be browsed.
+ */
 function resultLineText(text) {
     if (!text) return '';
-    const cards = text === '0' ? 'No cards' : `${text} card${text === '1' ? '' : 's'}`;
+    const hiding = text !== '0' && clientFilterNames().length > 0;
+    const cards = text === '0' ? 'No cards' : `${text} card${text === '1' ? '' : 's'}${hiding ? ' on cardex' : ''}`;
+    const parts = [cards];
+    if (hiding) parts.push('your filters hide some here');
+    const browsable = view ? cardexBrowsableCount(view, cdxSearch) : null;
+    if (browsable != null) parts.push(`the first ${Number(browsable).toLocaleString('en-US')} can be browsed`);
     const saved = view?._activeSaved && !view._isEdited?.() ? ` · from “${view._activeSaved}”` : '';
-    return cards + saved;
+    return parts.join(' · ') + saved;
 }
 
 /** "N cards" for the search in force, from cardex's count (cached when the sheet already asked). */
@@ -239,7 +259,7 @@ function renderGrid(rows, append = false) {
     grid.insertAdjacentHTML('beforeend', rows.slice(cdxGridRenderedCount).map(createCardexCard).join(''));
     cdxGridRenderedCount = rows.length;
     cardexBrowseView.observeImages(grid);
-    cardexBrowseView.updateLoadMoreVisibility('cdxLoadMore', cdxHasMore, cdxRows.length > 0);
+    cardexBrowseView.updateLoadMoreVisibility('cdxLoadMore', cdxHasMore, cdxRows.length > 0 || cdxAllHidden);
 }
 
 // Settings > Online exclude tags and the Library checkboxes, on the client
@@ -299,8 +319,12 @@ async function loadCharacters(append = false) {
     }
 
     try {
-        let { rows, hasMore, unknownTags } = await searchCardex(search, page);
+        let { rows, hasMore, unknownTags, author } = await searchCardex(search, page);
         if (dropped()) return;
+        if (author && rememberAuthorNames(view, [{ authorSource: author.id.split('/')[0], authorHandle: author.id.slice(author.id.indexOf('/') + 1), author: author.name }], search.authors)) {
+            cardexBrowseView.refreshSheetTop();
+        }
+        let fetched = rows.length;   // before CL's own filters
 
         const filtering = search.hideOwned || search.hidePossible || (getProviderExcludeTags(PROVIDER_ID) || []).length > 0;
         // a chosen author's chip shows the name once a card of theirs is seen
@@ -317,6 +341,7 @@ async function loadCharacters(append = false) {
             if (dropped()) return;
             if (!more) break;
             page++;
+            fetched += more.rows.length;
             rememberAuthorNames(view, more.rows);
             rows = rows.concat(unseenRows(passesClientFilters(more.rows, search), seen));
             hasMore = more.hasMore;
@@ -333,9 +358,20 @@ async function loadCharacters(append = false) {
         cdxRowsKey = searchKey(search);
         if (!append) cdxFirstPagePending = false;
         cdxHasMore = hasMore;
+        // cards came back but CL's own filters hid them all: Load more still looks further
+        if (!append) cdxAllHidden = cdxRows.length === 0 && fetched > 0;
         renderGrid(cdxRows, append);
 
-        if (!append && cdxRows.length === 0 && grid) {
+        if (!append && cdxAllHidden && grid) {
+            const by = clientFilterNames(search).join(', ').replace(/, ([^,]*)$/, ' and $1');
+            grid.innerHTML = `
+                <div style="grid-column: 1 / -1; padding: 40px; text-align: center; color: var(--text-muted);">
+                    <i class="fa-solid fa-eye-slash" style="font-size: 2rem; opacity: 0.5;"></i>
+                    <p style="margin-top: 12px; font-weight: 600;">Every card cardex sent so far is hidden by ${escapeHtml(by)}</p>
+                    <p style="margin-top: 8px; font-size: 0.9em;">${hasMore ? 'Load more looks further down the list.' : 'There are no more cards for this search.'}</p>
+                </div>
+            `;
+        } else if (!append && cdxRows.length === 0 && grid) {
             grid.innerHTML = `
                 <div style="grid-column: 1 / -1; padding: 40px; text-align: center; color: var(--text-muted);">
                     <i class="fa-solid fa-ghost" style="font-size: 2rem; opacity: 0.5;"></i>
@@ -412,6 +448,13 @@ function fillTextSection(sectionId, bodyId, text, { secure = false, name = '' } 
 
 function fillDetail(detail) {
     fillStats(detail);
+    // a preview opened from the library knows the creator only once the card page names the account
+    if (hasAuthorAccount(detail)) {
+        const creator = document.getElementById('cdxCharCreator');
+        creator?.classList.remove('cdx-creator-off');
+        const src = document.getElementById('cdxCharCreatorSource');
+        if (src && !src.textContent) src.textContent = ` on ${sourceLabel(detail.authorSource)}`;
+    }
     fillTextSection('cdxCharNotesSection', 'cdxCharNotes', detail.creatorNotes || detail.tagline, { secure: true, name: detail.name || 'Unnamed' });
     fillTextSection('cdxCharDescSection', 'cdxCharDesc', detail.description);
     fillTextSection('cdxCharGreetingSection', 'cdxCharGreeting', detail.firstMes);
@@ -701,7 +744,11 @@ function initCardexView() {
         runTypedSearch();
     });
     on('cdxLoadMoreBtn', 'click', () => cardexBrowseView.loadMore());
-    on('cdxRefreshBtn', 'click', () => loadCharacters(false));
+    on('cdxRefreshBtn', 'click', () => {
+        forgetCardexCount(view, cdxSearch);
+        loadCharacters(false);
+        refreshResultLine();
+    });
     on('cdxFiltersBtn', 'click', (e) => {
         e.stopPropagation();
         CoreAPI.closeAllTopbarDropdowns?.();
@@ -722,7 +769,10 @@ function initCardexView() {
         });
         on('cdxCharCreator', 'click', (e) => {
             e.preventDefault();
-            const row = cdxSelected;
+            // the card page names the account when the row (from the library) did not
+            const row = !hasAuthorAccount(cdxSelected) && hasAuthorAccount(cdxDetail)
+                ? { ...cdxSelected, author: cdxSelected?.author || cdxDetail.author, authorSource: cdxDetail.authorSource, authorHandle: cdxDetail.authorHandle }
+                : cdxSelected;
             if (!row) return;
             if (!hasAuthorAccount(row)) {
                 showToast(`cardex gives no account for ${row.author || 'this author'}, so their other cards can't be listed here`, 'info');

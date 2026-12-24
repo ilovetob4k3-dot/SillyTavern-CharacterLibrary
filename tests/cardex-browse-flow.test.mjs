@@ -30,7 +30,7 @@ function makeEl(id) {
 const IDS = [
     'cdxGrid', 'cdxLoadMore', 'cdxLoadMoreBtn', 'cdxNotice', 'cdxSearchInput', 'cdxClearSearchBtn', 'cardexzipResultLine',
     'cdxCharModal', 'cdxImportBtn', 'cdxCharAvatar', 'cdxCharName', 'cdxCharCreator', 'cdxCharCreatorSource', 'cdxOpenInBrowserBtn',
-    'cdxCharPopularity', 'cdxCharTokens', 'cdxCharDate', 'cdxCharTags', 'cdxCharVersions', 'cdxCharCharxNote', 'cdxCharOrigins', 'cdxCharClose',
+    'cdxCharPopularity', 'cdxCharTokens', 'cdxCharDate', 'cdxCharTags', 'cdxCharVersions', 'cdxCharCharxNote', 'cdxCharOrigins', 'cdxCharClose', 'cdxRefreshBtn',
 ];
 for (const id of IDS) env.elements.set(id, makeEl(id));
 const $ = (id) => env.elements.get(id);
@@ -384,4 +384,76 @@ test('the card preview is registered with CL\'s overlays, so Back and Escape clo
     assert.equal($('cdxCharModal').classList.contains('hidden'), false);
     reg[0].close($('cdxCharModal'));
     assert.equal($('cdxCharModal').classList.contains('hidden'), true);
+});
+
+// ── M1: the result line and the grid say what they can show ──
+
+const lineText = () => $('cardexzipResultLine').textContent;
+
+test('M1: a count past what cardex pages through says how many can be browsed', async (t) => {
+    answering(t, { count: () => ({ total: 73909, capped: false, pages: 417, timed_out: false }), search: () => ({ items: [item('a-1')], has_more: true }) });
+    await run({ q: 'm1-browsable' });
+    await tick();
+    assert.equal(lineText(), '73,909 cards · the first 10,008 can be browsed');
+});
+
+test('M1: a count cardex stopped early reads as at least that many', async (t) => {
+    answering(t, { count: () => ({ total: 1234, capped: false, pages: 52, timed_out: true }), search: () => ({ items: [item('a-1')], has_more: true }) });
+    await run({ q: 'm1-timed-out' });
+    await tick();
+    assert.equal(lineText(), '1,234+ cards');
+});
+
+test("M1: with CL's own filters on, the line says the count is cardex's and some are hidden here", async (t) => {
+    excludeTags = ['gore'];
+    t.after(() => { excludeTags = []; });
+    answering(t, { count: () => ({ total: 500, capped: false, pages: 21, timed_out: false }), search: () => ({ items: [item('a-1')], has_more: false }) });
+    await run({ q: 'm1-hidden' });
+    await tick();
+    assert.equal(lineText(), '500 cards on cardex · your filters hide some here');
+});
+
+test("M1: when CL's filters hide every card loaded so far, the grid says so and Load more still looks further", async (t) => {
+    excludeTags = ['gore'];
+    const scrolling = view.isInfiniteScrollEnabled;
+    view.isInfiniteScrollEnabled = () => false;   // the Load more button (infinite scroll loads by itself)
+    t.after(() => { excludeTags = []; view.isInfiniteScrollEnabled = scrolling; });
+    answering(t, {
+        count: () => ({ total: 100, capped: false, pages: 5, timed_out: false }),
+        search: paging({ '': [page('x-a'), page('x-b'), page('x-c'), ['k-1', 'k-2']] }),
+    });
+    await run({ q: 'm1-all-hidden' });
+    assert.deepEqual(painted(), []);
+    assert.match($('cdxGrid').innerHTML, /hidden by your excluded tags/);
+    assert.doesNotMatch($('cdxGrid').innerHTML, /No matches on cardex/);
+    assert.equal($('cdxLoadMore').style.display, 'flex');
+    view.loadMore();
+    await tick();
+    assert.deepEqual(painted(), ['k-1', 'k-2']);
+});
+
+test('M1: Refresh asks cardex for the count again', async (t) => {
+    let total = 10;
+    answering(t, { count: () => ({ total, capped: false, pages: 100, timed_out: false }), search: () => ({ items: [item('a-1')], has_more: false }) });
+    await run({ q: 'm1-refresh' });
+    await tick();
+    assert.equal(lineText(), '10 cards');
+    total = 20;   // cardex took in more cards meanwhile
+    await fire('cdxRefreshBtn');
+    await tick();
+    assert.equal(lineText(), '20 cards');
+});
+
+test('M7: a preview opened without the creator account (from the library) filters by it once the card page names it', async (t) => {
+    answering(t, {
+        card: (slug) => ({ ...detailOf(slug), creator: { kind: 'account', name: 'Maker Name', source: 'chub', path: '/u/chub/maker' } }),
+        search: () => ({ items: [], has_more: false }),
+    });
+    window.openCardexCharPreview({ slug: 'lib-card-1', name: 'Lib card', author: 'Maker Name' });
+    await tick();
+    assert.equal($('cdxCharCreator').classList.contains('cdx-creator-off'), false, 'the creator is not tappable');
+    requests.length = 0;
+    await fire('cdxCharCreator');
+    await tick();
+    assert.ok(searches().some(u => u.includes('author=chub/maker')), searches().join(' '));
 });

@@ -1,7 +1,17 @@
 # SillyTavern Character Library
 
 
-**FORK TO ADD CARDEX SOURCE**
+## About this fork
+
+This fork adds a few things to Character Library. Everything else below is upstream's README.
+
+- **cardex.zip as a source** (Online → cardex). You can browse, search and filter cardex's index of cards from many sites, preview cards and import them, and saved searches work there too. Cards and their pictures are downloaded from cardex.zip only.
+  - A RisuAI charx card, or a card cardex keeps only as JSON, gets its picture through SillyTavern's CORS proxy, so turn on `enableCorsProxy` in `config.yaml` for those.
+  - The result line shows cardex's own count. With Hide owned, Hide possible matches or excluded tags on, some of those cards are hidden here, and the line says so. cardex serves at most about 10,000 cards (417 pages) of any one search, and the line says that too when a search has more.
+- **Saucepan capture.** For a companion whose creator allows custom providers, this reads the definition and the lore Saucepan retrieves. It needs your own small capture endpoint, the Cloudflare Worker in [`extras/cl-capture`](extras/cl-capture/README.md).
+- **JanitorAI closed lorebooks.** Lore a card keeps closed is captured from the prompt JanitorAI builds. It can then be rebuilt into keyed entries with your LLM connection.
+- **The Jiuguan CL Android app.** Character Library and cl-helper on a phone, with JanitorAI going through the app's own browser.
+- **cl-helper on a server with several accounts.** cl-helper keeps one set of site sign-ins, and one JanitorAI browser, for the whole SillyTavern server. So on a server with user accounts on, only an admin account can use them. With accounts off, as on a one-person setup, nothing changes.
 
 > **Development on this extension is paused** until the standalone version, **Project Σ**, is released.
 >

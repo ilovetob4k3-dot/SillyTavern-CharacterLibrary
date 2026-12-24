@@ -4,7 +4,7 @@
 import CoreAPI from '../../core-api.js';
 import {
     CARDEX_SORTS, CARDEX_SOURCES, CARDEX_KINDS, CARDEX_NSFW, cardexTagSlug,
-    fetchCardexTags, fetchCardexAuthors, fetchCardexCount,
+    fetchCardexTags, fetchCardexAuthors, fetchCardexCount, CARDEX_PAGE_SIZE,
 } from './cardex-api.js';
 import { normalizeCardexState, cardexChips, cardexTagName, cardexChosenSlug, reduceCardex } from './cardex-filters.js';
 import { tagPlace, orTargets } from '../filter-sheet/tag-groups.js';
@@ -130,6 +130,7 @@ function storeOf(view) {
             names: new Map(), // author id -> { name, site }, for chips whose author is not among the rows
             tagNames: new Map(), // tag slug -> cardex's label ("\uFE0F-elf" -> "elf"), for chips and or-with targets
             counts: new Map(), // normalised state -> count text
+            browsable: new Map(), // normalised state -> how many cards cardex pages through, when fewer than it counts
             count: { token: 0, timer: null, cancel: null },
         };
         stores.set(view, L);
@@ -333,10 +334,18 @@ function lookups(view, state) {
     };
 }
 
-/** "1,234", or "100,000+" when cardex stopped counting; '' when it gave no number. */
-function countLabel({ total, capped }) {
+/** "1,234", or "1,234+" when cardex stopped counting (its cap, or out of time); '' when it gave no number. */
+function countLabel({ total, capped, timedOut }) {
     if (total == null) return '';
-    return `${number(total)}${capped ? '+' : ''}`;
+    return `${number(total)}${capped || timedOut ? '+' : ''}`;
+}
+
+function rememberCount(L, key, res) {
+    L.counts.set(key, countLabel(res));
+    const browsable = Number.isFinite(res.pages) ? res.pages * CARDEX_PAGE_SIZE : null;
+    if (browsable != null && res.total != null && res.total > browsable) L.browsable.set(key, browsable);
+    else L.browsable.delete(key);
+    for (const m of [L.counts, L.browsable]) if (m.size > COUNT_CACHE) m.delete(m.keys().next().value);
 }
 
 /** The count for one search, from the cache or from cardex (cached once it lands). */
@@ -345,16 +354,27 @@ export function cardexCountFor(view, state) {
     const key = stateKey(state);
     if (L.counts.has(key)) return Promise.resolve(L.counts.get(key));
     return fetchCardexCount(normalize(state)).then((res) => {
-        const text = countLabel(res);
-        L.counts.set(key, text);
-        if (L.counts.size > COUNT_CACHE) L.counts.delete(L.counts.keys().next().value);
-        return text;
+        rememberCount(L, key, res);
+        return L.counts.get(key);
     });
 }
 
 /** The known count for a search, without asking cardex; undefined when not known. */
 export function cardexKnownCount(view, state) {
     return storeOf(view).counts.get(stateKey(state));
+}
+
+/** How many of a search's cards cardex pages through, when that is fewer than it counts; else null. */
+export function cardexBrowsableCount(view, state) {
+    return storeOf(view).browsable.get(stateKey(state)) ?? null;
+}
+
+/** Forgets a search's count, so the next ask goes to cardex (Refresh). */
+export function forgetCardexCount(view, state) {
+    const L = storeOf(view);
+    const key = stateKey(state);
+    L.counts.delete(key);
+    L.browsable.delete(key);
 }
 
 /**
