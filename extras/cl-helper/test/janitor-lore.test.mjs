@@ -203,6 +203,18 @@ test('restoreMacros finds names in scripts without word breaks (re-review Minor 
     assert.equal(L.restoreMacros('Mira smiles. Annual.', { charNames: ['Mira'] }), '{{char}} smiles. Annual.');
 });
 
+test('two-character names in scripts without spaces become {{char}}; two-letter Latin names stay', () => {
+    assert.equal(L.restoreMacros('美咲は笑った。美咲の家。', { charNames: ['美咲'] }), '{{char}}は笑った。{{char}}の家。');
+    assert.equal(L.restoreMacros('민수는 웃었다.', { charNames: ['민수'] }), '{{char}}는 웃었다.');
+    assert.equal(L.restoreMacros('小雪が来た。', { charNames: ['小雪'] }), '{{char}}が来た。');
+    // A two-letter Latin name could be a common word ("An", "Al"), so it is still left alone.
+    assert.equal(L.restoreMacros('An apple. An is here.', { charNames: ['An'] }), 'An apple. An is here.');
+    // A mixed name (one Latin letter, one Han) is not an unspaced name.
+    assert.equal(L.restoreMacros('A美 smiles.', { charNames: ['A美'] }), 'A美 smiles.');
+    // A single character is never replaced.
+    assert.equal(L.restoreMacros('雪が降る。', { charNames: ['雪'] }), '雪が降る。');
+});
+
 test('catalog fields can be macro-restored like the captured ones, so card lines are never lore (re-review Minor 7)', () => {
     const meta = { name: 'Mira', personality: 'Name: Mira\nAge: 25\nMira is a tall woman who loves the sea and old songs.\nLikes: cats', scenario: '', first_message: 'Hi.' };
     const macro = (t) => L.restoreMacros(t, { charNames: ['Mira'], userName: 'ZZZZZZ' });

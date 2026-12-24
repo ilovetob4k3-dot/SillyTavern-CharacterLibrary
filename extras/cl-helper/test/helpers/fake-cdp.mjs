@@ -78,6 +78,7 @@ export function fakeJanitor({ detail, promptFor = () => null } = {}) {
         }
         if (p === '/hampter/profiles/mine' && method === 'GET') return { status: 200, data: { ...site.profile } };
         if (p === '/hampter/profiles/mine' && method === 'PATCH') { Object.assign(site.profile, body); return { status: 200, data: { ...site.profile } }; }
+        if (p === '/hampter/personas' && method === 'GET') return { status: 200, data: [...site.personas].map(([id, name]) => ({ id, name })) };
         if (p === '/hampter/personas' && method === 'POST') { const id = `persona-${site.nextId++}`; site.personas.set(id, body.name); return { status: 200, data: { id } }; }
         if (p.startsWith('/hampter/personas/') && method === 'DELETE') return { status: site.personas.delete(p.split('/').pop()) ? 204 : 404, data: null };
         if (p === '/hampter/chats' && method === 'POST') { const id = site.nextId++; site.chats.set(String(id), body); return { status: 200, data: { id } }; }

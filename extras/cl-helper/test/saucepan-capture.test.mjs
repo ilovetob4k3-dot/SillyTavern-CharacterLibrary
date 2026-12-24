@@ -2,6 +2,7 @@
 // chat must never outlive the run unnoticed (audit I4), and a capture must not block JanitorAI (M9).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { call, copyPlugin, loadPluginFrom, tempDir } from './helpers/plugin-harness.mjs';
@@ -15,12 +16,15 @@ const PREFIX = 'Character Library capture (temporary)';
 let sp;
 function freshSaucepan() {
     sp = {
-        configs: [], chats: new Set(), log: [], nextId: 1, createdNames: [],
+        configs: [], chats: new Set(), log: [], nextId: 1, createdNames: [], createdKeys: [],
+        oldWorker: false,        // a Worker from before per-run keys: /v1/models refuses them
         createAnswer: null,      // (body) => response JSON for the provider create
         failChatDelete: false,
         hideFromList: false,
         generateGate: null,      // a promise generate waits on
         captures: new Map(),     // captureId -> [{ body }]
+        chatDeleteGate: null,    // a promise chat deletes wait on
+        listGateOnce: null,      // a promise the next provider listing waits on
     };
 }
 freshSaucepan();
@@ -36,10 +40,14 @@ globalThis.fetch = async (url, opts = {}) => {
     if (u.host === 'saucepan.ai') {
         sp.log.push(`${method} ${u.pathname}${body?.config_id ? ' ' + body.config_id : ''}${body?.chat_id && method === 'DELETE' ? ' ' + body.chat_id : ''}`);
         if (u.pathname.startsWith('/api/v2/companions/')) return ok({ companion: { name: 'Aria', external_model_policy: 'custom_and_vetted', starting_scenarios: [] } });
+        if (u.pathname === '/api/v1/openai_provider/config' && method === 'GET' && sp.listGateOnce) {
+            const gate = sp.listGateOnce; sp.listGateOnce = null; await gate;
+        }
         if (u.pathname === '/api/v1/openai_provider/config' && method === 'GET') return ok(sp.hideFromList ? [] : sp.configs.map(c => ({ ...c })));
         if (u.pathname === '/api/v1/openai_provider/config' && method === 'POST') {
             const c = { config_id: `cfg${sp.nextId++}`, config_name: body.config_name, api_key: body.api_key };
             sp.createdNames.push(body.config_name);
+            sp.createdKeys.push(body.api_key);
             sp.configs.push(c);
             return ok(sp.createAnswer ? sp.createAnswer(c) : { config_id: c.config_id });
         }
@@ -51,6 +59,7 @@ globalThis.fetch = async (url, opts = {}) => {
         }
         if (u.pathname === '/api/v1/core/create-chat') { const id = `chat${sp.nextId++}`; sp.chats.add(id); return ok({ chat_id: id }); }
         if (u.pathname === '/api/v1/chat' && method === 'DELETE') {
+            if (sp.chatDeleteGate) await sp.chatDeleteGate;
             if (sp.failChatDelete) return ok({ detail: 'server error' }, 500);
             if (!sp.chats.delete(body.chat_id)) return ok({ detail: 'not found' }, 404);
             return ok({ ok: true });
@@ -67,6 +76,12 @@ globalThis.fetch = async (url, opts = {}) => {
         return ok({ detail: `unfaked ${u.pathname}` }, 500);
     }
     if (u.host === 'cap.example') {
+        if (u.pathname === '/v1/models') {
+            sp.log.push('worker GET /v1/models');
+            const [given, id] = String(opts.headers?.Authorization || '').replace(/^Bearer /, '').split('.');
+            const good = sp.oldWorker ? given === 'capturekey1' : given === createHmac('sha256', 'capturekey1').update(id || '').digest('base64url');
+            return ok(good ? { object: 'list', data: [] } : { error: { message: 'Invalid API key' } }, good ? 200 : 401);
+        }
         const id = u.pathname.split('/').pop();
         if (method === 'DELETE') { sp.log.push(`worker DELETE ${id}`); sp.captures.delete(id); return ok({}); }
         return ok({ captures: sp.captures.get(id) || [] });
@@ -96,16 +111,51 @@ test('each run uses a provider name of its own, deleted before the route answers
     assert.notEqual(sp.createdNames[0], sp.createdNames[1]);
 });
 
-test('leftovers from an earlier run are swept at the start of a capture; the user\'s own providers are not', async () => {
+test('a temporary provider this cl-helper has no record of is swept once it is 20 minutes old; the user\'s own providers never are', async () => {
     freshSaucepan();
     sp.configs.push({ config_id: 'old1', config_name: PREFIX }, { config_id: 'old2', config_name: `${PREFIX} 1a2b3c` },
         { config_id: 'mine', config_name: 'My own provider' });
+    // It may be another device's capture in flight, so the first sight of it only notes it.
     const r = await capture();
     assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(sp.configs.map(c => c.config_id), ['old1', 'old2', 'mine']);
+    const realNow = Date.now;
+    Date.now = () => realNow() + 21 * 60 * 1000;
+    try {
+        sp.log.length = 0;
+        const later = await capture();
+        assert.equal(later.status, 200, JSON.stringify(later.body));
+    } finally { Date.now = realNow; }
     assert.deepEqual(sp.configs.map(c => c.config_id), ['mine']);
     const del = sp.log.indexOf('DELETE /api/v1/openai_provider/config old1');
     const create = sp.log.findIndex(l => l.startsWith('POST /api/v1/openai_provider/config'));
     assert.ok(del >= 0 && del < create, 'sweep runs before the new provider is made');
+});
+
+test('a sweep already running never deletes the provider of a capture that started after it (re-review Minor 6)', async () => {
+    freshSaucepan();
+    sp.failChatDelete = true;
+    await capture();                      // leaves its chat on record, so a sign-in starts a sweep
+    sp.failChatDelete = false;
+    let releaseList;
+    sp.listGateOnce = new Promise(r => { releaseList = r; });
+    let releaseGenerate;
+    sp.generateGate = new Promise(r => { releaseGenerate = r; });
+    await call(routes, 'POST /saucepan-set-token', { body: { token: 'tok' } });   // background sweep, held at its listing
+    for (let i = 0; i < 20 && sp.listGateOnce; i++) await settle();
+    sp.log.length = 0;
+    const running = capture();
+    for (let i = 0; i < 40 && !sp.log.some(l => l.startsWith('POST /api/v2/chat/generate')); i++) await settle();
+    releaseList();
+    for (let i = 0; i < 20; i++) await settle();
+    const made = sp.createdNames.at(-1);
+    const survived = sp.configs.some(c => c.config_name === made);
+    releaseGenerate();
+    sp.generateGate = null;
+    const r = await running;
+    assert.ok(survived, 'the background sweep deleted the running capture\'s provider');
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(sp.configs, []);
 });
 
 test('a create answer without an id: the provider is found by its own name and deleted', async () => {
@@ -176,4 +226,63 @@ test('a Saucepan capture in flight does not block a JanitorAI extraction (audit 
     release();
     sp.generateGate = null;
     assert.equal((await running).status, 200);
+});
+
+test('the capture endpoint must be a public internet host (audit M11)', async () => {
+    const { captureEndpointProblem } = await import('../index.js');
+    const none = async () => { throw Object.assign(new Error('not found'), { code: 'ENOTFOUND' }); };
+    for (const url of ['https://localhost/x', 'https://192.168.1.5', 'https://10.0.0.1:8443', 'https://127.0.0.1',
+        'https://[::1]/', 'https://[fd00::5]/', 'https://169.254.1.1', 'https://100.64.0.9', 'https://nas',
+        'https://printer.local', 'https://router.lan', 'https://box.home.arpa', 'https://[::ffff:192.168.0.1]']) {
+        assert.match(await captureEndpointProblem(url, none), /public|internet/i, url);
+    }
+    // A name that resolves to a private address is refused too.
+    const lan = async () => [{ address: '192.168.0.20', family: 4 }];
+    assert.match(await captureEndpointProblem('https://my-nas.example.org', lan), /public|internet/i);
+    const mixed = async () => [{ address: '104.16.1.1', family: 4 }, { address: '10.1.2.3', family: 4 }];
+    assert.match(await captureEndpointProblem('https://split.example.org', mixed), /public|internet/i);
+    // A public Worker is fine; a lookup that fails is left to the request itself.
+    const pub = async () => [{ address: '104.21.3.4', family: 4 }, { address: '2606:4700::6810:1', family: 6 }];
+    assert.equal(await captureEndpointProblem('https://cl-capture.someone.workers.dev', pub), '');
+    assert.equal(await captureEndpointProblem('https://cap.example', none), '');
+    assert.match(await captureEndpointProblem('http://cap.example', none), /https/);
+});
+
+test('a capture endpoint that redirects is not followed', async () => {
+    freshSaucepan();
+    const prev = globalThis.fetch;
+    const seen = [];
+    globalThis.fetch = async (url, opts = {}) => {
+        if (String(url).startsWith('https://cap.example/')) {
+            seen.push(opts.redirect);
+            if (opts.redirect !== 'manual') return new Response('', { status: 302, headers: { location: 'https://10.0.0.1/' } });
+            return new Response('', { status: 302, headers: { location: 'https://10.0.0.1/' } });
+        }
+        return prev(url, opts);
+    };
+    try {
+        const r = await capture();
+        assert.ok(seen.length > 0, 'the endpoint was never read');
+        assert.ok(seen.every(v => v === 'manual'), `redirect modes: ${seen.join(',')}`);
+        assert.notEqual(r.body.ok, true);
+    } finally { globalThis.fetch = prev; }
+});
+
+test('each run\'s provider gets a key for that run alone, never the capture secret', async () => {
+    freshSaucepan();
+    const r = await capture();
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const [given, id] = sp.createdKeys.at(-1).split('.');
+    assert.notEqual(given, 'capturekey1');
+    assert.equal(given, createHmac('sha256', 'capturekey1').update(id).digest('base64url'));
+    assert.ok(!JSON.stringify(sp.createdKeys).includes('capturekey1'));
+});
+
+test('a Worker from before per-run keys still gets the capture secret, so captures keep working until it is redeployed', async () => {
+    freshSaucepan();
+    sp.oldWorker = true;
+    const r = await capture();
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(sp.createdKeys.at(-1).split('.')[0], 'capturekey1');
+    assert.ok(r.body.steps.some(s => /older capture Worker/i.test(s)), r.body.steps.join(' | '));
 });

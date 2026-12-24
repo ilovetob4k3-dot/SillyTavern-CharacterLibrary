@@ -344,6 +344,43 @@ test('re-review Minor 4: a restore record older than 7 days is dropped at start'
     assert.equal(readRecord()?.accounts?.['user-9'], undefined);
 });
 
+test('a restore record that turns 7 days old while cl-helper keeps running is given up too', async () => {
+    mkdirSync(join(DATA, '_cl-helper'), { recursive: true });
+    const sixDays = Date.now() - 6 * 24 * 60 * 60 * 1000;
+    writeFileSync(RECORD, JSON.stringify({ accounts: { 'user-8': {
+        at: sixDays, account: 'user-8', characterId: CHAR, browser: null, settings: { source: 'openai', presetKey: 'selected_proxy_config_id', presetValue: null, generation: { context_length: 1 } },
+        switched: true, sentinel: 'OLD', personaId: null, preset: { name: 'x', id: 'p' }, profile: null, chatIds: [],
+    } } }));
+    const fresh = await loadPluginFrom(copyPlugin(join(tempDir(), 'cl-helper')));
+    assert.equal((await call(fresh.routes, 'GET /janitorai-managed/status')).body.pendingRestore.length, 1);
+    const realNow = Date.now;
+    Date.now = () => realNow() + 2 * 24 * 60 * 60 * 1000;
+    try {
+        const st = await call(fresh.routes, 'GET /janitorai-managed/status');
+        assert.deepEqual(st.body.pendingRestore, []);
+    } finally { Date.now = realNow; }
+    assert.equal(readRecord()?.accounts?.['user-8'], undefined);
+});
+
+test('a persona whose create was still in flight when the run died is found by its name and deleted', async () => {
+    reset();
+    mkdirSync(join(DATA, '_cl-helper'), { recursive: true });
+    site.personas.set('persona-mine', 'Me');
+    site.personas.set('persona-99', 'ZQXWVUTSRQ');
+    writeFileSync(RECORD, JSON.stringify({ accounts: { 'user-1': {
+        at: Date.now() - 60000, account: 'user-1', characterId: CHAR, browser: null,
+        settings: { source: 'openai', presetKey: 'selected_proxy_config_id', presetValue: 'user-preset', generation: { context_length: 8000 } },
+        switched: false, sentinel: 'ZQXWVUTSRQ', personaId: null, personaCreating: true, preset: null, profile: null, chatIds: [],
+    } } }));
+    const fresh = await loadPluginFrom(copyPlugin(join(tempDir(), 'cl-helper')));
+    const r = await call(fresh.routes, 'POST /janitorai-lore-capture', {
+        body: { characterId: CHAR, token: TOKEN, endpoint: browser.endpoint, jobId: 'lore_persona', trigger: { extra: 'Frostfang' } },
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual([...site.personas.entries()], [['persona-mine', 'Me']]);
+    assert.equal(readRecord()?.accounts?.['user-1'], undefined);
+});
+
 test('re-review Minor 2: /janitorai-extract takes a job id and stops on /janitorai-recover-cancel', async () => {
     reset({ promptFor: () => null });   // the "." send is never answered
     const jobId = 'ext_cancel_1';
