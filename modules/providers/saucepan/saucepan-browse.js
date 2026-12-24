@@ -1433,6 +1433,11 @@ let saucepanImportRun = null;
 // charId -> the import's controller, so an old import ending never releases a newer one's guard.
 const saucepanImportsInFlight = new Map();
 
+/** Closing the card stopped an import that had begun its work. */
+function sayImportStopped(name) {
+    showToast(`"${name || 'The companion'}" was not imported: closing its card stopped the import. Open it again and press Import to finish.`, 'info', 8000);
+}
+
 async function importSaucepanCharacter(hit, opts = {}) {
     const charId = String(getCharId(hit) || '');
     if (!charId || saucepanImportsInFlight.has(charId)) return;
@@ -1540,8 +1545,9 @@ async function importSaucepanCharacter(hit, opts = {}) {
                 showToast(`Import failed: "${charName}" was removed from your library and not replaced (${result.error || 'import failed'}).`, 'error', 12000);
                 return;
             }
-            // The reader closed the card: a cancel, not a failure to report.
-            if (result.cancelled || !stillOpen) return;
+            // The reader closed the card: a cancel, not a failure, but it is said (a phone's Back
+            // looks like it would leave the import running).
+            if (result.cancelled || !stillOpen) { sayImportStopped(charName); return; }
             throw new Error(result.error || 'Import failed');
         }
         if (stillOpen) saucepanImportRun = null;
@@ -1587,7 +1593,10 @@ async function importSaucepanCharacter(hit, opts = {}) {
             markImported: () => markCardAsImported(charId),
         });
     } catch (err) {
-        if (!live()) return;
+        if (!live()) {
+            if (started && run.signal.aborted) sayImportStopped(charName);
+            return;
+        }
         saucepanImportRun = null;
         console.error('[SaucepanBrowse] Import failed:', err);
         showToast(`Import failed: ${err.message}`, 'error');

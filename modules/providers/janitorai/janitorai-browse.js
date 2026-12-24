@@ -1169,6 +1169,11 @@ function importStepLabel(extra) {
     return 'Importing...';
 }
 
+/** Closing the card stopped an import that had begun its work. */
+function sayImportStopped(name) {
+    showToast(`"${name || 'The character'}" was not imported: closing its card stopped the import. Open it again and press Import to finish.`, 'info', 8000);
+}
+
 async function importCharacter(hit) {
     const charId = String(hit?.character_id || hit?.id || '');
     if (!charId || jaImportsInFlight.has(charId)) return;
@@ -1287,9 +1292,10 @@ async function importCharacter(hit) {
                 }
                 return;
             }
-            // The reader closed the card: that is a cancel, not a failure to report. A real
-            // failure is reported below, while this import still owns the card.
-            if (result.cancelled || !stillOpen) return;
+            // The reader closed the card: that is a cancel, not a failure, but it is said, since a
+            // phone's Back looks like it would leave the import running. A real failure is
+            // reported below, while this import still owns the card.
+            if (result.cancelled || !stillOpen) { sayImportStopped(charName); return; }
             throw new Error(result.error || 'Import failed');
         }
         if (stillOpen) { endRecoverRun(run); clearRecoverProgress(); }
@@ -1323,7 +1329,10 @@ async function importCharacter(hit) {
             markImported: () => markCardAsImported(charId),
         });
     } catch (err) {
-        if (!live()) return;
+        if (!live()) {
+            if (started && run.controller.signal.aborted) sayImportStopped(charName);
+            return;
+        }
         endRecoverRun(run);
         clearRecoverProgress();
         console.error('[JanitoraiBrowse] Import failed:', err);

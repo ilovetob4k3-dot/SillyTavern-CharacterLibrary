@@ -84,3 +84,23 @@ test('phone: a sheet opened again while it is still sliding down stays open', { 
         assert.deepEqual(out, { hidden: false, open: true, isTop: true });
     } finally { await page.close(); }
 });
+
+test('plain mobile Chrome: typed search text alone does not ask "Leave site?"; an open sheet does (re-review Minor 13)', { skip: missing }, async () => {
+    const page = await phone();
+    try {
+        const out = await page.evaluate(() => {
+            window.getCurrentView = () => 'characters';
+            document.getElementById('searchInput').value = 'elf';
+            const asks = () => {
+                const e = new Event('beforeunload', { cancelable: true });
+                window.dispatchEvent(e);
+                return e.defaultPrevented;
+            };
+            const withSheet = asks();
+            document.getElementById('under').classList.add('hidden');
+            const textOnly = asks();
+            return { withSheet, textOnly, backStillClears: window.clHasOpenLayer() };
+        });
+        assert.deepEqual(out, { withSheet: true, textOnly: false, backStillClears: true });
+    } finally { await page.close(); }
+});

@@ -1210,6 +1210,9 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         // null when that layer is not open; the closer is told whether Back came through history.
         // closeTopLayer (Back) and hasOpenModals (the app, the leave-page safety net) both read this one
         // list, so they agree on what is open.
+        // A Back-stack entry for typed search text: Back clears it, but it is not a layer to lose.
+        const searchTextLayer = (find) => Object.assign(find, { searchText: true });
+
         const stack = [
             // Tier 0 - avatar/gallery quick-view (highest z-index)
             ['#browseAvatarViewer', el => el.remove()],
@@ -1351,7 +1354,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
 
             // Tier 7 - active text search on characters / chats view
             // (both views share #searchInput; chats listens to 'input' for re-render)
-            () => {
+            searchTextLayer(() => {
                 const view = window.getCurrentView?.();
                 if (view !== 'characters' && view !== 'chats') return null;
                 const input = document.getElementById('searchInput');
@@ -1364,10 +1367,10 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                     // input listeners) pick up the cleared state too.
                     input.dispatchEvent(new Event('input', { bubbles: true }));
                 };
-            },
+            }),
 
             // Tier 7 - active search on online view (current provider, any mode)
-            () => {
+            searchTextLayer(() => {
                 if (window.getCurrentView?.() !== 'online') return null;
                 const provider = window.ProviderRegistry?.getActiveProvider?.();
                 const browseView = provider?.browseView;
@@ -1379,7 +1382,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 });
                 if (!modes.length) return null;
                 return () => { for (const mode of modes) browseView.performSearch?.(mode, ''); };
-            },
+            }),
         ];
 
         // location.hash guards. Chromium / Brave silently skip pushState
@@ -1396,9 +1399,13 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         }
         window.pushOverlayGuard = pushGuard;
 
-        /** The function that closes the top open layer, or null when nothing is open. */
-        function findTopLayer() {
+        /**
+         * The function that closes the top open layer, or null when nothing is open. With
+         * `realOnly`, typed search text (which Back clears) does not count.
+         */
+        function findTopLayer({ realOnly = false } = {}) {
             for (const entry of stack) {
+                if (realOnly && entry.searchText) continue;
                 if (typeof entry === 'function') {
                     const close = entry();
                     if (close) return close;
@@ -1520,8 +1527,10 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         window.clHasOpenLayer = hasOpenModals;
 
         // Safety net for Android skipping our guards: show "Leave site?" instead of dropping the tab.
+        // Only for a real open layer: typed search text alone is nothing to lose, and asking then
+        // made every reload with a search in the box ask first.
         window.addEventListener('beforeunload', function(e) {
-            if (hasOpenModals()) {
+            if (findTopLayer({ realOnly: true })) {
                 e.preventDefault();
                 e.returnValue = '';
                 return '';

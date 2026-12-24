@@ -85,6 +85,15 @@ test('a closed-lorebook import gets a signal, and closing the card cancels it on
     assert.ok(!dom.toasts.some(([t]) => t === 'error'), `closing is not a failure: ${JSON.stringify(dom.toasts)}`);
 });
 
+test('closing the card during a long import says the import stopped (re-review Minor 12)', async () => {
+    await openCard();
+    btn().click();
+    assert.ok(await until(() => lore.requests.length === 1));
+    view.closePreview();
+    assert.ok(await until(() => dom.toasts.some(([t, m]) => t === 'info' && /stopped/i.test(m))), JSON.stringify(dom.toasts));
+    assert.ok(!dom.toasts.some(([t]) => t === 'error'));
+});
+
 test('a closed-lorebook import shows its progress on the card', async () => {
     await openCard();
     btn().click();
