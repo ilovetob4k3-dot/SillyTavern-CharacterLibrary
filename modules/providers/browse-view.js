@@ -882,16 +882,26 @@ export class BrowseView {
         }));
     }
 
+    /** The chips the strip under the toolbar shows: what is in force now. A source can narrow them. */
+    stripChips(state) {
+        return this.getSheetSpec().chips(state);
+    }
+
+    /** The strip's line when no chip is up. */
+    stripDefaultLine() {
+        return this.getSheetSpec().defaultLine;
+    }
+
     _sheetTopContent() {
         const spec = this.getSheetSpec();
         const state = this.getFilterState();
         // Features chips are sticky: Clear all keeps them, so they do not make it show
-        const chips = markSticky(spec.chips(state), this.getFeatureKeys());
+        const chips = markSticky(this.stripChips(state), this.getFeatureKeys());
         const count = realChipCount(chips);
         return {
             saved: renderSavedRow(listSearches(savedStore, this.provider.id), this._activeSaved),
             strip: renderChipStrip(chips, {
-                defaultLine: spec.defaultLine,
+                defaultLine: this.stripDefaultLine(),
                 editedName: this._isEdited() ? this._activeSaved : undefined,
             }),
             pillText: state.q || state.query || spec.searchLabel || `Search ${this.provider.name}`,
@@ -920,7 +930,7 @@ export class BrowseView {
 
     _removeChip(id) {
         const state = this.getFilterState();
-        const chip = this.getSheetSpec().chips(state).find(c => c.id === id);
+        const chip = this.stripChips(state).find(c => c.id === id);
         if (chip) this._applyFromTop({ ...state, ...chip.patch });
     }
 

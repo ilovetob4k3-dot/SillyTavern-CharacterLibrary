@@ -228,13 +228,16 @@ test('fields the capture filled are unknown to an update check, not remote delet
     assert.ok(!remote._unavailableFields.has('post_history_instructions'), 'fields the capture did not fill still compare');
 });
 
-test('a card captured before the fill record existed still protects the fields a capture can fill', async () => {
-    fakeSaucepan({ comp: companion({ open_definition: true }), sections: [{ title: 'Companion Core', content: frag('Mira') }] });
+test('a card captured before the fill record existed protects what Saucepan cannot read, and offers real edits to what it can (re-review Minor 11)', async () => {
+    // the companion is open now: native extraction reads its description, but never a scenario or examples
+    fakeSaucepan({ comp: companion({ open_definition: true }), sections: [{ title: 'Companion Core', content: frag('Mira, now a lighthouse keeper') }] });
     const card = baseCard({ scenario: 'A storm is coming.', extensions: { saucepan: { id: ID, capture: { capturedAt: '2026-12-22T00:00:00Z', sections: [], lore: [] } } } });
     const remote = await provider.fetchRemoteCard(provider.getLinkInfo({ data: card.data }));
-    for (const f of ['description', 'scenario', 'mes_example', 'system_prompt', 'post_history_instructions']) {
+    for (const f of ['scenario', 'mes_example', 'system_prompt', 'post_history_instructions']) {
         assert.ok(remote._unavailableFields?.has(f), f);
     }
+    assert.ok(!remote._unavailableFields.has('description'), 'a creator edit to a field Saucepan reads is never offered');
+    assert.match(remote.data.description, /now a lighthouse keeper/);
 });
 
 test('an uncaptured card compares every field as before', async () => {

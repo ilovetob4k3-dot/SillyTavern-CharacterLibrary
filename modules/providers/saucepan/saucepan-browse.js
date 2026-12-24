@@ -15,6 +15,7 @@ import {
     normalizeSaucepanState, saucepanSearchBody, saucepanChips,
 } from './saucepan-filter-state.js';
 import { saucepanSheetSpec } from './saucepan-sheet.js';
+import { SAUCEPAN_CW_TAGS } from './saucepan-tag-list.js';
 import { readFeatures, writeFeatures } from '../saved-browse-state.js';
 import { createPolicyLookup, filterPolicyHits, isOwnHit } from './saucepan-policy.js';
 import CoreAPI from '../../core-api.js';
@@ -100,9 +101,12 @@ let saucepanCreatorSortMode = 'chat_count';
 // also kept in the saucepanNsfw / saucepanHideExtreme settings, which stay their home between visits.
 let saucepanState = normalizeSaucepanState({}).state;
 let saucepanDiscoveredTags = new Set(); // slugs harvested from result rows
-let saucepanLastTotal = null; // Saucepan's total_count for the search that ran, for the result line
+let saucepanLastTotal = null; // how many companions the search that ran has, for the result line
+let saucepanLastTotalAbout = false; // that number is Saucepan's whole-pages total, not an exact count
 // Filters applied in the browser: changing only these re-shows the grid without asking Saucepan.
 const CLIENT_KEYS = ['hideOwned', 'hidePossible', 'customProvidersOnly'];
+// the chips a creator's list applies (CL's own filters, and Spicy, which is CL's there too)
+const CREATOR_STRIP_CHIPS = [...CLIENT_KEYS, 'nsfw'];
 
 // Policy answers persist per browser (a cache, not user data, so it stays out of settings.json).
 const POLICY_CACHE_KEY = 'clSaucepanPolicyCache';
@@ -534,7 +538,11 @@ async function loadCharacters(append = false) {
         if (!delegatesInitialized) return;
 
         if (!append) {
-            saucepanLastTotal = total;
+            // Saucepan's total_count comes in whole pages (pages x limit), so it is "about" that many.
+            // A first page that is not full is the whole result, and the creator list comes whole.
+            const whole = saucepanBrowseMode === 'creator' || list.length < PAGE_SIZE;
+            saucepanLastTotal = whole && saucepanBrowseMode !== 'creator' ? list.length : total;
+            saucepanLastTotalAbout = !whole && total > 0 && (total % PAGE_SIZE === 0 || total % 24 === 0);
             refreshResultLine();
         }
 
@@ -642,6 +650,7 @@ function browseCreator(handle, opts = {}) {
 
     // Creator Downloads reads this off the view to know whose catalogue to bulk-fetch.
     view._cdRef = { handle, name: saucepanCreatorName };
+    view?.refreshSheetTop?.();   // the strip shows what the creator list applies
 
     saucepanCreatorSortMode = 'chat_count';
     const creatorSortEl = document.getElementById('saucepanCreatorSortSelect');
@@ -663,6 +672,7 @@ function clearCreatorFilter() {
 
     const banner = document.getElementById('saucepanCreatorBanner');
     if (banner) banner.classList.add('hidden');
+    view?.refreshSheetTop?.();
 
     loadCharacters(false);
 }
@@ -727,9 +737,23 @@ function refreshResultLine() {
         el.textContent = '';
         return;
     }
-    const text = n === 0 ? 'No companions' : `${Number(n).toLocaleString('en-US')} companion${n === 1 ? '' : 's'}`;
+    // Saucepan counts before CL's own filters (and the creator list before Spicy), so with any of
+    // them on the line says the count is Saucepan's
+    const hiding = n > 0 && (saucepanState.hideOwned || saucepanState.hidePossible || saucepanState.customProvidersOnly
+        || (getProviderExcludeTags('saucepan') || []).length > 0 || (saucepanBrowseMode === 'creator' && !saucepanState.nsfw));
+    const count = `${saucepanLastTotalAbout ? 'about ' : ''}${Number(n).toLocaleString('en-US')} companion${n === 1 ? '' : 's'}`;
+    const text = n === 0 ? 'No companions' : `${count}${hiding ? ' on Saucepan · your filters hide some here' : ''}`;
     const saved = view?._activeSaved && !view._isEdited?.() ? ` · from “${view._activeSaved}”` : '';
     el.textContent = text + saved;
+}
+
+// A saved search from the first release kept "Hide extreme content" (13 tags); the Content
+// warnings switch that replaced it hides Saucepan's whole list. Said once a session.
+let saidWiderWarnings = false;
+function noteWiderWarnings(raw) {
+    if (saidWiderWarnings || raw?.hideExtreme !== true) return;
+    saidWiderWarnings = true;
+    showToast(`This search hid "extreme content". Content warnings off now hides Saucepan's whole list of ${SAUCEPAN_CW_TAGS.length} warning tags (it was 13). Save the search again to keep it as it is now.`, 'info', 8000);
 }
 
 /** Runs the state that replaced `prev`: browser-side filters alone re-show the grid, anything else searches. */
@@ -762,6 +786,7 @@ function whenSignInKnown() {
 
 /** @returns {string[]} what could not be applied */
 function applySaucepanFilterState(raw, { run = false } = {}) {
+    noteWiderWarnings(raw);
     const { state, dropped } = normalizeSaucepanState(raw);
     const prev = saucepanState;
     saucepanState = state;
@@ -1140,7 +1165,9 @@ function renderExtractionUnavailable({ locked = false, companion = null } = {}) 
                         ? 'Its creator allows custom providers, so a capture through your endpoint can recover the definition and its lore.'
                         : policy === 'no'
                             ? 'It only runs on Saucepan\'s own models, so no provider ever sees its prompt. You can still import an incomplete card.'
-                            : 'Its creator allows vetted providers only, so a capture only works if it is your own companion. You can still import an incomplete card.')
+                            : policy === 'owner-only'
+                                ? 'Its creator allows vetted providers only, so a capture only works if it is your own companion. You can still import an incomplete card.'
+                                : 'Saucepan did not say which providers its creator allows. A capture works if custom providers are allowed (or it is your own companion); if not, it finds nothing and removes what it made. You can still import an incomplete card.')
                     : 'Native extraction cannot retrieve the character body. You can still import an incomplete card: portrait, greetings, tags, and the public blurb, with no definition. With a capture endpoint set up in Settings, companions that allow custom providers can be captured.',
                 actions: [
                     ...(canCapture && policy !== 'no' ? [{ key: 'capture', label: 'Capture & import', icon: 'fa-solid fa-satellite-dish' }] : []),
@@ -1817,6 +1844,22 @@ class SaucepanBrowseView extends BrowseView {
     getFilterState() { return getSaucepanFilterState(); }
     applyFilterState(state, opts) { return applySaucepanFilterState(state, opts); }
     getFeatureKeys() { return [...SAUCEPAN_FEATURE_KEYS]; }
+
+    /** Lists one creator's companions (the same as tapping their name). */
+    browseCreator(handle, opts = {}) {
+        browseCreator(handle, opts);
+    }
+
+    // A creator's list comes whole, without tags, sort, fandoms or Locked too: while browsing one,
+    // the strip shows only what that list applies (CL's own filters and Spicy), so a ✕ there stays on it.
+    stripChips(state) {
+        const chips = super.stripChips(state);
+        return saucepanBrowseMode === 'creator' ? chips.filter(c => CREATOR_STRIP_CHIPS.includes(c.id)) : chips;
+    }
+
+    stripDefaultLine() {
+        return saucepanBrowseMode === 'creator' ? `Companions by ${saucepanCreatorName || saucepanCreatorHandle}` : super.stripDefaultLine();
+    }
 
     getSheetSpec() {
         return saucepanSheetSpec(this, {

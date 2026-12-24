@@ -36,15 +36,26 @@ import {
 
 let api = null;
 
-// What a capture can write into a card (applySaucepanCapture): for a card captured before the
-// capture recorded what it filled, all of these count as filled.
+// What a capture can write into a card (applySaucepanCapture).
 const CAPTURE_FILLABLE = ['description', 'system_prompt', 'post_history_instructions', 'mes_example', 'scenario'];
+// A card captured before the capture recorded what it filled.
+const FILLED_UNKNOWN = 'unrecorded';
 
-/** The fields a capture wrote into this card, or null when it was never captured. */
+/** The fields a capture wrote into this card, FILLED_UNKNOWN for an old capture, or null when never captured. */
 function capturedFields(extensions) {
     const cap = extensions?.saucepan?.capture;
     if (!cap) return null;
-    return Array.isArray(cap.filled) ? cap.filled.filter(f => typeof f === 'string') : CAPTURE_FILLABLE;
+    return Array.isArray(cap.filled) ? cap.filled.filter(f => typeof f === 'string') : FILLED_UNKNOWN;
+}
+
+/**
+ * The fields an update check must not compare: what the capture filled. For an old capture that did
+ * not record it, the fields Saucepan's own extraction cannot read now (the capture must have filled
+ * those); a field it does read is compared, so the creator's real edits are offered.
+ */
+function protectedFields(captured, remoteData) {
+    if (captured !== FILLED_UNKNOWN) return captured || [];
+    return CAPTURE_FILLABLE.filter(f => !String(remoteData?.[f] ?? '').trim());
 }
 
 /** The import's message about a capture, from what it actually filled. */
@@ -246,7 +257,7 @@ class SaucepanProvider extends ProviderBase {
                 result._lorebookUnavailable = true;
                 // A failed companion leg means greetings, profile notes and tagline are all
                 // unread, not empty; an empty remote must never propose blanking local values.
-                const unavailable = new Set(linkInfo.capturedFields || []);
+                const unavailable = new Set(protectedFields(linkInfo.capturedFields, result.data));
                 if (extractResult.greetingsUnavailable) {
                     for (const f of ['first_mes', 'alternate_greetings', 'creator_notes', 'extensions.saucepan.tagline']) unavailable.add(f);
                 }

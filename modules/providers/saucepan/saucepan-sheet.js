@@ -5,7 +5,7 @@
 import {
     SAUCEPAN_SORT_OPTIONS, normalizeSaucepanState, saucepanChips, reduceSaucepan,
 } from './saucepan-filter-state.js';
-import { SAUCEPAN_TAG_LIST } from './saucepan-tag-list.js';
+import { SAUCEPAN_TAG_LIST, SAUCEPAN_CW_TAGS } from './saucepan-tag-list.js';
 import { tagPlace, orTargets } from '../filter-sheet/tag-groups.js';
 
 const TAG_KEYS = { inc: 'tags', exc: 'excludedTags', groups: 'anyTags' };
@@ -62,7 +62,7 @@ function sections(signedIn) {
         {
             type: 'group', title: 'Content',
             sections: [
-                { type: 'switches', items: [{ key: 'contentWarnings', label: 'Content warnings' }, { key: 'nsfw', label: 'Spicy' }] },
+                { type: 'switches', items: [{ key: 'contentWarnings', label: 'Content warnings', hint: `off hides ${SAUCEPAN_CW_TAGS.length} warning tags, as on Saucepan` }, { key: 'nsfw', label: 'Spicy' }] },
                 { type: 'select', key: 'extraSpicy', label: 'Extra spicy', options: EXTRA_SPICY },
             ],
         },
