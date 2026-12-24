@@ -4,8 +4,12 @@
 // servers then POST the fully assembled prompt here; the Worker keeps it for 15 minutes under the
 // capture id and answers with a one-word reply. Character Library reads it back with a separate key.
 //
-//   POST /v1/chat/completions   Authorization: Bearer <CAPTURE_SECRET>.<captureId>
+//   POST /v1/chat/completions   Authorization: Bearer <runKey>.<captureId>
 //   GET  /v1/models             same auth (some sites list models when testing a provider)
+//
+// runKey is base64url(HMAC-SHA256(CAPTURE_SECRET, captureId)): the site only ever holds a key for
+// one capture id, never CAPTURE_SECRET itself. The older form, CAPTURE_SECRET itself as runKey, is
+// still accepted so a cl-helper that has not updated yet keeps working.
 //   GET  /captures/<captureId>  Authorization: Bearer <READ_SECRET>   (?clear=1 deletes after reading)
 //   DELETE /captures/<captureId>
 //
@@ -15,7 +19,9 @@
 import { DurableObject } from 'cloudflare:workers';
 
 const TTL_MS = 15 * 60 * 1000;
-const MAX_BODY = 8 * 1024 * 1024;
+// In bytes. A Durable Object value and its key may not pass 8 MB together, and a capture also
+// stores its path and time, so the body stops well short of that.
+const MAX_BODY = 7 * 1024 * 1024;
 const MAX_CAPTURES = 20;
 const ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
@@ -27,12 +33,12 @@ export class CaptureBox extends DurableObject {
             if (n >= MAX_CAPTURES) return new Response('full', { status: 429 });
             await this.ctx.storage.put(`c${n}`, {
                 at: Date.now(),
-                path: url.searchParams.get('path') || '',
-                headers: url.searchParams.get('headers') || '',
+                path: (url.searchParams.get('path') || '').slice(0, 200),
                 body: await request.text(),
             });
             await this.ctx.storage.put('n', n + 1);
-            await this.ctx.storage.setAlarm(Date.now() + (Number(url.searchParams.get('ttl')) || TTL_MS));
+            // Set once, at the first capture: everything under this id goes 15 minutes after it.
+            if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + TTL_MS);
             return new Response('ok');
         }
         if (request.method === 'GET') {
@@ -70,14 +76,43 @@ const bearer = (request) => (request.headers.get('authorization') || '').replace
 
 const openaiError = (status, message) => Response.json({ error: { message, type: 'invalid_request_error' } }, { status });
 
-function captureAuth(request, env) {
+async function runKey(secret, id) {
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(id)));
+    let bin = '';
+    for (const b of mac) bin += String.fromCharCode(b);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** The capture id the key is good for, or null. */
+async function captureAuth(request, env) {
     const key = bearer(request);
     const dot = key.lastIndexOf('.');
-    if (dot < 0) return null;
-    const secret = key.slice(0, dot);
+    if (dot < 0 || !env.CAPTURE_SECRET) return null;
+    const given = key.slice(0, dot);
     const id = key.slice(dot + 1);
-    if (!env.CAPTURE_SECRET || !same(secret, env.CAPTURE_SECRET) || !ID_RE.test(id)) return null;
-    return id;
+    if (!ID_RE.test(id)) return null;
+    if (same(given, await runKey(env.CAPTURE_SECRET, id)) || same(given, env.CAPTURE_SECRET)) return id;
+    return null;
+}
+
+/** The request body as bytes, or null once it passes `max` bytes (reading stops there). */
+async function readCapped(request, max) {
+    if (!request.body) return new Uint8Array(0);
+    const reader = request.body.getReader();
+    const parts = [];
+    let total = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > max) { await reader.cancel().catch(() => {}); return null; }
+        parts.push(value);
+    }
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const p of parts) { out.set(p, at); at += p.byteLength; }
+    return out;
 }
 
 function reply(model, stream) {
@@ -105,12 +140,13 @@ export default {
         const path = url.pathname.replace(/\/+$/, '');
 
         if (path.endsWith('/chat/completions') && request.method === 'POST') {
-            const id = captureAuth(request, env);
+            const id = await captureAuth(request, env);
             if (!id) return openaiError(401, 'Invalid API key');
             const len = Number(request.headers.get('content-length') || 0);
             if (len > MAX_BODY) return openaiError(413, 'Request too large');
-            const body = await request.text();
-            if (body.length > MAX_BODY) return openaiError(413, 'Request too large');
+            const bytes = await readCapped(request, MAX_BODY);
+            if (!bytes) return openaiError(413, 'Request too large');
+            const body = new TextDecoder().decode(bytes);
             const box = env.BOX.get(env.BOX.idFromName(id));
             const stored = await box.fetch(`https://box/?path=${encodeURIComponent(url.pathname)}`, { method: 'PUT', body });
             if (!stored.ok) return openaiError(429, 'Capture limit reached for this key');
@@ -120,7 +156,7 @@ export default {
         }
 
         if (path.endsWith('/models') && request.method === 'GET') {
-            if (!captureAuth(request, env)) return openaiError(401, 'Invalid API key');
+            if (!(await captureAuth(request, env))) return openaiError(401, 'Invalid API key');
             return Response.json({ object: 'list', data: [{ id: 'capture', object: 'model', owned_by: 'cl-capture' }] });
         }
 
