@@ -2143,10 +2143,19 @@ function spActive() {
  * Returns what could not be deleted.
  */
 function sweepSaucepanLeftovers(step = () => {}) {
-    const run = _spSweeping.then(() => sweepSaucepanLeftoversNow(step));
+    // A sweep stuck on a Saucepan request that never answers must not hold every later capture:
+    // the next one waits for it at most SP_SWEEP_WAIT_MS (what is running is still checked per delete).
+    const before = _spSweeping;
+    const waited = new Promise(resolve => {
+        const t = setTimeout(resolve, SP_SWEEP_WAIT_MS);
+        t.unref?.();
+        before.then(() => { clearTimeout(t); resolve(); });
+    });
+    const run = waited.then(() => sweepSaucepanLeftoversNow(step));
     _spSweeping = run.catch(() => {});
     return run;
 }
+const SP_SWEEP_WAIT_MS = 30000;
 
 async function sweepSaucepanLeftoversNow(step) {
     if (!saucepanToken) return [];
