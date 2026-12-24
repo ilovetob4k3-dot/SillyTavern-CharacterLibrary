@@ -10,7 +10,7 @@ This fork adds a few things to Character Library. Everything else below is upstr
   - The result line shows cardex's own count. With Hide owned, Hide possible matches or excluded tags on, some of those cards are hidden here, and the line says so. cardex serves at most about 10,000 cards (417 pages) of any one search, and the line says that too when a search has more.
 - **Saucepan capture.** For a companion whose creator allows custom providers, this reads the definition and the lore Saucepan retrieves. It needs your own small capture endpoint, the Cloudflare Worker in [`extras/cl-capture`](extras/cl-capture/README.md).
 - **JanitorAI closed lorebooks.** Lore a card keeps closed is captured from the prompt JanitorAI builds. It can then be rebuilt into keyed entries with your LLM connection.
-- **The Jiuguan CL Android app.** Character Library and cl-helper on a phone, with JanitorAI going through the app's own browser.
+- **The Jiuguan CL Android app.** Character Library and cl-helper on a phone, with JanitorAI going through the app's own browser. The app installs cl-helper itself: 酒馆 App 设置 → Install cl-helper.
 - **cl-helper on a server with several accounts.** cl-helper keeps one set of site sign-ins, and one JanitorAI browser, for the whole SillyTavern server. So on a server with user accounts on, only an admin account can use them. With accounts off, as on a one-person setup, nothing changes.
 
 > **Development on this extension is paused** until the standalone version, **Project Σ**, is released.
@@ -893,6 +893,8 @@ The full app is optimized for mobile with:
 ### cl-helper plugin not detected
 
 **cl-helper** is Character Library's companion plugin. It runs inside the SillyTavern server and handles the few things a browser tab cannot do on its own (login handshakes, cookie sessions, cached thumbnails). If the app sent you here, the feature you just tried needs it. The plugin ships with Character Library in the `extras/cl-helper/` folder; installing it is one copy plus one config line.
+
+**On a phone, in the Jiuguan CL app:** open SillyTavern's menu → 酒馆 App 设置 → Install cl-helper (under 高级). The app copies cl-helper out of Character Library, turns on server plugins and restarts SillyTavern; no terminal needed.
 
 **One-command install (Linux, macOS, Termux):** open a terminal (in Termux, the same one you start SillyTavern from), then run:
 
