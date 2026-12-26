@@ -1,7 +1,10 @@
 // Shared CharacterTavern API utilities - used by both chartavern-provider.js and chartavern-browse.js
 //
-// Contains constants, fetch helpers, and text utilities for the
-// character-tavern.com API.
+// Contains constants, fetch helpers, and text utilities for character-tavern.com.
+//
+// The site has no public JSON API any more (its /api/search/cards, /api/character and
+// /api/catalog/top-tags answer 404 since December 2026). Its pages read their data from
+// <page>/__data.json, which is what this file asks too; sveltekit-data.js unpacks it.
 
 // ========================================
 // CONSTANTS
@@ -14,20 +17,31 @@ export const CT_API_BASE = 'https://character-tavern.com/api';
 export const CT_SITE_BASE = 'https://character-tavern.com';
 export const CT_CARDS_CDN = 'https://ct-cards.storage.character-tavern.com';
 
-// Sort options accepted by /api/search/cards
+// The site's own lists, under its own names.
 export const CT_SORT_OPTIONS = {
-    most_popular: 'Most Popular',
-    trending: 'Trending',
+    best: 'Best',
+    new_noteworthy: 'New & Noteworthy',
+    popular: 'Popular',
+    most_liked: 'Top Rated',
+    hidden_gems: 'Hidden Gems',
     newest: 'Newest',
-    oldest: 'Oldest',
-    most_likes: 'Most Liked'
+    recently_updated: 'Recently Updated',
 };
+// Saved settings and older code may still hold the names from before the redesign.
+const CT_OLD_SORTS = { most_popular: 'popular', trending: 'new_noteworthy', most_likes: 'most_liked' };
+
+/** A sort name the site knows: the old names are translated, anything else is "best", as on the site. */
+export function ctSort(sort) {
+    const s = CT_OLD_SORTS[sort] || sort;
+    return Object.hasOwn(CT_SORT_OPTIONS, s) ? s : 'best';
+}
 
 // ========================================
 // NETWORK (shared)
 // ========================================
 
 import { fetchWithProxy, readJsonClassified } from '../provider-utils.js';
+import { parseSveltekitData } from '../sveltekit-data.js';
 export { fetchWithProxy };
 
 // ========================================
@@ -161,9 +175,17 @@ function ctHelperAvailable(apiRequest) {
     return _ctHelperProbe;
 }
 
+let _ctHelperTooOld = false;
+
 /**
- * Fetch a CT API URL, routing through cl-helper's /ct-proxy whenever cl-helper is available.
- * @param {string} url - Full CT API URL (e.g. https://character-tavern.com/api/search/cards?...)
+ * Whether cl-helper turned down the site's new addresses (before 1.16.0 it only knew the old ones).
+ * Browsing still works without it, but not with the CharacterTavern sign-in, which only cl-helper has.
+ */
+export const ctHelperTooOld = () => _ctHelperTooOld;
+
+/**
+ * Fetch a CT URL, routing through cl-helper's /ct-proxy whenever cl-helper is available.
+ * @param {string} url - Full CT URL (e.g. https://character-tavern.com/search/cards/__data.json?...)
  * @param {Function} [apiRequest] - CoreAPI.apiRequest (required for proxied requests)
  * @returns {Promise<Response>}
  */
@@ -175,9 +197,64 @@ async function ctFetch(url, apiRequest) {
     // runtime can decode, so its responses always arrive readable.
     if (apiRequest && (ctSessionActive || await ctHelperAvailable(apiRequest))) {
         const path = url.replace(CT_SITE_BASE, '');
-        return apiRequest(`${CL_HELPER_CT_BASE}/ct-proxy${path}`);
+        const resp = await apiRequest(`${CL_HELPER_CT_BASE}/ct-proxy${path}`);
+        if (resp.status !== 403) return resp;
+        const text = await resp.text().catch(() => '');
+        if (!text.includes('Proxy path not allowed')) return new Response(text, { status: 403 });
+        _ctHelperTooOld = true;
     }
     return fetchWithProxy(url);
+}
+
+/** A page's data. A node the site refused is an Error with its status; `pick` says which node counts. */
+async function ctPageData(path, params, pick, apiRequest) {
+    const q = params?.toString();
+    const resp = await ctFetch(`${CT_SITE_BASE}${path}/__data.json${q ? `?${q}` : ''}`, apiRequest);
+    if (!resp.ok) await readJsonClassified(resp); // throws, with the reason
+    const page = parseSveltekitData(await resp.text());
+    if (!page) throw new Error('CharacterTavern answered with something other than its page data. The site may have changed again.');
+    const node = page.nodes[pick < 0 ? page.nodes.length + pick : pick];
+    if (node?.error) {
+        const err = new Error(`CharacterTavern: ${node.error.message || 'refused'} (HTTP ${node.error.status || '?'})`);
+        err.status = node.error.status;
+        throw err;
+    }
+    return { data: node?.data || {}, late: page.late };
+}
+
+/** The site only marks a listed card as mature by giving it content warnings. */
+const hitFrom = (h, author) => ({
+    ...h,
+    author: h.author || author || h.path?.split('/')[0] || '',
+    totalTokens: h.permanentTokens ?? h.tokenTotal ?? h.totalTokens ?? 0,
+    contentWarnings: h.contentWarnings || h.warnings || [],
+    isNSFW: h.isNSFW ?? (h.contentWarnings || h.warnings || []).length > 0,
+});
+
+/** The site's lorebook as a V2 character_book, or null. */
+function bookFrom(book) {
+    const list = (v) => (Array.isArray(v) ? v : String(v ?? '').split(',')).map(k => String(k).trim()).filter(Boolean);
+    const entries = (book?.entries || []).filter(Boolean);
+    if (!entries.length) return null;
+    return {
+        name: book.name || '',
+        description: book.description || '',
+        ...(Number.isFinite(book.scanDepth) && { scan_depth: book.scanDepth }),
+        extensions: {},
+        entries: entries.map((e, i) => ({
+            id: e.id ?? i,
+            keys: list(e.keys),
+            secondary_keys: list(e.secondaryKeys),
+            comment: e.name || '',
+            name: e.name || '',
+            content: e.content || '',
+            constant: !!e.constant,
+            selective: list(e.secondaryKeys).length > 0,
+            enabled: e.enabled !== false,
+            insertion_order: e.insertionOrder ?? 100,
+            extensions: {},
+        })),
+    };
 }
 
 // ========================================
@@ -185,17 +262,16 @@ async function ctFetch(url, apiRequest) {
 // ========================================
 
 /**
- * Search characters via /api/search/cards
+ * Search the catalogue, 30 cards a page.
  * @param {Object} opts
  * @param {Function} [apiRequest] - CoreAPI.apiRequest for authenticated proxy
- * @returns {Promise<{hits: Array, totalHits: number, totalPages: number, page: number}>}
+ * @returns {Promise<{hits: Array, totalHits: number, totalPages: number, page: number, hiddenByPrefs?: boolean}>}
  */
 export async function searchCards(opts = {}, apiRequest) {
     const {
         query = '',
-        sort = 'most_popular',
+        sort = 'best',
         page = 1,
-        limit = 30,
         tags = '',
         excludeTags = '',
         minimumTokens,
@@ -206,55 +282,84 @@ export async function searchCards(opts = {}, apiRequest) {
     } = opts;
 
     const params = new URLSearchParams();
-    params.set('query', query);
-    params.set('sort', sort);
+    params.set('x-sveltekit-invalidated', '001'); // the results only, not the whole tag catalogue
+    if (query) params.set('query', query);
+    params.set('sort', ctSort(sort));
     params.set('page', String(page));
-    params.set('limit', String(limit));
     if (tags) params.set('tags', tags);
-    if (excludeTags) params.set('exclude_tags', excludeTags);
+    // There is no SFW switch on the site: leaving out the nsfw tag is the nearest thing
+    const exclude = excludeTags.split(',').map(t => t.trim()).filter(Boolean);
+    if (!nsfw && !exclude.includes('nsfw')) exclude.push('nsfw');
+    if (exclude.length) params.set('exclude_tags', exclude.join(','));
     if (minimumTokens != null) params.set('minimum_tokens', String(minimumTokens));
     if (maximumTokens != null) params.set('maximum_tokens', String(maximumTokens));
-    if (hasLorebook != null) params.set('hasLorebook', String(hasLorebook));
-    if (isOC != null) params.set('isOC', String(isOC));
+    if (hasLorebook) params.set('hasLorebook', 'true');
+    if (isOC) params.set('isOC', 'true');
 
-    // CT API has no explicit NSFW toggle - exclude_tags is used instead
-    if (!nsfw) {
-        const existing = excludeTags ? excludeTags.split(',').map(t => t.trim()) : [];
-        if (!existing.includes('nsfw')) existing.push('nsfw');
-        params.set('exclude_tags', existing.join(','));
+    let data;
+    try {
+        ({ data } = await ctPageData('/search/cards', params, -1, apiRequest));
+    } catch (err) {
+        // the site answers 404 for a page past the last one
+        if (err.status === 404 && page > 1) return { hits: [], totalHits: 0, totalPages: page - 1, page };
+        throw err;
     }
-
-    const url = `${CT_API_BASE}/search/cards?${params}`;
-    const resp = await ctFetch(url, apiRequest);
-    return readJsonClassified(resp);
+    const r = data.searchResults || {};
+    return { ...r, hits: (r.hits || []).filter(Boolean).map(h => hitFrom(h)), totalHits: r.totalHits || 0, totalPages: r.totalPages || 0, page: r.page || page };
 }
 
 /**
- * Fetch full character details via /api/character/{author}/{slug}
+ * A card's full details, with its tags, likes, other greetings and lorebook.
  * @param {string} author
  * @param {string} slug
  * @param {Function} [apiRequest] - CoreAPI.apiRequest for authenticated proxy
  * @returns {Promise<Object>} { card: {...}, ownerCTId: ... }
  */
 export async function fetchCharacterDetail(author, slug, apiRequest) {
-    const url = `${CT_API_BASE}/character/${encodeURIComponent(author)}/${encodeURIComponent(slug)}`;
-    const resp = await ctFetch(url, apiRequest);
-    if (!resp.ok) {
-        throw new Error(`CT detail returned HTTP ${resp.status}`);
-    }
-    return resp.json();
+    const { data, late } = await ctPageData(`/character/${encodeURIComponent(author)}/${encodeURIComponent(slug)}`, null, -1, apiRequest);
+    if (!data.character) throw new Error('CharacterTavern sent no card');
+    const greetings = late(data.alternativeGreetings);
+    return {
+        card: {
+            ...data.character,
+            tags: data.tags || data.character.tags || [],
+            contentWarnings: data.contentWarnings || [],
+            likes: data.likesData?.likeCount ?? null,
+            alternateGreetings: Array.isArray(greetings) ? greetings.filter(g => typeof g === 'string' && g.trim()) : [],
+            characterBook: bookFrom(late(data.lorebook)),
+        },
+        ownerCTId: data.authorUserId || null,
+    };
 }
 
 /**
- * Fetch top tags from /api/catalog/top-tags
+ * One page of a creator's cards, from the creator's own page.
+ * @returns {Promise<{hits: Array, totalPages: number, totalHits: number}>}
+ */
+export async function fetchAuthorCards(name, { page = 1, sort = 'newest' } = {}, apiRequest) {
+    const params = new URLSearchParams({ page: String(page), sort });
+    const { data } = await ctPageData(`/author/${encodeURIComponent(name)}`, params, -1, apiRequest);
+    return { hits: (data.cards || []).map(h => hitFrom(h, name)), totalPages: data.pages || 1, totalHits: data.matches ?? 0 };
+}
+
+/** Creators whose name starts with or contains `text`. @returns {Promise<Array<{username: string, displayName: string}>>} */
+export async function searchCreators(text, apiRequest) {
+    const params = new URLSearchParams({ query: text, mode: 'creator' });
+    const data = await readJsonClassified(await ctFetch(`${CT_API_BASE}/search/suggestions?${params}`, apiRequest));
+    return (data.creators || []).map(c => ({ username: c.username, displayName: c.displayName || c.username }));
+}
+
+/**
+ * Every tag in the catalogue, most used first.
  * @param {Function} [apiRequest] - CoreAPI.apiRequest for the cl-helper transport
  * @returns {Promise<Array<{tag: string, count: number}>>}
  */
 export async function fetchTopTags(apiRequest) {
-    const url = `${CT_API_BASE}/catalog/top-tags`;
-    const resp = await ctFetch(url, apiRequest);
-    if (!resp.ok) throw new Error(`Top tags fetch failed (${resp.status})`);
-    return resp.json();
+    const params = new URLSearchParams({ 'x-sveltekit-invalidated': '010' }); // the tag catalogue only
+    const { data, late } = await ctPageData('/search/cards', params, 1, apiRequest);
+    const tags = late(data.tagCatalogue)?.tags;
+    if (!Array.isArray(tags)) throw new Error('CharacterTavern sent no tag list');
+    return tags.map(t => ({ tag: t.value, count: t.count }));
 }
 
 // ========================================
@@ -262,12 +367,17 @@ export async function fetchTopTags(apiRequest) {
 // ========================================
 
 /**
- * Card image URL. CT moved cards to the storage host and dropped the /cdn-cgi/image resize (404s there now), so this serves the full image direct; browsers get webp via content negotiation.
+ * Card image URL, full size.
  * @param {string} path - "author/slug" format
  * @returns {string}
  */
 export function getAvatarUrl(path) {
     return `${CT_CARDS_CDN}/${path}.png`;
+}
+
+/** The small picture the site's own catalogue shows, for the grid. @param {string} path - "author/slug" */
+export function getThumbUrl(path) {
+    return `${getAvatarUrl(path)}?width=400&quality=80&format=auto`;
 }
 
 /**

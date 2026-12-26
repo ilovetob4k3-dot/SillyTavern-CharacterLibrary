@@ -23,9 +23,9 @@ export const TAG_MAP = {
     31: 'Pokemon', 32: 'Assistant', 34: 'Non-English', 36: 'Philosophy',
     38: 'RPG', 39: 'Religion', 41: 'Books', 42: 'AnyPOV', 43: 'Angst',
     44: 'Demi-Human', 45: 'Enemies to Lovers', 46: 'Smut', 47: 'MLM',
-    48: 'WLW', 49: 'Action', 50: 'Romance', 51: 'Horror', 52: 'Slice of Life',
-    53: 'Fantasy', 54: 'Drama', 55: 'Comedy', 56: 'Mystery', 57: 'Sci-Fi',
-    59: 'Yandere', 60: 'Furry', 61: 'Movies/TV'
+    48: 'WLW', 49: 'Dead Dove', 50: 'Fluff', 51: 'Horror', 52: 'Comedy',
+    53: 'Furry', 54: 'FemPov', 55: 'MalePov', 56: 'Switch', 57: 'Trans',
+    58: 'Staff Pick', 59: 'The Beginning', 60: 'Sci-Fi', 61: 'Music Mania'
 };
 
 // ========================================
@@ -34,6 +34,9 @@ export const TAG_MAP = {
 
 let _cachedToken = null;
 let _tokenFetchPromise = null;
+
+/** The search key inside the site's client-config script, or null. */
+export const searchKeyFrom = (js) => String(js).match(/(["'`])([a-f0-9]{64})\1/)?.[2] ?? null;
 
 /**
  * Fetch the MeiliSearch API key from JannyAI's client config JS bundle.
@@ -69,9 +72,9 @@ async function getSearchToken() {
                 const cfgResp = await fetchWithProxy(`${JANNY_SITE_BASE}${configPath}`);
                 if (cfgResp.ok) {
                     const cfgJs = await cfgResp.text();
-                    const tokenMatch = cfgJs.match(/"([a-f0-9]{64})"/);
-                    if (tokenMatch) {
-                        _cachedToken = tokenMatch[1];
+                    const key = searchKeyFrom(cfgJs);
+                    if (key) {
+                        _cachedToken = key;
                         return _cachedToken;
                     }
                 }

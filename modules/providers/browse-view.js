@@ -17,7 +17,7 @@ import { fetchDatacatCreatorCharacters, fetchDatacatCharacter, submitExtraction,
 import { fetchSaucepanCompanionsOfUser } from './saucepan/saucepan-api.js';
 import { fetchJanitoraiCharacters } from './janitorai/janitorai-api.js';
 import { meiliMultiSearch } from './janny/janny-api.js';
-import { searchCards, isCtSessionActive, getCtCharName } from './chartavern/chartavern-api.js';
+import { fetchAuthorCards, isCtSessionActive, getCtCharName } from './chartavern/chartavern-api.js';
 
 // ── Shared In-Library lookup base ────────────────────────
 // byNameAndCreator + byNormalizedName are pure functions of the global character list, so
@@ -584,26 +584,17 @@ const CD_ADAPTERS = {
         async fetchAll(view) {
             const authorName = view._cdRef?.name;
             if (!authorName) return [];
-            const wanted = authorName.toLowerCase();
             const nsfw = CoreAPI.getSetting('ctNsfw') === true && isCtSessionActive();
-            const sort = document.getElementById('ctSortSelect')?.value || 'most_popular';
             const results = [];
             const seen = new Set();
-            const MAX_PAGES = 50;
+            const MAX_PAGES = 100;
             for (let page = 1; page <= MAX_PAGES; page++) {
-                const data = await searchCards({ query: authorName, sort, page, limit: 60, nsfw }, CoreAPI.apiRequest);
-                const hits = data?.hits || [];
+                const { hits, totalPages } = await fetchAuthorCards(authorName, { page }, CoreAPI.apiRequest);
                 for (const hit of hits) {
-                    const path = hit.path || '';
-                    if (!path || seen.has(path)) continue;
-                    // exclude_tags alone doesnt catch all isNSFW cards
-                    if (!nsfw && hit.isNSFW) continue;
-                    const hitAuthor = (hit.author_username || hit.author || path.split('/')[0] || '').toLowerCase();
-                    if (hitAuthor !== wanted) continue;
-                    seen.add(path);
-                    results.push({ key: path, name: getCtCharName(hit), creator: hit.author_username || hit.author || '', raw: hit });
+                    if (!hit.path || seen.has(hit.path) || (!nsfw && hit.isNSFW)) continue;
+                    seen.add(hit.path);
+                    results.push({ key: hit.path, name: getCtCharName(hit), creator: hit.author, raw: hit });
                 }
-                const totalPages = data?.totalPages || 1;
                 if (page >= totalPages || hits.length === 0) break;
             }
             return results;

@@ -27,7 +27,8 @@ export async function installImportEnv(settings = {}) {
     };
     // st.fail: SillyTavern's import endpoint refuses the card; st.failTimes: only the next n imports.
     // st.imports: the file names sent to it, in order.
-    const st = { fail: false, failTimes: 0, imports: [] };
+    // st.pngCard: the card embedded in the picture a site serves, if any.
+    const st = { fail: false, failTimes: 0, imports: [], pngCard: null };
     globalThis.fetch = async (url, init = {}) => {
         url = String(url);
         if (url.includes('/api/characters/import')) {
@@ -44,6 +45,7 @@ export async function installImportEnv(settings = {}) {
     const toasts = [];
     const fakeApi = {
         embedCharacterDataInPng: (png, card) => { saved.push(structuredClone(card)); return new Uint8Array(png); },
+        extractCharacterDataFromPng: () => structuredClone(st.pngCard),
         getCSRFToken: () => 'csrf',
         showToast: (message, type = 'info') => { toasts.push([type, String(message)]); },
         debugLog() {},

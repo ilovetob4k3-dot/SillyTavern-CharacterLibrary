@@ -5,9 +5,14 @@ import CoreAPI from '../../core-api.js';
 import { IMG_PLACEHOLDER, formatNumber, BROWSE_PURIFY_CONFIG, skeletonLines, deferRender, deferCall, isMobileMode, finishBrowseImport, renderBrowseError } from '../provider-utils.js';
 import {
     searchCards,
+    fetchAuthorCards,
     fetchCharacterDetail,
     fetchTopTags,
+    ctHelperTooOld,
+    ctSort,
+    CT_SORT_OPTIONS,
     getAvatarUrl,
+    getThumbUrl,
     getCharacterPageUrl,
     stripHtml,
     parseTags,
@@ -53,9 +58,10 @@ let ctTotalPages = 1;
 let ctHasMore = true;
 let ctIsLoading = false;
 let ctCurrentSearch = '';
+let ctAuthor = '';              // showing one creator's own page instead of the catalogue
 let ctNsfwEnabled = false;
 let ctNsfwWarnedThisSession = false;
-let ctSortMode = 'most_popular';
+let ctSortMode = 'popular';
 let ctSelectedChar = null;
 let ctGridRenderedCount = 0;
 let ctLoadToken = 0; // Generation counter for search requests
@@ -174,9 +180,10 @@ function applyTagsClamp(tagsEl) {
 
 function createCtCard(hit) {
     const name = hit.name || 'Unknown';
-    const desc = stripHtml(hit.tagline || hit.pageDescription || '');
-    const avatarUrl = hit.path ? getAvatarUrl(hit.path) : '/img/ai4.png';
-    const tags = parseTags(hit.tags).slice(0, 3);
+    const desc = stripHtml(hit.tagline || '');
+    const avatarUrl = hit.path ? getThumbUrl(hit.path) : '/img/ai4.png';
+    // the catalogue lists no tags, only what a mature card warns about
+    const tags = (hit.tags ? parseTags(hit.tags) : hit.contentWarnings || []).slice(0, 3);
     const tokens = formatNumber(hit.totalTokens || 0);
     const author = hit.author || hit.path?.split('/')[0] || '';
     const inLibrary = isCharInLocalLibrary(hit);
@@ -196,11 +203,6 @@ function createCtCard(hit) {
         badges.push('<span class="browse-feature-badge" title="Original Character"><i class="fa-solid fa-star"></i></span>');
     }
 
-    const createdDate = hit.createdAt
-        ? new Date(hit.createdAt * 1000).toLocaleDateString()
-        : '';
-    const dateInfo = createdDate ? `<span class="browse-card-date"><i class="fa-solid fa-clock"></i> ${createdDate}</span>` : '';
-
     const cardClass = inLibrary ? 'browse-card in-library' : possibleMatch ? 'browse-card possible-library' : 'browse-card';
 
     return `
@@ -219,9 +221,6 @@ function createCtCard(hit) {
             </div>
             <div class="browse-card-footer">
                 <span class="browse-card-stat" title="Tokens"><i class="fa-solid fa-font"></i> ${tokens}</span>
-                <span class="browse-card-stat" title="Downloads"><i class="fa-solid fa-download"></i> ${formatNumber(hit.downloads || 0)}</span>
-                <span class="browse-card-stat" title="Likes"><i class="fa-solid fa-heart"></i> ${formatNumber(hit.likes || 0)}</span>
-                ${dateInfo}
             </div>
         </div>
     `;
@@ -287,9 +286,11 @@ async function loadCharacters(append = false) {
             query: ctCurrentSearch,
             sort: ctSortMode,
             page: ctCurrentPage,
-            limit: 60,
             nsfw: ctNsfwEnabled
         };
+        const fetchPage = () => ctAuthor
+            ? fetchAuthorCards(ctAuthor, { page: opts.page, sort: ctSortMode }, apiRequest)
+            : searchCards(opts, apiRequest);
 
         if (ctIncludeTags.size > 0) opts.tags = [...ctIncludeTags].join(',');
         const ctMergedExclude = [...ctExcludeTags];
@@ -302,7 +303,7 @@ async function loadCharacters(append = false) {
         if (ctFilterHasLorebook) opts.hasLorebook = true;
         if (ctFilterIsOC) opts.isOC = true;
 
-        const data = await searchCards(opts, apiRequest);
+        const data = await fetchPage();
 
         // Stale response check
         if (thisToken !== ctLoadToken) return;
@@ -313,7 +314,7 @@ async function loadCharacters(append = false) {
         let hits = data?.hits || [];
         ctTotalPages = data?.totalPages || 1;
 
-        // Client-side: filter NSFW when toggle is off (exclude_tags alone doesn't catch all isNSFW cards)
+        // Client-side: filter NSFW when toggle is off (leaving out the nsfw tag doesn't catch every card)
         if (!ctNsfwEnabled) {
             hits = hits.filter(h => !h.isNSFW);
         }
@@ -330,11 +331,11 @@ async function loadCharacters(append = false) {
         const hasClientFilters = ctFilterHideOwned || ctFilterHidePossible || !ctNsfwEnabled;
         if (hasClientFilters && ctCurrentPage < ctTotalPages) {
             let autoFetches = 0;
-            while (hits.length < 60 && ctCurrentPage < ctTotalPages && autoFetches < 3 && delegatesInitialized) {
+            while (hits.length < 30 && ctCurrentPage < ctTotalPages && autoFetches < 3 && delegatesInitialized) {
                 autoFetches++;
                 ctCurrentPage++;
                 opts.page = ctCurrentPage;
-                const moreData = await searchCards(opts, apiRequest);
+                const moreData = await fetchPage();
                 if (thisToken !== ctLoadToken || !delegatesInitialized) return;
                 let moreHits = moreData?.hits || [];
                 if (!ctNsfwEnabled) moreHits = moreHits.filter(h => !h.isNSFW);
@@ -419,15 +420,8 @@ function openPreviewModal(hit) {
 
     try {
         const tagline = stripHtml(hit.tagline || '');
-        const creatorNotes = hit.pageDescription || '';
-        const tags = parseTags(hit.tags);
+        const creatorNotes = hit.description || '';
         const tokens = formatNumber(hit.totalTokens || 0);
-        const downloads = formatNumber(hit.downloads || 0);
-        const likes = formatNumber(hit.likes || 0);
-
-        const createdDate = hit.createdAt
-            ? new Date(hit.createdAt * 1000).toLocaleDateString()
-            : '';
 
         // Header
         const avatarImg = document.getElementById('ctCharAvatar');
@@ -466,38 +460,7 @@ function openPreviewModal(hit) {
         // Stats
         const tokensEl = document.getElementById('ctCharTokens');
         if (tokensEl) tokensEl.textContent = tokens;
-        const downloadsEl = document.getElementById('ctCharDownloads');
-        if (downloadsEl) downloadsEl.textContent = downloads;
-        const likesEl = document.getElementById('ctCharLikes');
-        if (likesEl) likesEl.textContent = likes;
-        const dateEl = document.getElementById('ctCharDate');
-        if (dateEl) dateEl.textContent = createdDate || 'Unknown';
-
-        // Greetings stat
-        const greetingsStat = document.getElementById('ctCharGreetingsStat');
-        const greetingsCount = document.getElementById('ctCharGreetingsCount');
-        const altGreetings = Array.isArray(hit.alternativeFirstMessage) ? hit.alternativeFirstMessage.filter(Boolean) : [];
-        if (greetingsStat) {
-            if (altGreetings.length > 0) {
-                greetingsStat.style.display = 'flex';
-                if (greetingsCount) greetingsCount.textContent = String(altGreetings.length + 1);
-            } else {
-                greetingsStat.style.display = 'none';
-            }
-        }
-
-        // Lorebook stat
-        const lorebookStat = document.getElementById('ctCharLorebookStat');
-        if (lorebookStat) {
-            lorebookStat.style.display = hit.hasLorebook ? 'flex' : 'none';
-        }
-
-        // Tags
-        const tagsEl = document.getElementById('ctCharTags');
-        if (tagsEl) {
-            tagsEl.innerHTML = tags.map(t => `<span class="browse-tag">${escapeHtml(t)}</span>`).join('');
-            requestAnimationFrame(() => applyTagsClamp(tagsEl));
-        }
+        showCtDetailStats(hit); // blank until fetchAndPopulateDetails has the card
 
         // Skeletons sync, safePurify pipeline RAF-deferred so it doesnt block the modal-open paint.
         const creatorNotesSection = document.getElementById('ctCharCreatorNotesSection');
@@ -508,9 +471,9 @@ function openPreviewModal(hit) {
         const scenarioEl = document.getElementById('ctCharScenario');
         const firstMsgSection = document.getElementById('ctCharFirstMsgSection');
         const firstMsgEl = document.getElementById('ctCharFirstMsg');
-        charDef = hit.characterDefinition || '';
-        const scenario = hit.characterScenario || '';
-        const firstMsg = hit.characterFirstMessage || '';
+        charDef = hit.definition_character_description || ''; // a preview opened from the library brings the whole card
+        const scenario = hit.definition_scenario || '';
+        const firstMsg = hit.definition_first_message || '';
         if (creatorNotesSection && creatorNotesEl) {
             if (creatorNotes && creatorNotes.trim()) {
                 creatorNotesSection.style.display = 'block';
@@ -550,59 +513,10 @@ function openPreviewModal(hit) {
             }
         });
 
-        // Alternate Greetings - collapsible details with lazy rendering (matches Chub pattern)
-        const altGreetingsSection = document.getElementById('ctCharAltGreetingsSection');
-        const altGreetingsEl = document.getElementById('ctCharAltGreetings');
-        const altGreetingsCountEl = document.getElementById('ctCharAltGreetingsCount');
-        if (altGreetingsSection) {
-            if (altGreetings.length > 0) {
-                altGreetingsSection.style.display = 'block';
-                if (altGreetingsCountEl) altGreetingsCountEl.textContent = `(${altGreetings.length})`;
-                CoreAPI.setBrowseAltGreetings(altGreetings);
-                if (altGreetingsEl) {
-                    const buildPreview = (text) => {
-                        const cleaned = (text || '').replace(/\s+/g, ' ').trim();
-                        if (!cleaned) return 'No content';
-                        return cleaned.length > 90 ? `${cleaned.slice(0, 87)}...` : cleaned;
-                    };
-                    altGreetingsEl.innerHTML = altGreetings.map((greeting, idx) => {
-                        const label = `#${idx + 1}`;
-                        const preview = escapeHtml(buildPreview(greeting));
-                        return `
-                            <details class="browse-alt-greeting" data-greeting-idx="${idx}">
-                                <summary>
-                                    <span class="browse-alt-greeting-index">${label}</span>
-                                    <span class="browse-alt-greeting-preview">${preview}</span>
-                                    <span class="browse-alt-greeting-chevron"><i class="fa-solid fa-chevron-down"></i></span>
-                                </summary>
-                                <div class="browse-alt-greeting-body"></div>
-                            </details>
-                        `;
-                    }).join('');
-                    altGreetingsEl.querySelectorAll('details.browse-alt-greeting').forEach(details => {
-                        details.addEventListener('toggle', function onToggle() {
-                            if (!details.open) return;
-                            const body = details.querySelector('.browse-alt-greeting-body');
-                            if (body && !body.dataset.rendered) {
-                                const idx = parseInt(details.dataset.greetingIdx, 10);
-                                if (altGreetings[idx] != null) {
-                                    deferRender(body, () => safePurify(formatRichText(altGreetings[idx], name, true), BROWSE_PURIFY_CONFIG));
-                                }
-                                body.dataset.rendered = '1';
-                            }
-                        }, { once: true });
-                    });
-                }
-            } else {
-                altGreetingsSection.style.display = 'none';
-                CoreAPI.setBrowseAltGreetings([]);
-            }
-        }
-
         // Example Dialogs
         const examplesSection = document.getElementById('ctCharExamplesSection');
         const examplesEl = document.getElementById('ctCharExamples');
-        const examples = hit.characterExampleMessages || '';
+        const examples = hit.definition_example_messages || '';
         if (examplesSection && examplesEl) { examplesSection.style.display = 'block'; examplesEl.innerHTML = skeletonLines(3); }
         requestAnimationFrame(() => {
             if (examplesSection) {
@@ -647,6 +561,82 @@ function openPreviewModal(hit) {
     }
 }
 
+/** The numbers, tags and greetings only a card's own page has. A listed card shows them blank at first. */
+function showCtDetailStats(card) {
+    const show = (id, shown, display = 'flex') => { const el = document.getElementById(id); if (el) el.style.display = shown ? display : 'none'; };
+    const text = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+    show('ctCharMessagesStat', card.analytics_messages != null);
+    text('ctCharMessages', formatNumber(card.analytics_messages || 0));
+    show('ctCharLikesStat', card.likes != null);
+    text('ctCharLikes', formatNumber(card.likes || 0));
+    const made = card.createdAt ? new Date(card.createdAt) : null;
+    show('ctCharDateStat', made && !isNaN(made));
+    if (made && !isNaN(made)) text('ctCharDate', made.toLocaleDateString());
+    const others = card.alternateGreetings || [];
+    show('ctCharGreetingsStat', others.length > 0);
+    text('ctCharGreetingsCount', String(others.length + 1));
+    show('ctCharLorebookStat', !!card.characterBook);
+
+    const tagsEl = document.getElementById('ctCharTags');
+    if (tagsEl) {
+        const tags = card.tags ? parseTags(card.tags) : card.contentWarnings || [];
+        tagsEl.innerHTML = tags.map(t => `<span class="browse-tag">${escapeHtml(t)}</span>`).join('');
+        requestAnimationFrame(() => applyTagsClamp(tagsEl));
+    }
+    showCtAltGreetings(others, card.name || 'Unknown');
+}
+
+/** The other greetings, each folded and rendered when it is opened. */
+function showCtAltGreetings(altGreetings, name) {
+    const altGreetingsSection = document.getElementById('ctCharAltGreetingsSection');
+    const altGreetingsEl = document.getElementById('ctCharAltGreetings');
+    const altGreetingsCountEl = document.getElementById('ctCharAltGreetingsCount');
+    if (altGreetingsSection) {
+        if (altGreetings.length > 0) {
+            altGreetingsSection.style.display = 'block';
+            if (altGreetingsCountEl) altGreetingsCountEl.textContent = `(${altGreetings.length})`;
+            CoreAPI.setBrowseAltGreetings(altGreetings);
+            if (altGreetingsEl) {
+                const buildPreview = (text) => {
+                    const cleaned = (text || '').replace(/\s+/g, ' ').trim();
+                    if (!cleaned) return 'No content';
+                    return cleaned.length > 90 ? `${cleaned.slice(0, 87)}...` : cleaned;
+                };
+                altGreetingsEl.innerHTML = altGreetings.map((greeting, idx) => {
+                    const label = `#${idx + 1}`;
+                    const preview = escapeHtml(buildPreview(greeting));
+                    return `
+                        <details class="browse-alt-greeting" data-greeting-idx="${idx}">
+                            <summary>
+                                <span class="browse-alt-greeting-index">${label}</span>
+                                <span class="browse-alt-greeting-preview">${preview}</span>
+                                <span class="browse-alt-greeting-chevron"><i class="fa-solid fa-chevron-down"></i></span>
+                            </summary>
+                            <div class="browse-alt-greeting-body"></div>
+                        </details>
+                    `;
+                }).join('');
+                altGreetingsEl.querySelectorAll('details.browse-alt-greeting').forEach(details => {
+                    details.addEventListener('toggle', function onToggle() {
+                        if (!details.open) return;
+                        const body = details.querySelector('.browse-alt-greeting-body');
+                        if (body && !body.dataset.rendered) {
+                            const idx = parseInt(details.dataset.greetingIdx, 10);
+                            if (altGreetings[idx] != null) {
+                                deferRender(body, () => safePurify(formatRichText(altGreetings[idx], name, true), BROWSE_PURIFY_CONFIG));
+                            }
+                            body.dataset.rendered = '1';
+                        }
+                    }, { once: true });
+                });
+            }
+        } else {
+            altGreetingsSection.style.display = 'none';
+            CoreAPI.setBrowseAltGreetings([]);
+        }
+    }
+}
+
 async function fetchAndPopulateDetails(hit, token) {
     if (!hit.path) return;
     const parts = hit.path.split('/');
@@ -659,7 +649,7 @@ async function fetchAndPopulateDetails(hit, token) {
 
         if (!data?.card) {
             const descEl = document.getElementById('ctCharDescription');
-            if (descEl) descEl.innerHTML = '<em style="color: var(--text-secondary, #888)">Could not load character definition. The character can still be imported with basic info.</em>';
+            if (descEl) descEl.innerHTML = '<em style="color: var(--text-secondary, #888)">Could not load the character\'s text. Importing may still work: the picture holds a copy.</em>';
             return;
         }
 
@@ -725,16 +715,12 @@ async function fetchAndPopulateDetails(hit, token) {
             }
         });
 
-        // Lorebook stat (detail API has lorebookId; search hit might not)
-        const lorebookStat = document.getElementById('ctCharLorebookStat');
-        if (lorebookStat && card.lorebookId) {
-            lorebookStat.style.display = 'flex';
-        }
+        showCtDetailStats({ ...hit, ...card });
     } catch (err) {
         debugLog('[CTBrowse] Detail fetch error:', err);
         if (token === ctDetailFetchToken) {
             const descEl = document.getElementById('ctCharDescription');
-            if (descEl) descEl.innerHTML = '<em style="color: var(--text-secondary, #888)">Could not load character definition. The character can still be imported with basic info.</em>';
+            if (descEl) descEl.innerHTML = '<em style="color: var(--text-secondary, #888)">Could not load the character\'s text. Importing may still work: the picture holds a copy.</em>';
         }
     }
 }
@@ -790,14 +776,15 @@ async function importCharacter(charData) {
         const charCreator = charData.author || charData.path?.split('/')[0] || '';
 
         // === PRE-IMPORT DUPLICATE CHECK ===
+        const full = charData._fullDetail || charData;
         const duplicateMatches = await checkCharacterForDuplicatesAsync({
             name: charName,
             creator: charCreator,
             fullPath: charData.path,
-            description: charData.characterDescription || '',
-            first_mes: charData.characterFirstMessage || '',
-            personality: charData.characterPersonality || '',
-            scenario: charData.characterScenario || ''
+            description: full.definition_character_description || '',
+            first_mes: full.definition_first_message || '',
+            personality: full.definition_personality || '',
+            scenario: full.definition_scenario || ''
         });
 
         if (duplicateMatches && duplicateMatches.length > 0) {
@@ -1306,6 +1293,7 @@ function doSearch() {
     const val = (input?.value || '').trim();
 
     // Clear author banner if user typed a manual search
+    ctAuthor = '';
     const authorBanner = document.getElementById('ctAuthorBanner');
     if (authorBanner) authorBanner.classList.add('hidden');
 
@@ -1320,14 +1308,15 @@ function doSearch() {
 }
 
 function filterByAuthor(authorName) {
-    ctCurrentSearch = authorName;
+    ctAuthor = authorName;
+    ctCurrentSearch = '';
     ctCurrentPage = 1;
 
     const input = document.getElementById('ctSearchInput');
-    if (input) input.value = authorName;
+    if (input) input.value = '';
 
     const clearBtn = document.getElementById('ctClearSearchBtn');
-    if (clearBtn) clearBtn.classList.toggle('hidden', !authorName);
+    if (clearBtn) clearBtn.classList.add('hidden');
 
     const banner = document.getElementById('ctAuthorBanner');
     const bannerName = document.getElementById('ctAuthorBannerName');
@@ -1347,6 +1336,7 @@ function clearCtAuthorFilter() {
     const banner = document.getElementById('ctAuthorBanner');
     if (banner) banner.classList.add('hidden');
 
+    ctAuthor = '';
     ctCurrentSearch = '';
     ctCurrentPage = 1;
 
@@ -1591,13 +1581,7 @@ class ChartavernBrowseView extends BrowseView {
 
     getSettingsConfig() {
         return {
-            browseSortOptions: [
-                { value: 'most_popular', label: 'Most Popular' },
-                { value: 'trending', label: 'Trending' },
-                { value: 'newest', label: 'Newest' },
-                { value: 'oldest', label: 'Oldest' },
-                { value: 'most_likes', label: 'Most Liked' },
-            ],
+            browseSortOptions: Object.entries(CT_SORT_OPTIONS).map(([value, label]) => ({ value, label })),
             followingSortOptions: [],
             viewModes: [],
         };
@@ -1624,11 +1608,7 @@ class ChartavernBrowseView extends BrowseView {
             <!-- Sort -->
             <div class="browse-sort-container">
                 <select id="ctSortSelect" class="glass-select" title="Sort order">
-                    <option value="most_popular" selected>🔥 Most Popular</option>
-                    <option value="trending">📈 Trending</option>
-                    <option value="newest">🆕 Newest</option>
-                    <option value="oldest">🕐 Oldest</option>
-                    <option value="most_likes">❤️ Most Liked</option>
+                    ${Object.entries(CT_SORT_OPTIONS).map(([v, label]) => `<option value="${v}"${v === 'popular' ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('\n                    ')}
                 </select>
             </div>
 
@@ -1709,7 +1689,7 @@ class ChartavernBrowseView extends BrowseView {
                 <div id="ctAuthorBanner" class="browse-author-banner hidden">
                     <div class="browse-author-banner-content">
                         <i class="fa-solid fa-magnifying-glass"></i>
-                        <span>Searching for <strong id="ctAuthorBannerName">Author</strong> <span class="browse-author-banner-hint">(keyword search — may include unrelated results)</span></span>
+                        <span>Characters by <strong id="ctAuthorBannerName">Author</strong></span>
                     </div>
                     <div class="browse-author-banner-actions">
                         <button id="ctClearAuthorBtn" class="glass-btn icon-only" title="Clear author filter">
@@ -1844,17 +1824,17 @@ class ChartavernBrowseView extends BrowseView {
                             <i class="fa-solid fa-message"></i>
                             <span id="ctCharTokens">0</span> tokens
                         </div>
-                        <div class="browse-stat">
-                            <i class="fa-solid fa-download"></i>
-                            <span id="ctCharDownloads">0</span> downloads
+                        <div class="browse-stat" id="ctCharMessagesStat" style="display: none;">
+                            <i class="fa-solid fa-comments"></i>
+                            <span id="ctCharMessages">0</span> messages
                         </div>
-                        <div class="browse-stat">
+                        <div class="browse-stat" id="ctCharLikesStat" style="display: none;">
                             <i class="fa-solid fa-heart"></i>
                             <span id="ctCharLikes">0</span> likes
                         </div>
-                        <div class="browse-stat">
+                        <div class="browse-stat" id="ctCharDateStat" style="display: none;">
                             <i class="fa-solid fa-calendar"></i>
-                            <span id="ctCharDate">Unknown</span>
+                            <span id="ctCharDate"></span>
                         </div>
                         <div class="browse-stat" id="ctCharGreetingsStat" style="display: none;">
                             <i class="fa-solid fa-comment-dots"></i>
@@ -1949,9 +1929,9 @@ class ChartavernBrowseView extends BrowseView {
 
     applyDefaults(defaults) {
         if (defaults.sort) {
-            ctSortMode = defaults.sort;
+            ctSortMode = ctSort(defaults.sort); // a saved default may hold a name from before the site's redesign
             const el = document.getElementById('ctSortSelect');
-            if (el) el.value = defaults.sort;
+            if (el) el.value = ctSortMode;
         }
         if (defaults.hideOwned) {
             ctFilterHideOwned = true;
@@ -1982,7 +1962,8 @@ class ChartavernBrowseView extends BrowseView {
             ctExcludeTags = new Set();
             ctMinTokens = 0;
             ctMaxTokens = 0;
-            ctSortMode = 'most_popular';
+            ctSortMode = 'popular';
+            ctAuthor = '';
             ctNsfwEnabled = false;
             ctSelectedChar = null;
         }
