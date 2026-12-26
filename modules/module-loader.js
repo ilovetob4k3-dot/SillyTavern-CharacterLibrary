@@ -355,6 +355,7 @@ async function initModuleSystem() {
     // during character grid rendering (link indicators, taglines, etc.)
     loadModuleCSS('./providers/browse-shared.css');
     loadModuleCSS('./providers/saved-searches.css');
+    loadModuleCSS('./providers/saved-later.css');
     loadModuleCSS('./providers/filter-sheet/filter-sheet.css');
     loadModuleCSS('./providers/chub/chub-browse.css');
     loadModuleCSS('./providers/chartavern/chartavern-browse.css');
@@ -397,6 +398,13 @@ async function initModuleSystem() {
         }
         window.ProviderRegistry = ProviderRegistry;
         window.closeActiveBrowseDropdowns = ProviderRegistry.closeActiveBrowseDropdowns;
+        try {
+            const { initSavedLater } = await import('./providers/saved-later-ui.js');
+            initSavedLater();
+            document.dispatchEvent(new CustomEvent('cl-saved-later-changed')); // the phone's search bar shows the count
+        } catch (err) {
+            console.warn('[ModuleLoader] Saved for later failed to start:', err);
+        }
         window.debugLog?.(`[ModuleLoader] Providers registered and initialized (${ProviderRegistry.getAllProviders().length}/${providerImports.length})`);
     }
 

@@ -399,6 +399,14 @@ class BotbooruBrowseView extends BrowseView {
 
     get previewModalId() { return 'botbooruCharModal'; }
 
+    get savedCardAttr() { return 'postId'; }
+    savedPreviewFor(card) {
+        const key = card.dataset.postId;
+        return key ? (bbCardLookup.get(key) || bbPosts.find(p => String(p.id) === key) || bbTimelinePosts.find(p => String(p.id) === key)) || null : null;
+    }
+    savedKeyOf(hit) { return hit ? String(hit.id ?? '') : null; }
+    savedInLibrary(hit) { return !!hit && isPostInLocalLibrary(hit); }
+
     _getImageGridIds() {
         return bbViewMode === 'following' ? ['botbooruTimelineGrid'] : ['botbooruGrid'];
     }
@@ -2721,6 +2729,7 @@ function closeBotbooruCharPreview() {
 }
 
 async function openBotbooruCharPreview(post) {
+    botbooruBrowseView.offerSaveInPreview(post);
     const thisPreview = ++bbPreviewToken;
     bbSelectedPost = post;
     bbSelectedDetail = null;

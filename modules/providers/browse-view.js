@@ -4,6 +4,7 @@ import CoreAPI from '../core-api.js';
 import { readFeatures, writeFeatures, listSearches, getSearch, saveSearch, deleteSearch, renameSearch, duplicateSearch, restoreSearch } from './saved-browse-state.js';
 import { FilterSheet } from './filter-sheet/filter-sheet.js';
 import { showUndoToast, openSaveNew, openSavedMenu, closeSavedMenu } from './filter-sheet/saved-menu.js';
+import { offerSaveInPreview } from './saved-later-ui.js';
 import { esc, renderChipStrip, renderSavedRow, savedTapAction, sameState, realChipCount, markSticky } from './filter-sheet/sheet-model.js';
 
 const savedStore = { get: (k) => CoreAPI.getSetting(k), set: (k, v) => CoreAPI.setSetting(k, v) };
@@ -2443,6 +2444,19 @@ export class BrowseView {
      * @returns {string|null}
      */
     get previewModalId() { return null; }
+
+    // ── Saved for later (saved-later-ui.js) ──
+
+    /** The card element's data attribute that holds its key, as a dataset name ('cdxSlug'). Null: no bookmark. */
+    get savedCardAttr() { return null; }
+    /** The source's object for a card element: what a tap on the card opens. */
+    savedPreviewFor(cardEl) { return null; }
+    /** A card object's key: the value its card element carries in savedCardAttr. */
+    savedKeyOf(preview) { return null; }
+    /** Whether a kept card is in the library now. */
+    savedInLibrary(preview) { return false; }
+    /** The source's preview calls this as it opens a card, so it can be saved from there too. */
+    offerSaveInPreview(preview) { offerSaveInPreview(this, preview); }
 
     /**
      * Close the preview modal with proper cleanup (abort fetches, release memory, etc.).

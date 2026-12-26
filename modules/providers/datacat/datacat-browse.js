@@ -2216,6 +2216,7 @@ let datacatDetailFetchPromise = null;
 let datacatLastCreatorNotes = '';
 
 function openPreviewModal(hit) {
+    datacatBrowseView.offerSaveInPreview(hit);
     datacatSelectedChar = hit;
 
     // Ensure modal DOM exists and event listeners are wired even when called
@@ -3639,6 +3640,14 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
     }
 
     get previewModalId() { return 'datacatCharModal'; }
+
+    get savedCardAttr() { return 'datacatId'; }
+    savedPreviewFor(card) {
+        const key = card.dataset.datacatId;
+        return key ? (datacatCharacters.find(c => String(getCharId(c)) === key) || datacatFollowingCharacters.find(c => String(getCharId(c)) === key)) || null : null;
+    }
+    savedKeyOf(hit) { return hit ? String(getCharId(hit) ?? '') : null; }
+    savedInLibrary(hit) { return !!hit && isCharInLocalLibrary(hit); }
 
     getSettingsConfig() {
         return {

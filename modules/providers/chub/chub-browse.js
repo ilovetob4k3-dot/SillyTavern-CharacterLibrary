@@ -298,6 +298,14 @@ class ChubBrowseView extends BrowseView {
 
     get previewModalId() { return 'chubCharModal'; }
 
+    get savedCardAttr() { return 'fullPath'; }
+    savedPreviewFor(card) {
+        const key = card.dataset.fullPath;
+        return key ? (chubCardLookup.get(key) || chubTimelineLookup.get(key) || chubCharacters.find(c => getChubFullPath(c) === key) || chubTimelineCharacters.find(c => getChubFullPath(c) === key)) || null : null;
+    }
+    savedKeyOf(hit) { return hit ? getChubFullPath(hit) : null; }
+    savedInLibrary(hit) { return !!hit && isCharInLocalLibrary(hit); }
+
     _getImageGridIds() {
         return chubViewMode === 'timeline'
             ? ['chubTimelineGrid']
@@ -3467,6 +3475,7 @@ function closeChubCharPreview() {
 }
 
 async function openChubCharPreview(char) {
+    chubBrowseView.offerSaveInPreview(char);
     // Abort any in-flight detail fetch from a previous preview
     abortChubDetailFetch();
     chubSelectedChar = char;

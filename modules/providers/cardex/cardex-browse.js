@@ -505,6 +505,7 @@ function stampImportButton(row) {
 
 /** Open the preview for a grid row, or for a linked character's detail. */
 function openPreviewModal(row) {
+    cardexBrowseView.offerSaveInPreview(row);
     if (!row?.slug) return;
     cdxSelected = row;
     cdxDetail = row.jsonUrl ? row : null;
@@ -825,6 +826,14 @@ class CardexBrowseView extends BrowseView {
     }
 
     get previewModalId() { return 'cdxCharModal'; }
+
+    get savedCardAttr() { return 'cdxSlug'; }
+    savedPreviewFor(card) {
+        const key = card.dataset.cdxSlug;
+        return key ? cdxRows.find(r => r.slug === key) || null : null;
+    }
+    savedKeyOf(hit) { return hit ? hit.slug : null; }
+    savedInLibrary(hit) { return !!hit && isCharInLocalLibrary(hit); }
 
     getSettingsConfig() {
         return { browseSortOptions: CARDEX_SORTS.map(s => ({ value: s.value, label: s.label })), followingSortOptions: [], viewModes: [] };

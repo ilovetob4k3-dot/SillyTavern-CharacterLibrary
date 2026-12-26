@@ -564,6 +564,7 @@ function updatePygFiltersButton() {
 let pygDetailFetchToken = 0;
 
 function openPreviewModal(hit) {
+    pygmalionBrowseView.offerSaveInPreview(hit);
     pygSelectedChar = hit;
 
     const modal = document.getElementById('pygCharModal');
@@ -2403,6 +2404,14 @@ class PygmalionBrowseView extends BrowseView {
     }
 
     get previewModalId() { return 'pygCharModal'; }
+
+    get savedCardAttr() { return 'pygId'; }
+    savedPreviewFor(card) {
+        const key = card.dataset.pygId;
+        return key ? (pygCharacters.find(c => c.id === key) || pygFollowingCharacters.find(c => c.id === key)) || null : null;
+    }
+    savedKeyOf(hit) { return hit ? hit.id : null; }
+    savedInLibrary(hit) { return !!hit && isCharInLocalLibrary(hit); }
     get hasModeToggle() { return true; }
 
     getSettingsConfig() {

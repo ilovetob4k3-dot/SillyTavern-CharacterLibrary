@@ -1014,9 +1014,26 @@ html.cl-mobile .mobile-sheet-item .mobile-sheet-check { margin-left: auto; flex-
 html.cl-mobile .mobile-sheet-item .mobile-sheet-item-label { flex: 1; min-width: 0; }
 
 /* JS injects kebab + quick-import; cl-browse-quick-import on <html> picks one */
-html.cl-mobile .browse-char-modal .modal-controls .action-btn:not(.mobile-more-actions-btn):not(.mobile-quick-import-btn) {
+html.cl-mobile .browse-char-modal .modal-controls .action-btn:not(.mobile-more-actions-btn):not(.mobile-quick-import-btn):not(.cl-save-later-preview) {
     display: none !important;
 }
+/* Save for later stays in the header as a bookmark beside the quick-import or ⋮ button (saved-later-ui.js) */
+html.cl-mobile .browse-char-modal .modal-controls .cl-save-later-preview {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 38px;
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    border: 1px solid var(--glass-border);
+    color: var(--text-primary);
+    font-size: var(--font-lg);
+    touch-action: manipulation;
+}
+html.cl-mobile .cl-save-later-preview .cl-save-later-text { display: none; }
 html.cl-mobile .mobile-more-actions-btn,
 html.cl-mobile .mobile-quick-import-btn {
     display: none;
@@ -3157,6 +3174,26 @@ html.cl-mobile .mobile-search-bar-btn {
     touch-action: manipulation;
 }
 html.cl-mobile .mobile-search-bar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html.cl-mobile .mobile-search-bar-saved {
+    flex: none;
+    min-width: 56px;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 0 12px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-md);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+html.cl-mobile .mobile-search-bar-saved i { color: var(--accent); }
+html.cl-mobile .mobile-search-bar-saved.hidden { display: none; }
 .mobile-search-bar { display: none; }
 
 /* --- Mobile online search overlay (opened from the search bar) --- */

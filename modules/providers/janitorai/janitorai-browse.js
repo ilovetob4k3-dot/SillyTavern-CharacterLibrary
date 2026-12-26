@@ -521,6 +521,7 @@ const MODAL_TEXT_IDS = [
 ];
 
 function openPreviewModal(hit) {
+    janitoraiBrowseView.offerSaveInPreview(hit);
     jaSelectedChar = hit;
 
     const modal = document.getElementById('janitoraiCharModal');
@@ -2001,6 +2002,14 @@ class JanitoraiBrowseView extends BrowseView {
     }
 
     get previewModalId() { return 'janitoraiCharModal'; }
+
+    get savedCardAttr() { return 'janitoraiId'; }
+    savedPreviewFor(card) {
+        const key = card.dataset.janitoraiId;
+        return key ? jaCharacters.find(c => String(c.character_id || c.id) === key) || null : null;
+    }
+    savedKeyOf(hit) { return hit ? String(hit.character_id || hit.id || '') : null; }
+    savedInLibrary(hit) { return !!hit && isCharInLocalLibrary(hit); }
 
     get hasModeToggle() { return true; }
 

@@ -415,6 +415,7 @@ let jannyDetailFetchToken = 0;
 let jannyDetailFetchPromise = null;
 
 function openPreviewModal(hit) {
+    jannyBrowseView.offerSaveInPreview(hit);
     jannySelectedChar = hit;
 
     const modal = document.getElementById('jannyCharModal');
@@ -1211,6 +1212,14 @@ class JannyBrowseView extends BrowseView {
     }
 
     get previewModalId() { return 'jannyCharModal'; }
+
+    get savedCardAttr() { return 'jannyId'; }
+    savedPreviewFor(card) {
+        const key = card.dataset.jannyId;
+        return key ? jannyCharacters.find(c => String(c.id) === key) || null : null;
+    }
+    savedKeyOf(hit) { return hit ? String(hit.id ?? '') : null; }
+    savedInLibrary(hit) { return !!hit && isCharInLocalLibrary(hit); }
 
     getSettingsConfig() {
         return {

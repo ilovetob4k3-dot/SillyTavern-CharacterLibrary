@@ -402,6 +402,7 @@ async function loadCharacters(append = false) {
 let ctDetailFetchToken = 0;
 
 function openPreviewModal(hit) {
+    chartavernBrowseView.offerSaveInPreview(hit);
     ctSelectedChar = hit;
 
     const modal = document.getElementById('ctCharModal');
@@ -1578,6 +1579,14 @@ class ChartavernBrowseView extends BrowseView {
     }
 
     get previewModalId() { return 'ctCharModal'; }
+
+    get savedCardAttr() { return 'ctPath'; }
+    savedPreviewFor(card) {
+        const key = card.dataset.ctPath;
+        return key ? ctCharacters.find(c => c.path === key) || null : null;
+    }
+    savedKeyOf(hit) { return hit ? hit.path : null; }
+    savedInLibrary(hit) { return !!hit && isCharInLocalLibrary(hit); }
 
     getSettingsConfig() {
         return {

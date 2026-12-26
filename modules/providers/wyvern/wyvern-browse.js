@@ -232,6 +232,14 @@ class WyvernBrowseView extends BrowseView {
 
     get previewModalId() { return 'wyvernCharModal'; }
 
+    get savedCardAttr() { return 'charId'; }
+    savedPreviewFor(card) {
+        const key = card.dataset.charId;
+        return key ? (wyvernCardLookup.get(key) || wyvernCharacters.find(c => c.id === key) || wyvernFollowingCharacters.find(c => c.id === key)) || null : null;
+    }
+    savedKeyOf(hit) { return hit ? hit.id : null; }
+    savedInLibrary(hit) { return !!hit && isCharInLocalLibrary(hit); }
+
     _getImageGridIds() {
         return ['wyvernGrid', 'wyvernFollowingGrid'];
     }
@@ -2404,6 +2412,7 @@ function abortWyvernDetailFetch() {
 }
 
 async function openWyvernCharPreview(char) {
+    wyvernBrowseView.offerSaveInPreview(char);
     abortWyvernDetailFetch();
     wyvernSelectedChar = char;
 

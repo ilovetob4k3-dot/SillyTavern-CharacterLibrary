@@ -1029,8 +1029,15 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         bar.className = 'mobile-search-bar';
         bar.innerHTML = '<button type="button" class="mobile-search-bar-btn">'
             + '<i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>'
-            + '<span class="mobile-search-bar-text"></span></button>';
+            + '<span class="mobile-search-bar-text"></span></button>'
+            // cards kept to come back to (saved-later-ui.js); Online only
+            + '<button type="button" class="mobile-search-bar-saved hidden" aria-label="Saved for later">'
+            + '<i class="fa-solid fa-bookmark" aria-hidden="true"></i><span class="mobile-search-bar-count"></span></button>';
         gallery.insertBefore(bar, gallery.firstChild);
+        bar.querySelector('.mobile-search-bar-saved').addEventListener('click', () => {
+            window.hapticFeedback?.(8);
+            window.clSavedForLater?.open();
+        });
 
         bar.querySelector('.mobile-search-bar-btn').addEventListener('click', () => {
             window.hapticFeedback?.(8);
@@ -1050,6 +1057,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         document.getElementById('searchInput')?.addEventListener('input', refresh);
         // a source's search or filters changed, or another source opened (browse-view.js, provider-registry.js)
         document.addEventListener('cl-browse-top-changed', refresh);
+        document.addEventListener('cl-saved-later-changed', refresh);
         refresh();
     }
 
@@ -1071,6 +1079,11 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             const typed = document.getElementById('searchInput')?.value?.trim();
             text.textContent = typed || (view === 'chats' ? 'Search chats' : 'Search characters');
         }
+        const saved = bar.querySelector('.mobile-search-bar-saved');
+        const n = window.clSavedForLater?.count?.() ?? null;
+        saved.classList.toggle('hidden', view !== 'online' || n === null);
+        bar.querySelector('.mobile-search-bar-count').textContent = n ? String(n) : '';
+        saved.setAttribute('aria-label', n ? `Saved for later, ${n}` : 'Saved for later');
         bar.classList.remove('mobile-search-bar--away');
     }
 
@@ -3810,8 +3823,9 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             const menu = document.createElement('div');
             menu.className = 'mobile-more-actions-menu';
 
+            // Save for later keeps its own button in the header
             const originals = controls.querySelectorAll(
-                '.action-btn:not(.mobile-more-actions-btn)'
+                '.action-btn:not(.mobile-more-actions-btn):not(.cl-save-later-preview)'
             );
             originals.forEach(orig => {
                 if (orig.classList.contains('close-btn')) return;
