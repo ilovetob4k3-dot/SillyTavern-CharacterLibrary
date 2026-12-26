@@ -177,7 +177,6 @@ test('tag lookups: an older reply never replaces a newer one', async () => {
     assert.deepEqual(lookups.tags.map(r => r.slug), ['elf']);
     assert.equal(lookups.tags[0].place, null);
     assert.equal(lookups.tagsMore, 'Load more matches');
-    assert.equal(typeof lookups.tagTargets, 'function');
 });
 
 test('tag lookups: Load more follows next and the box text drops a leading minus', async () => {
@@ -452,7 +451,6 @@ test('tag chips, or-with targets and saved summaries show cardex tag names, not 
     assert.equal(lookups.tagLabel('elf-girl'), 'elf girl');
     // a slug no lookup has named: without its leading U+FE0F and "-"
     assert.equal(lookups.tagLabel('\uFE0F-dwarf'), 'dwarf');
-    assert.deepEqual(lookups.tagTargets('knight').map(t => t.label), ['elf girl or dwarf', 'elf', 'orc']);
     const labels = spec.chips(st).filter(c => /^(tag|group|notTag):/.test(c.id)).map(c => c.label);
     assert.deepEqual(labels, ['+ elf', '+ orc', 'Any of elf girl or dwarf', '− goblin']);
     saveSearch(store, CARDEX_ID, 'named tags', st);

@@ -256,12 +256,7 @@ function fandomAction(state, value, remove) {
 }
 
 function tagAction(state, action) {
-    const { op, tag } = action;
-    if (op === 'or' && tagPlace(state, TAG_KEYS, tag) !== 'or') {
-        return setPath(state, ['_ui', 'orOpen'], state._ui?.orOpen === tag ? null : tag);
-    }
-    const next = applyTagOp(state, TAG_KEYS, action, { max: MAX_TAGS }).state;
-    return state._ui?.orOpen ? setPath(next, ['_ui', 'orOpen'], null) : next;
+    return applyTagOp(state, TAG_KEYS, action, { max: MAX_TAGS }).state;
 }
 
 // Saucepan's tags are lower case with underscores; "," and "|" are never part of one

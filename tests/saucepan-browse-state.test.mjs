@@ -158,32 +158,24 @@ test('the sticky openDefinition feature applies before the first load', async ()
     }
 });
 
-test('tag rows: Saucepan’s list in its order, 8 at a time, no counts', () => {
+test('tag chips: Saucepan’s whole list in its order, no counts and nothing more to fetch (the sheet pages it)', () => {
     const spec = view.getSheetSpec();
-    const st = withUi(fresh());
-    const first = spec.lookups(st);
-    assert.deepEqual(first.tags.map(r => r.slug), SAUCEPAN_TAG_LIST.slice(0, 8).map(t => t.slug));
+    const first = spec.lookups(withUi(fresh()));
+    assert.deepEqual(first.tags.slice(0, SAUCEPAN_TAG_LIST.length).map(r => r.slug), SAUCEPAN_TAG_LIST.map(t => t.slug));
     assert.equal(first.tags[0].label, SAUCEPAN_TAG_LIST[0].label);
     assert.equal(first.tags[0].count, null);
-    assert.equal(first.tagsMore, 'Load more tags');
-    spec.onMore('tags');
-    assert.equal(spec.lookups(st).tags.length, 16);
+    assert.equal(first.tagsMore, undefined);
+    assert.equal(spec.onMore, undefined);
 });
 
-test('tag rows: typed text matches the label or the slug; a new word starts at 8 again', () => {
+test('tag chips: typed text matches the label or the slug, and a minus in front still finds the tag', () => {
     const spec = view.getSheetSpec();
     const rows = spec.lookups(withUi(fresh(), { text: { tags: 'lesbian' } })).tags;
     assert.ok(rows.some(r => r.slug === 'wlw' && r.label === SAUCEPAN_TAG_LIST.find(t => t.slug === 'wlw').label), JSON.stringify(rows));
     assert.ok(rows.every(r => /lesbian/i.test(r.label) || r.slug.includes('lesbian')));
     // slug words, typed with spaces, and a leading minus
     assert.ok(spec.lookups(withUi(fresh(), { text: { tags: '-slow burn' } })).tags.some(r => r.slug === 'slow_burn'));
-    const a = withUi(fresh(), { text: { tags: 'a' } });
-    spec.lookups(a);
-    spec.onMore('tags');
-    assert.equal(spec.lookups(a).tags.length, 16);
-    assert.equal(spec.lookups(a).tagsMore, 'Load more matches');
-    assert.equal(spec.lookups(withUi(fresh(), { text: { tags: 'e' } })).tags.length, 8);
-    // the row knows where the tag sits
+    // the chip knows where the tag sits
     assert.equal(spec.lookups(withUi({ ...fresh(), excludedTags: ['wlw'] }, { text: { tags: 'lesbian' } }))
         .tags.find(r => r.slug === 'wlw').place, 'exc');
 });
@@ -200,11 +192,10 @@ test('tag rows include tags seen in results, named from the slug', async () => {
     }
 });
 
-test('or-with targets and chips use the site’s tag names', () => {
+test('chips use the site’s tag names', () => {
     const spec = view.getSheetSpec();
     const st = { ...fresh(), tags: ['wlw'], fandoms: [] };
     const wlw = SAUCEPAN_TAG_LIST.find(t => t.slug === 'wlw').label;
-    assert.deepEqual(spec.lookups(withUi(st)).tagTargets('mlm').map(t => t.label), [wlw]);
     assert.equal(spec.chips(st).find(c => c.id === 'tag:wlw').label, `+ ${wlw}`);
     assert.equal(spec.chips({ ...fresh(), tags: ['not_a_listed_tag'] }).find(c => c.id === 'tag:not_a_listed_tag').label, '+ not a listed tag');
 });

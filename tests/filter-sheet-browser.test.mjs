@@ -129,7 +129,7 @@ test("an async refresh while a box is being typed in keeps the box, its caret an
         const now = document.querySelector('input[data-key="tags"]');
         return {
             same: now.mark === 1, focused: document.activeElement === now, caret: [now.selectionStart, now.selectionEnd],
-            rows: [...document.querySelectorAll('.fs-tag-row .fs-tag-op--plus')].map(b => b.dataset.tag),
+            rows: [...document.querySelectorAll('.fs-chip-grid .fs-tag-chip')].map(b => b.dataset.tag),
         };
     });
     assert.deepEqual(r, { same: true, focused: true, caret: [0, 0], rows: ['elf', 'elder'] });
@@ -191,18 +191,62 @@ test('a kept select still takes new options and a new value from the re-render',
     assert.deepEqual(r, { sameNode: true, options: ['new', 'top', 'old', 'tokens'], value: 'old' });
 });
 
-test("after a row's + is pressed, focus stays on that row's +, not on the new chip's ✕", { skip: missing }, async () => {
+test("after a tag chip is tapped, focus stays on that chip, not on the new chosen chip's ✕", { skip: missing }, async () => {
     const page = await openDesktop();
-    await page.focus('.fs-tag-row .fs-tag-op--plus[data-tag="elf"]');
+    await page.focus('.fs-chip-grid .fs-tag-chip[data-tag="elf"]');
     await page.keyboard.press('Space');
     const r = await page.evaluate(() => {
         const a = document.activeElement;
-        return {
-            tags: sheet.state.tags, inRow: !!a.closest('.fs-rows'), inChips: !!a.closest('.fs-chips'),
-            op: a.dataset.op, tag: a.dataset.tag, chip: !!document.querySelector('.fs-chips .fs-chip-x[data-tag="elf"]'),
-        };
+        return { tags: sheet.state.tags, inGrid: !!a.closest('.fs-chip-grid'), tag: a.dataset.tag, pressed: a.getAttribute('aria-pressed'), chip: !!document.querySelector('.fs-chips .fs-chip-x[data-tag="elf"]') };
     });
-    assert.deepEqual(r, { tags: ['elf'], inRow: true, inChips: false, op: 'plus', tag: 'elf', chip: true });
+    assert.deepEqual(r, { tags: ['elf'], inGrid: true, tag: 'elf', pressed: 'true', chip: true });
+});
+
+test('with the “or” brush, two taps make a group and focus follows each chip though its action changed', { skip: missing }, async () => {
+    const page = await openDesktop();
+    await page.click('.fs-brush [data-value="or"]');
+    const seen = [];
+    for (const tag of ['orc', 'dwarf', 'elf']) {
+        await page.focus(`.fs-chip-grid .fs-tag-chip[data-tag="${tag}"]`);
+        await page.keyboard.press('Space');
+        seen.push(await page.evaluate(() => [document.activeElement.dataset.tag, document.activeElement.dataset.op]));
+    }
+    const state = await page.evaluate(() => ({ tags: sheet.state.tags, anyTags: sheet.state.anyTags }));
+    assert.deepEqual(seen, [['orc', 'plus'], ['dwarf', 'ungroup'], ['elf', 'ungroup']]);
+    assert.deepEqual(state, { tags: [], anyTags: [['orc', 'dwarf', 'elf']] });
+});
+
+test('a tapped chip stays under the finger when the chosen chips above it grow', { skip: missing }, async () => {
+    const page = await newPage(chrome, { width: 1200, height: 420 });
+    await page.goto(chrome.url('/desktop.html'));
+    await page.waitForFunction('window.ready');
+    await page.evaluate(() => makeSheet());
+    await sleep(350);
+    const at = () => page.evaluate(() => document.querySelector('.fs-tag-chip[data-tag="dwarf"]').getBoundingClientRect().top);
+    await page.evaluate(() => { const c = document.querySelector('.fs-tag-chip[data-tag="dwarf"]'); c.scrollIntoView({ block: 'center' }); });
+    const before = await at();
+    await page.click('.fs-tag-chip[data-tag="dwarf"]');
+    const after = await at();
+    assert.ok(Math.abs(after - before) < 2, `moved from ${before} to ${after}`);
+});
+
+test('the tag pager steps through the list, and asks the source for more at the end', { skip: missing }, async () => {
+    const page = await openDesktop();
+    const r = await page.evaluate(async () => {
+        window.TAGS = Array.from({ length: 20 }, (_, i) => ({ slug: `t${i}`, label: `T${i}` }));
+        window.moreCalls = [];
+        sheet.opts.onMore = (key) => window.moreCalls.push(key);
+        const base = sheet.opts.lookups;
+        sheet.opts.lookups = (s) => ({ ...base(s), tagsMore: 'More' });
+        sheet.refresh();
+        const first = document.querySelectorAll('.fs-tag-chip').length;
+        document.querySelector('.fs-pager [aria-label="More"]').click();
+        const second = [...document.querySelectorAll('.fs-tag-chip')].map(c => c.dataset.tag);
+        const range = document.querySelector('.fs-page-range').textContent;
+        document.querySelector('.fs-pager [aria-label="More"]').click();
+        return { first, second: [second[0], second.length], range, moreCalls: window.moreCalls };
+    });
+    assert.deepEqual(r, { first: 16, second: ['t16', 4], range: '17–20 of 20+', moreCalls: ['tags'] });
 });
 
 test("after an author row is ticked, focus stays on that row, not on the new chip's ✕", { skip: missing }, async () => {

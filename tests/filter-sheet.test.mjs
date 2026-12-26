@@ -64,7 +64,7 @@ test('reduceUi: uiToggle flips _ui.open[key], creating what is missing', () => {
 test('reduceUi: lookup stores the typed text and keeps the rest of _ui', () => {
     const start = frozen({ _ui: { orOpen: 'elf', text: { authors: 'bo' } } });
     assert.deepEqual(reduceUi(start, { type: 'lookup', key: 'tags', value: 'el' })._ui,
-        { orOpen: 'elf', text: { authors: 'bo', tags: 'el' } });
+        { orOpen: 'elf', text: { authors: 'bo', tags: 'el' }, page: { tags: 0 } });
 });
 
 test('reduceUi: source mode stores _ui.mode[key]', () => {
@@ -315,16 +315,16 @@ test('Escape during IME composition does not close the sheet, in the panel or on
 
 // ── a tapped list row stays under the finger ──
 // Rows sit directly in .fs-rows. A fake row knows its first control and where it is on screen.
-function fakeRow(dataset, top, { isControl = false } = {}) {
+function fakeRow(dataset, top, { isControl = false, inside = '.fs-rows > *' } = {}) {
     const row = { top, dataset: isControl ? dataset : {}, getBoundingClientRect() { return { top: this.top }; } };
     const control = isControl ? row : { dataset };
     row.matches = (sel) => isControl && sel === '[data-fs-action]';
     row.querySelector = (sel) => (sel === '[data-fs-action]' && !isControl ? control : null);
-    control.closest = (sel) => (sel === '.fs-rows > *' ? row : null);
+    control.closest = (sel) => (sel.split(', ').includes(inside) ? row : null);
     if (isControl) row.closest = control.closest;
     return { row, control };
 }
-const fakeBody = (rows, scrollTop = 100) => ({ scrollTop, querySelectorAll: (sel) => (sel === '.fs-rows > *' ? rows : []) });
+const fakeBody = (rows, scrollTop = 100) => ({ scrollTop, querySelectorAll: (sel) => (sel.split(', ').includes('.fs-rows > *') ? rows : []) });
 
 test('rowAnchor: a control in a list row gives that row, known by its first control, and where it sits', () => {
     const { control } = fakeRow({ fsAction: 'tag', op: 'plus', tag: 'elf' }, 406);
@@ -357,6 +357,16 @@ test('keepRow: the row moved up (a chip removed): scrolls back up by as much', (
     const body = fakeBody([fakeRow({ fsAction: 'author', op: 'toggle', id: 'chub/bob' }, 341).row], 200);
     keepRow(body, anchor);
     assert.equal(body.scrollTop, 162);
+});
+
+test('a tag chip is known by its tag, not its next action: picking it changes what a tap does, and it still stays put', () => {
+    const before = fakeRow({ fsAction: 'tag', op: 'plus', tag: 'elf', orPend: '', twin: 'tag:elf' }, 406, { isControl: true, inside: '.fs-chip-grid > *' }).control;
+    const anchor = rowAnchor(before);
+    assert.deepEqual(anchor, { key: 'tag:elf', top: 406 });
+    const after = fakeRow({ fsAction: 'tag', op: 'plus', tag: 'elf', twin: 'tag:elf' }, 446, { isControl: true, inside: '.fs-chip-grid > *' }).row;
+    const body = fakeBody([after], 100);
+    keepRow(body, anchor);
+    assert.equal(body.scrollTop, 140);
 });
 
 test('keepRow: leaves the scroll alone when the row is gone or there is no anchor', () => {

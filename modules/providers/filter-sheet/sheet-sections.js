@@ -1,7 +1,7 @@
 // Section markup for the shared filter sheet. Pure (node-testable): state and lookups in, HTML out.
 // The sheet controller turns each control's data-fs-* attributes into an action.
 // A state key may be a dotted path ('must.playbooks').
-// state._ui holds what is on screen only (never saved): orOpen, open[key], mode[key], text[key].
+// state._ui holds what is on screen only (never saved): brush, orPending, orFresh, open[key], mode[key], text[key], page[key].
 
 import { esc } from './sheet-model.js';
 
@@ -139,49 +139,106 @@ function tagChosen({ inc, exc, groups }, state, name) {
     return all.length ? `<div class="fs-chips">${all.join('')}</div>` : '';
 }
 
-function orWith(tag, targets) {
-    return '<div class="fs-or-with"><span class="fs-or-lead">or with</span>'
-        + targets.map(({ label, target }) => button('fs-or-target', {
-            fsAction: 'tag', op: 'orWith', tag,
-            ...('group' in target ? { targetGroup: target.group } : { targetTag: target.tag }),
-        }, esc(label))).join('')
-        + (targets.length ? '' : '<span class="fs-hint">Tap + on one tag first, then “or” here to group them.</span>')
+// Lists stay short on a phone: this many on screen, with ‹ › for the rest.
+export const PER_PAGE = { tags: 16, authors: 5 };
+
+const short = (n) => {
+    if (n == null) return '';
+    const cut = (x) => x.toFixed(1).replace(/\.0$/, '');
+    return n >= 1e6 ? `${cut(n / 1e6)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}K` : n >= 1e3 ? `${cut(n / 1e3)}K` : String(n);
+};
+
+/** The page of `rows` to show. A page past what is loaded shows the last loaded one. */
+function pageOf(state, key, rows) {
+    const per = PER_PAGE[key];
+    const want = Math.max(0, state._ui?.page?.[key] ?? 0);
+    const page = Math.min(want, Math.max(0, Math.ceil(rows.length / per) - 1));
+    return { want, page, from: page * per, items: rows.slice(page * per, page * per + per), per };
+}
+
+/** ‹ 17–32 of 900 ›. The steps are relative to the page asked for, so ‹ always lands one before the page shown. */
+function pager(key, { want, page, from, items, per }, rows, { more, total } = {}) {
+    if (rows.length <= per && !more) return '';
+    const atEnd = from + items.length >= rows.length;
+    const arrow = (dir, icon, label, disabled, extra = {}) => button('fs-page', { fsAction: 'page', key, value: (dir < 0 ? page - 1 : page + 1) - want, ...extra, twin: `page:${key}:${dir < 0 ? 'prev' : 'next'}` },
+        `<i class="fa-solid ${icon}" aria-hidden="true"></i>`, ` aria-label="${label}"${disabled ? ' disabled' : ''}`);
+    const of = total ?? rows.length;
+    return '<div class="fs-pager">'
+        + arrow(-1, 'fa-chevron-left', 'Previous', page === 0)
+        + `<span class="fs-page-range">${items.length ? `${count(from + 1)}–${count(from + items.length)}` : '0'} of ${count(of)}${more && total == null ? '+' : ''}</span>`
+        + arrow(1, 'fa-chevron-right', 'More', atEnd && !more, atEnd && more ? { more: key } : {})
         + '</div>';
 }
 
-function tagRow(r, state, lookups) {
+const BRUSHES = [['plus', '+ Must have'], ['or', 'or Any of'], ['minus', '− Must not']];
+
+/** What a tap on an unpicked tag does; a source without any-of groups has no “or”. */
+const brushOf = (state, spec) => {
+    const b = state._ui?.brush ?? 'plus';
+    return b === 'or' && !spec.groups ? 'plus' : b;
+};
+
+function brushes(spec, state) {
+    const now = brushOf(state, spec);
+    return '<div class="fs-segmented fs-brush" role="radiogroup" aria-label="What a tap does">'
+        + BRUSHES.filter(([v]) => v !== 'or' || spec.groups)
+            .map(([value, label]) => button('fs-segment', { fsAction: 'brush', value }, esc(label), ` role="radio" aria-checked="${now === value}"`)).join('')
+        + '</div>';
+}
+
+/**
+ * A tag's chip. Picked, a tap takes it out again. Unpicked, the brush decides: with “or”, the first
+ * tap makes it a must-have that waits for a partner, the next tap groups the two, and later taps join
+ * that group, until “or” is picked again.
+ */
+function tagChip(r, state, spec) {
     const { slug, label, place } = r;
-    const open = state._ui?.orOpen === slug;
-    const op = (name, text, pressed, aria, extra = '') => button(`fs-tag-op fs-tag-op--${name}`,
-        { fsAction: 'tag', op: name, tag: slug }, text, ` aria-pressed="${pressed}" aria-label="${esc(aria)}"${extra}`);
-    const orMark = place === 'or' ? ' ✓' : open ? ' ▴' : ' ▾';
-    return `<div class="fs-tag-row${place ? ` fs-tag-row--${place}` : ''}"><div class="fs-tag-line">`
-        + `<span class="fs-tag-name">${r.matched ? `<span class="fs-tag-alias">${esc(r.matched)} →</span> ` : ''}${esc(label)}</span> `
-        + `<span class="fs-count">${count(r.count)}</span>`
-        + op('plus', '+', place === 'inc', `Must have ${label}`)
-        + op('or', `or${orMark}`, place === 'or', `Any of, with ${label}`, ` aria-expanded="${open}"`)
-        + op('minus', '−', place === 'exc', `Must not have ${label}`)
-        + '</div>' + (open ? orWith(slug, lookups.tagTargets?.(slug) || []) : '') + '</div>';
+    let act;
+    if (place === 'inc') act = { op: 'plus' };
+    else if (place === 'exc') act = { op: 'minus' };
+    else if (place === 'or') act = { op: 'ungroup' };
+    else {
+        const brush = brushOf(state, spec);
+        const ui = state._ui || {};
+        const groups = spec.groups ? getPath(state, spec.groups) || [] : [];
+        const pending = ui.orPending && (getPath(state, spec.inc) || []).includes(ui.orPending) ? ui.orPending : null;
+        if (brush === 'minus') act = { op: 'minus' };
+        else if (brush !== 'or') act = { op: 'plus' };
+        else if (!ui.orFresh && pending && pending !== slug) act = { op: 'orWith', targetTag: pending };
+        else if (!ui.orFresh && !pending && groups.length) act = { op: 'orWith', targetGroup: groups.length - 1 };
+        else act = { op: 'plus', orPend: '' };
+    }
+    const mark = { inc: '+', exc: '−', or: 'or' }[place];
+    const verb = place ? 'Remove' : { plus: 'Must have', minus: 'Must not have', orWith: 'Any of, with' }[act.op] || 'Must have';
+    return button(`fs-tag-chip${place ? ` fs-tag-chip--${place}` : ''}`, { fsAction: 'tag', tag: slug, ...act, twin: `tag:${slug}` },
+        (mark ? `<span class="fs-chip-mark" aria-hidden="true">${mark}</span> ` : '')
+        + `<span class="fs-chip-name">${r.matched ? `${esc(r.matched)} → ` : ''}${esc(label)}</span>`
+        + (r.count != null ? ` <span class="fs-count">${short(r.count)}</span>` : ''),
+        ` aria-pressed="${!!place}" aria-label="${esc(`${verb} ${label}`)}"`);
 }
 
 function tagPicker(spec, state, lookups) {
     const rows = lookups.tags || [];
     const typed = uiText(state, 'tags').trim().replace(/^-/, '');
     const name = (tag) => lookups.tagLabel?.(tag) || tag;
+    const shown = pageOf(state, 'tags', rows);
+    const hint = spec.groups && brushOf(state, spec) === 'or' ? 'Tap two tags to make an any-of group; more taps join it.' : '';
     return section('tagPicker',
-        '<div class="fs-title">Tags</div><div class="fs-legend">+ must have · or any of · − must not</div>'
+        `<div class="fs-title">Tags</div>`
         + tagChosen(spec, state, name)
-        + lookupBox(state, 'tags', 'Find a tag… (-tag excludes)', { fsEnter: 'tags' })
-        + `<div class="fs-rows"><div class="fs-rows-title">${typed ? 'Matching tags' : esc(spec.emptyTitle || 'Popular tags')}</div>`
-        + rows.map(r => tagRow(r, state, lookups)).join('')
-        + (lookups.tagsMore ? button('fs-more', { fsAction: 'more', key: 'tags' }, esc(lookups.tagsMore)) : '')
-        + (rows.length ? '' : '<div class="fs-empty">No tag matches. Enter adds it as typed.</div>')
-        + '</div>');
+        + brushes(spec, state)
+        + line('fs-help', hint)
+        + lookupBox(state, 'tags', spec.findLabel || 'Find a tag… (-tag excludes)', { fsEnter: 'tags' })
+        + `<div class="fs-rows-title">${typed ? 'Matching tags' : esc(spec.emptyTitle || 'Popular tags')}</div>`
+        + `<div class="fs-chip-grid">${shown.items.map(r => tagChip(r, state, spec)).join('')}</div>`
+        + (rows.length ? '' : `<div class="fs-empty">${esc(spec.noMatch || 'No tag matches. Enter adds it as typed.')}</div>`)
+        + pager('tags', shown, rows, { more: lookups.tagsMore, total: lookups.tagsTotal }));
 }
 
 function authorPicker({ key, modeKey }, state, lookups) {
     const chosen = getPath(state, key) || [];
     const rows = lookups.authors || [];
+    const shown = pageOf(state, 'authors', rows);
     const exclude = getPath(state, modeKey) === 'exclude';
     const n = chosen.length;
     const summary = n ? `${exclude ? 'Not by' : 'By'} ${n} author${n === 1 ? '' : 's'}` : 'Any author';
@@ -203,11 +260,12 @@ function authorPicker({ key, modeKey }, state, lookups) {
         + `<div class="fs-segmented" role="radiogroup" aria-label="Author mode">${mode('any', 'By any of')}${mode('exclude', 'Not by any of')}</div>`
         + `<div class="fs-chips">${chips || '<span class="fs-empty">No author filter set</span>'}</div>`
         + lookupBox(state, 'authors', placeholder)
-        + '<div class="fs-rows">' + rows.map(r => check('fs-check', { fsAction: 'author', op: 'toggle', id: r.id }, {
+        + '<div class="fs-rows">' + shown.items.map(r => check('fs-check', { fsAction: 'author', op: 'toggle', id: r.id }, {
             checked: !!r.on, mark: exclude ? '−' : '✓', label: r.name,
             tail: ` <span class="fs-badge">${esc(r.site)}</span> <span class="fs-count">${count(r.count)}</span>`,
         })).join('')
         + (rows.length ? '' : '<div class="fs-empty">No author matches.</div>') + '</div>'
+        + pager('authors', shown, rows)
         + line('fs-help', uiText(state, 'authors').trim()
             ? 'Matching authors · an author is one account on one site'
             : 'Most cards first · an author is one account on one site · at most 20')

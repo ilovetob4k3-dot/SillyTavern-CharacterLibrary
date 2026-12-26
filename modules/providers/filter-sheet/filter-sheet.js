@@ -25,6 +25,7 @@ export function parseAction(el) {
         case 'tag': return {
             type, op: d.op,
             ...(d.tag !== undefined && { tag: d.tag }),
+            ...(d.orPend !== undefined && { pendOr: true }),
             ...(d.targetGroup !== undefined && { target: { group: Number(d.targetGroup) } }),
             ...(d.targetTag !== undefined && { target: { tag: d.targetTag } }),
         };
@@ -34,6 +35,8 @@ export function parseAction(el) {
         case 'lookup': return { type, key: d.key, value: el.value };
         case 'more':
         case 'uiToggle': return { type, key: d.key };
+        case 'brush': return { type, value: d.value };
+        case 'page': return { type, key: d.key, value: Number(d.value), ...(d.more !== undefined && { more: d.more }) };
         case 'savedRun':
         case 'savedMenu': return { type, name: d.name };
         case 'savedNew': return { type };
@@ -66,7 +69,10 @@ const withUi = (state, slot, key, value) => ({
 export function reduceUi(state, action) {
     const { type, op, key, value } = action;
     if (type === 'uiToggle') return withUi(state, 'open', key, !state._ui?.open?.[key]);
-    if (type === 'lookup') return withUi(state, 'text', key, value);
+    // typing starts the list again from its first page
+    if (type === 'lookup') return withUi(withUi(state, 'text', key, value), 'page', key, 0);
+    if (type === 'brush') return { ...state, _ui: { ...state._ui, brush: value, orPending: null, orFresh: value === 'or' } };
+    if (type === 'page') return withUi(state, 'page', key, Math.max(0, (state._ui?.page?.[key] ?? 0) + value));
     if (type === 'source' && op === 'mode') return withUi(state, 'mode', key, value);
     return null;
 }
@@ -106,10 +112,12 @@ export const keepsNode = (el) => (el?.tagName === 'INPUT' && ['text', 'date', 'n
 // Rows sit directly in a .fs-rows list; chips, boxes and headings don't. A row is known by its first
 // control's data, and only rows are searched: the "+ elf" chip's ✕ carries the same data as the
 // elf row's +.
-const ROW = '.fs-rows > *';
+// A list row, a tag chip or a pager arrow: what stays under the finger when the sheet re-renders.
+const ROW = '.fs-rows > *, .fs-chip-grid > *, .fs-pager > *';
+/** A control with data-twin (a tag chip, a pager arrow) is known by it, since its action changes as it is used. */
 const rowKey = (row) => {
     const control = row.matches('[data-fs-action]') ? row : row.querySelector('[data-fs-action]');
-    return control ? JSON.stringify({ ...control.dataset }) : null;
+    return control ? (control.dataset.twin ?? JSON.stringify({ ...control.dataset })) : null;
 };
 
 /**
@@ -118,6 +126,12 @@ const rowKey = (row) => {
  * row's +); elsewhere, the first control with the same data.
  */
 function findTwin(fresh, focused) {
+    const known = focused.dataset?.twin;
+    if (known) {
+        const twin = [...fresh.querySelectorAll('[data-twin]')].find(el => el.dataset.twin === known);
+        // an arrow that just reached the end can't take focus: hand it to the arrow beside it
+        return twin?.disabled ? twin.closest('.fs-pager')?.querySelector('.fs-page:not([disabled])') ?? null : twin ?? null;
+    }
     const twins = [...fresh.querySelectorAll('[data-fs-action]')].filter(el => sameData(el, focused));
     const row = focused.closest?.(ROW);
     const key = row && rowKey(row);
@@ -434,7 +448,14 @@ export class FilterSheet {
             case 'submit': this.close(true); return;
         }
         this._state = reduceUi(this._state, action) ?? opts.reduce(this._state, action) ?? this._state;
+        if (action.type === 'tag') {
+            // the “or” brush: a first tap waits for a partner; grouping uses the wait up
+            const ui = this._state._ui || {};
+            if (action.pendOr) this._state = { ...this._state, _ui: { ...ui, orPending: action.tag, orFresh: false } };
+            else if (action.op === 'orWith') this._state = { ...this._state, _ui: { ...ui, orPending: null, orFresh: false } };
+        }
         this.refresh(anchor);
+        if (action.type === 'page' && action.more) opts.onMore?.(action.more);
         if (action.type === 'lookup') opts.onLookup?.(action.key, action.value);
     }
 

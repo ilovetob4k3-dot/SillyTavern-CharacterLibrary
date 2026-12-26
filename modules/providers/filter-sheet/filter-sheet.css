@@ -172,18 +172,37 @@ html.cl-mobile .mobile-sheet-overlay.fs-closing.hidden { display: flex !importan
 .fs-checks--extra { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--glass-border); }
 .fs-body .fs-collapse { width: 100%; padding: 6px 12px; text-align: left; font-weight: 700; }
 
-.fs-tag-line { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
-.fs-tag-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.fs-body .fs-tag-op { flex-shrink: 0; padding: 0 8px; font-weight: 700; }
-.fs-body .fs-tag-op--plus[aria-pressed="true"] { border-color: var(--accent); background: rgba(var(--accent-rgb), 0.25); }
-.fs-body .fs-tag-op--or[aria-pressed="true"] { border-color: var(--cl-success-bright, #2ecc71); background: rgba(var(--cl-success-bright-rgb, 46, 204, 113), 0.2); }
-.fs-body .fs-tag-op--minus[aria-pressed="true"] { border-color: var(--cl-error-bright, #e74c3c); background: rgba(var(--cl-error-bright-rgb, 231, 76, 60), 0.25); }
-.fs-or-with { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 0 8px; }
-.fs-or-lead,
+/* Tags: one brush (+ / or / −) and a short page of chips under it. */
+.fs-brush .fs-segment { font-weight: 700; }
+.fs-brush .fs-segment[data-value="plus"][aria-checked="true"] { border-color: var(--accent); background: rgba(var(--accent-rgb), 0.25); }
+.fs-brush .fs-segment[data-value="or"][aria-checked="true"] { border-color: var(--cl-success-bright, #2ecc71); background: rgba(var(--cl-success-bright-rgb, 46, 204, 113), 0.2); }
+.fs-brush .fs-segment[data-value="minus"][aria-checked="true"] { border-color: var(--cl-error-bright, #e74c3c); background: rgba(var(--cl-error-bright-rgb, 231, 76, 60), 0.25); }
+.fs-chip-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.fs-body .fs-tag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    min-height: 36px;
+    padding: 0 12px;
+    border-radius: var(--radius-pill, 999px);
+    font-size: var(--font-sm);
+    text-align: left;
+}
+.fs-tag-chip .fs-chip-name { overflow-wrap: anywhere; }
+.fs-tag-chip .fs-count { font-size: 0.85em; }
+.fs-chip-mark { font-weight: 700; }
+.fs-body .fs-tag-chip--inc { border-color: var(--accent); background: rgba(var(--accent-rgb), 0.25); }
+.fs-body .fs-tag-chip--or { border-color: var(--cl-success-bright, #2ecc71); background: rgba(var(--cl-success-bright-rgb, 46, 204, 113), 0.2); }
+.fs-body .fs-tag-chip--exc { border-color: var(--cl-error-bright, #e74c3c); background: rgba(var(--cl-error-bright-rgb, 231, 76, 60), 0.25); }
 .fs-group-lead,
 .fs-group-or { font-size: var(--font-sm); color: var(--text-secondary); }
-.fs-body .fs-or-target { padding: 6px 12px; }
-.fs-body .fs-more { width: 100%; margin-top: 6px; }
+
+/* ‹ 17–32 of 900 › under a short list */
+.fs-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.fs-body .fs-page { min-width: 44px; min-height: 36px; padding: 0 12px; }
+.fs-body .fs-page:disabled { opacity: 0.35; }
+.fs-page-range { font-size: var(--font-sm); color: var(--text-secondary); }
 
 .fs-saved-line { display: flex; gap: 6px; margin-bottom: 6px; }
 .fs-body .fs-saved-run { flex: 1; min-width: 0; padding: 6px 12px; text-align: left; }

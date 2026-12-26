@@ -6,10 +6,9 @@ import {
     SAUCEPAN_SORT_OPTIONS, normalizeSaucepanState, saucepanChips, reduceSaucepan,
 } from './saucepan-filter-state.js';
 import { SAUCEPAN_TAG_LIST, SAUCEPAN_CW_TAGS } from './saucepan-tag-list.js';
-import { tagPlace, orTargets } from '../filter-sheet/tag-groups.js';
+import { tagPlace } from '../filter-sheet/tag-groups.js';
 
 const TAG_KEYS = { inc: 'tags', exc: 'excludedTags', groups: 'anyTags' };
-const TAG_PAGE = 8;
 
 const POSTED = [
     { value: 'any', label: 'Any time' },
@@ -91,19 +90,6 @@ function sections(signedIn) {
     ];
 }
 
-// ── Tag paging, one per view ──
-
-const pages = new WeakMap();
-
-function pageOf(view, q) {
-    let p = pages.get(view);
-    if (!p || p.q !== q) {
-        p = { q, limit: TAG_PAGE };
-        pages.set(view, p);
-    }
-    return p;
-}
-
 /** Every tag Saucepan lists, in its order, then the ones seen only in results. */
 function allTags(discovered) {
     const extra = [...(discovered?.() || [])].filter(slug => !LISTED.has(slug)).sort((a, b) => a.localeCompare(b));
@@ -122,7 +108,6 @@ function matchingTags(discovered, q) {
 function lookups(view, ctx, state) {
     const q = tagQuery(state._ui?.text?.tags);
     const matches = matchingTags(ctx.discoveredTags, q);
-    const { limit } = pageOf(view, q);
 
     const list = ctx.fandoms?.();
     if (!list) ctx.loadFandoms?.();
@@ -136,14 +121,9 @@ function lookups(view, ctx, state) {
         .map(f => ({ value: f.id, label: f.name, state: inc.includes(f.id) ? 'inc' : exc.includes(f.id) ? 'exc' : undefined }));
 
     return {
-        tags: matches.slice(0, limit).map(t => ({ ...t, count: null, place: tagPlace(state, TAG_KEYS, t.slug) })),
+        // the whole list: the sheet shows a page of it at a time
+        tags: matches.map(t => ({ ...t, count: null, place: tagPlace(state, TAG_KEYS, t.slug) })),
         tagLabel: saucepanTagLabel, // the chosen chips' names
-        tagsMore: matches.length > limit ? (q ? 'Load more matches' : 'Load more tags') : null,
-        // the targets as orTargets gives them, named as the site names them
-        tagTargets: (slug) => orTargets(state, TAG_KEYS, slug).map(({ target }) => ({
-            target,
-            label: 'group' in target ? (state.anyTags?.[target.group] || []).map(saucepanTagLabel).join(' or ') : saucepanTagLabel(target.tag),
-        })),
         fandoms: fandomRows,
         chosen: {
             fandoms: [
@@ -182,11 +162,5 @@ export function saucepanSheetSpec(view, ctx) {
         lookups: (state) => lookups(view, ctx, state),
         chips: (state) => saucepanChips(state, { tagLabel: saucepanTagLabel, fandomLabel: fandomNamer(ctx) }),
         normalize,
-        onMore: (key) => {
-            const p = pages.get(view);
-            if (key !== 'tags' || !p) return;
-            p.limit += TAG_PAGE;
-            view.refreshFilterSheet?.();
-        },
     };
 }
