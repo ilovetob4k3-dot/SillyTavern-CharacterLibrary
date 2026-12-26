@@ -1,6 +1,8 @@
 // JannyBrowseView - JannyAI browse/search UI for the Online tab
 
 import { BrowseView } from '../browse-view.js';
+import { normalizeJannyState, jannyQuery, jannyCount, reduceJanny } from './janny-filters.js';
+import { jannySheetSpec } from './janny-sheet.js';
 import CoreAPI from '../../core-api.js';
 import { isJanitorBridgeAvailable, warmJanitorClearance } from '../janitor-bridge.js';
 import { IMG_PLACEHOLDER, formatNumber, BROWSE_PURIFY_CONFIG, skeletonLines, deferRender, deferCall, isMobileMode, finishBrowseImport, renderBrowseError } from '../provider-utils.js';
@@ -29,9 +31,7 @@ const {
     renderCreatorNotesSecure,
     renderCardHtmlSecure,
     cleanupCreatorNotesContainer,
-    debounce,
     getProviderExcludeTags,
-    setSetting,
     renderLoadingState,
     renderSkeletonGrid,
 } = CoreAPI;
@@ -51,21 +51,13 @@ let jannyCurrentPage = 1;
 let jannyHasMore = true;
 let jannyIsLoading = false;
 let jannyLoadToken = 0;
-let jannyCurrentSearch = '';
-let jannyNsfwEnabled = false;
-let jannySortMode = 'newest';
 let jannySelectedChar = null;
 let jannyGridRenderedCount = 0;
 
-// Filter state - mirrors Chub's filter model for parity
-let jannyShowLowQuality = false;
-let jannyMinTokens = 29;
-let jannyMaxTokens = 100000;
-let jannyFilterHideOwned = false;
-let jannyFilterHidePossible = false;
-/** @type {Set<number>} Active include tag IDs */
-let jannyIncludeTags = new Set();
-let jannyAuthorFilter = null;
+/** The search in force: what the filter sheet edits and a saved search keeps (janny-filters.js). */
+let jannySearch = normalizeJannyState({}).state;
+/** Tag counts of the last search (its facets), for the sheet's tag chips. */
+let jannyFacets = null;
 
 let view; // module-scoped BrowseView instance reference (set once in constructor)
 
@@ -73,38 +65,28 @@ let view; // module-scoped BrowseView instance reference (set once in constructo
 // SEARCH API
 // ========================================
 
-async function searchJanny(opts = {}) {
-    const { search = '', page = 1, limit = 80, sort = 'newest' } = opts;
-
-    // Build MeiliSearch filter array from state
-    const filters = [];
-    filters.push(`totalToken >= ${jannyMinTokens}`);
-    filters.push(`totalToken <= ${jannyMaxTokens}`);
-    if (!jannyNsfwEnabled) filters.push('isNsfw = false');
-    if (!jannyShowLowQuality) filters.push('isLowQuality = false');
-    if (jannyIncludeTags.size > 0) {
-        const tagClauses = [...jannyIncludeTags].map(id => `tagIds = ${id}`);
-        filters.push(tagClauses.join(' AND '));
-    }
-
-    // MeiliSearch sort
-    const sortMap = {
-        newest: ['createdAtStamp:desc'],
-        oldest: ['createdAtStamp:asc'],
-        tokens_desc: ['totalToken:desc'],
-        tokens_asc: ['totalToken:asc'],
-        relevant: []
-    };
-
+async function searchJanny({ page = 1, limit = 80 } = {}) {
+    const q = jannyQuery(jannySearch);
     return meiliMultiSearch({
-        search,
+        search: q.search,
         page,
         limit,
-        filters,
-        facets: ['isLowQuality', 'isNsfw', 'tagIds', 'totalToken'],
-        sort: sortMap[sort] || sortMap.newest,
+        filters: q.filters,
+        // isNsfw for the real count (totalHits stops at 4000), tagIds for the sheet's tag chips
+        facets: ['isNsfw', 'tagIds'],
+        sort: q.sort,
         highlight: true,
+        attributesToSearchOn: q.attributesToSearchOn,
+        matchingStrategy: q.matchingStrategy,
     });
+}
+
+/** The line over the grid: how many cards the search has, and how far JannyAI lets you browse. */
+function setResultLine(total) {
+    const el = view?.provider && document.getElementById(`${view.provider.id}ResultLine`);
+    if (!el) return;
+    const n = (x) => Number(x).toLocaleString('en-US');
+    el.textContent = total == null ? '' : total > 4000 ? `${n(total)} cards · the first 4,000 can be browsed` : `${n(total)} card${total === 1 ? '' : 's'}`;
 }
 
 // ========================================
@@ -295,13 +277,7 @@ async function loadCharacters(append = false) {
     }
 
     try {
-        const effectiveSearch = jannyAuthorFilter || jannyCurrentSearch;
-        const data = await searchJanny({
-            search: effectiveSearch,
-            page: jannyCurrentPage,
-            limit: 80,
-            sort: jannySortMode
-        });
+        const data = await searchJanny({ page: jannyCurrentPage, limit: 80 });
 
         if (thisToken !== jannyLoadToken) return;
         if (!delegatesInitialized) return;
@@ -309,6 +285,11 @@ async function loadCharacters(append = false) {
         const result = data?.results?.[0];
         let hits = result?.hits || [];
         const totalPages = result?.totalPages || 1;
+        if (!append) {
+            jannyFacets = result?.facetDistribution?.tagIds || null;
+            setResultLine(jannyCount(result));
+            view?.refreshFilterSheet();
+        }
 
         // Client-side: persistent exclude tags from settings
         const jannyPersistentExclude = getProviderExcludeTags('janny');
@@ -321,26 +302,21 @@ async function loadCharacters(append = false) {
         }
 
         // Client-side: hide owned / possible match characters
-        if (jannyFilterHideOwned) {
+        if (jannySearch.hideOwned) {
             hits = hits.filter(h => !isCharInLocalLibrary(h));
         }
-        if (jannyFilterHidePossible) {
+        if (jannySearch.hidePossible) {
             hits = hits.filter(h => !isCharPossibleMatchObj(h));
         }
 
         // Auto-fetch when client-side filters remove too many results
-        const hasClientFilters = jannyFilterHideOwned || jannyFilterHidePossible || jannyPersistentExclude.length > 0;
+        const hasClientFilters = jannySearch.hideOwned || jannySearch.hidePossible || jannyPersistentExclude.length > 0;
         if (hasClientFilters && jannyCurrentPage < totalPages) {
             let autoFetches = 0;
             while (hits.length < 80 && jannyCurrentPage < totalPages && autoFetches < 3 && delegatesInitialized) {
                 autoFetches++;
                 jannyCurrentPage++;
-                const moreData = await searchJanny({
-                    search: effectiveSearch,
-                    page: jannyCurrentPage,
-                    limit: 80,
-                    sort: jannySortMode
-                });
+                const moreData = await searchJanny({ page: jannyCurrentPage, limit: 80 });
                 if (thisToken !== jannyLoadToken || !delegatesInitialized) return;
                 const moreResult = moreData?.results?.[0];
                 let moreHits = moreResult?.hits || [];
@@ -351,8 +327,8 @@ async function loadCharacters(append = false) {
                         return !lowerExclude.some(et => names.includes(et));
                     });
                 }
-                if (jannyFilterHideOwned) moreHits = moreHits.filter(h => !isCharInLocalLibrary(h));
-                if (jannyFilterHidePossible) moreHits = moreHits.filter(h => !isCharPossibleMatchObj(h));
+                if (jannySearch.hideOwned) moreHits = moreHits.filter(h => !isCharInLocalLibrary(h));
+                if (jannySearch.hidePossible) moreHits = moreHits.filter(h => !isCharPossibleMatchObj(h));
                 hits = hits.concat(moreHits);
             }
             if (autoFetches > 0) {
@@ -387,12 +363,13 @@ async function loadCharacters(append = false) {
         if (thisToken !== jannyLoadToken) return;
         console.error('[JannyBrowse] Search error:', err);
         showToast(`JannyAI search failed: ${err.message}`, 'error');
+        if (!append) setResultLine(null);
         if (!append && grid) {
             renderBrowseError(grid, {
                 provider: 'janny',
                 error: err,
                 message: `Search failed: ${err.message}`,
-                flags: { nsfw: jannyNsfwEnabled },
+                flags: { nsfw: jannySearch.content !== 'sfw' },
                 retry: () => loadCharacters(false),
             });
         }
@@ -795,105 +772,9 @@ const ALL_TAGS = Object.entries(TAG_MAP)
     .map(([id, name]) => ({ id: Number(id), name }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
-function renderTagsList(filter = '') {
-    const container = document.getElementById('jannyTagsList');
-    if (!container) return;
-
-    const filtered = filter
-        ? ALL_TAGS.filter(t => t.name.toLowerCase().includes(filter.toLowerCase()))
-        : ALL_TAGS;
-
-    if (filtered.length === 0) {
-        container.innerHTML = '<div class="browse-tags-empty">No matching tags</div>';
-        return;
-    }
-
-    container.innerHTML = filtered.map(tag => {
-        const included = jannyIncludeTags.has(tag.id);
-        const stateClass = included ? 'state-include' : 'state-neutral';
-        const stateIcon = included ? '<i class="fa-solid fa-plus"></i>' : '';
-        const stateTitle = included ? 'Included (click to remove)' : 'Click to include';
-        return `
-            <div class="browse-tag-filter-item" data-tag-id="${tag.id}">
-                <button class="browse-tag-state-btn ${stateClass}" title="${stateTitle}">${stateIcon}</button>
-                <span class="tag-label">${escapeHtml(tag.name)}</span>
-            </div>
-        `;
-    }).join('');
-
-    // Bind click handlers on tag items
-    container.querySelectorAll('.browse-tag-filter-item').forEach(item => {
-        const tagId = Number(item.dataset.tagId);
-        const stateBtn = item.querySelector('.browse-tag-state-btn');
-
-        item.addEventListener('click', () => {
-            if (jannyIncludeTags.has(tagId)) {
-                jannyIncludeTags.delete(tagId);
-            } else {
-                jannyIncludeTags.add(tagId);
-            }
-            cycleTagState(stateBtn, jannyIncludeTags.has(tagId));
-            updateJannyTagsButton();
-            jannyCurrentPage = 1;
-            loadCharacters(false);
-        });
-    });
-}
-
-function cycleTagState(btn, included) {
-    btn.className = 'browse-tag-state-btn';
-    if (included) {
-        btn.classList.add('state-include');
-        btn.innerHTML = '<i class="fa-solid fa-plus"></i>';
-        btn.title = 'Included (click to remove)';
-    } else {
-        btn.classList.add('state-neutral');
-        btn.innerHTML = '';
-        btn.title = 'Click to include';
-    }
-}
-
-function updateJannyTagsButton() {
-    const btn = document.getElementById('jannyTagsBtn');
-    const label = document.getElementById('jannyTagsBtnLabel');
-    if (!btn) return;
-
-    const count = jannyIncludeTags.size;
-    if (count > 0) {
-        btn.classList.add('has-filters');
-        if (label) label.innerHTML = `Tags <span class="tag-count">(${count})</span>`;
-    } else {
-        btn.classList.remove('has-filters');
-        if (label) label.textContent = 'Tags';
-    }
-}
-
-function updateJannyFiltersButton() {
-    const btn = document.getElementById('jannyFiltersBtn');
-    if (!btn) return;
-
-    const count = [jannyShowLowQuality, jannyFilterHideOwned, jannyFilterHidePossible].filter(Boolean).length;
-    btn.classList.toggle('has-filters', count > 0);
-    const span = btn.querySelector('span');
-    if (span) span.textContent = count > 0 ? `Features (${count})` : 'Features';
-}
-
-// ========================================
-// EVENT WIRING
-// ========================================
-
-let delegatesInitialized = false;
-let modalEventsAttached = false;
-
 function initJannyView() {
-    jannyNsfwEnabled = getSetting('jannyNsfw') === true;
-
     if (delegatesInitialized) return;
     delegatesInitialized = true;
-
-    // Convert native selects to styled custom dropdowns
-    const sortEl = document.getElementById('jannySortSelect');
-    if (sortEl) CoreAPI.initCustomSelect?.(sortEl);
 
     // Grid card click → open preview (delegation)
     const grid = document.getElementById('jannyGrid');
@@ -916,7 +797,7 @@ function initJannyView() {
         });
     }
 
-    // Search
+    // The search box over the grid (the phone's search bar opens the sheet instead)
     on('jannySearchInput', 'keydown', (e) => {
         if (e.key === 'Enter') {
             e.preventDefault();
@@ -929,142 +810,19 @@ function initJannyView() {
     });
     on('jannySearchBtn', 'click', () => doSearch());
     on('jannyClearSearchBtn', 'click', () => {
-        const input = document.getElementById('jannySearchInput');
-        const clearBtn = document.getElementById('jannyClearSearchBtn');
-        if (input) input.value = '';
-        if (clearBtn) clearBtn.classList.add('hidden');
-        jannyCurrentSearch = '';
-        jannyAuthorFilter = null;
-        jannyCurrentPage = 1;
-        const authorBanner = document.getElementById('jannyAuthorBanner');
-        if (authorBanner) authorBanner.classList.add('hidden');
-        loadCharacters(false);
+        jannySearch = { ...reduceJanny(jannySearch, { type: 'set', key: 'q', value: '' }), author: '' };
+        runSearch();
     });
 
-    // Load More
     on('jannyLoadMoreBtn', 'click', () => {
         jannyCurrentPage++;
         loadCharacters(true);
     });
-
-    // NSFW toggle
-    on('jannyNsfwToggle', 'click', () => {
-        jannyNsfwEnabled = !jannyNsfwEnabled;
-        setSetting('jannyNsfw', jannyNsfwEnabled);
-        updateNsfwToggle();
-        jannyCurrentPage = 1;
-        loadCharacters(false);
-    });
-    updateNsfwToggle();
-
-    // Sort mode
-    on('jannySortSelect', 'change', () => {
-        const el = document.getElementById('jannySortSelect');
-        if (el) jannySortMode = el.value;
-
-        // Sync search input if user typed without pressing Enter
-        const input = document.getElementById('jannySearchInput');
-        if (input) jannyCurrentSearch = input.value.trim();
-
-        jannyCurrentPage = 1;
-        loadCharacters(false);
-    });
-
-    // Refresh
-    // Author filter banner
-    on('jannyClearAuthorBtn', 'click', () => clearAuthorFilter());
-
+    on('jannyFiltersBtn', 'click', () => jannyBrowseView.openFilterSheet());
     on('jannyRefreshBtn', 'click', () => {
         jannyCurrentPage = 1;
         loadCharacters(false);
     });
-
-    // ── Tags dropdown ──
-    const tagsDropdown = document.getElementById('jannyTagsDropdown');
-
-    on('jannyTagsBtn', 'click', (e) => {
-        e.stopPropagation();
-        CoreAPI.closeAllTopbarDropdowns();
-        if (filtersDropdown) filtersDropdown.classList.add('hidden');
-        if (tagsDropdown) tagsDropdown.classList.toggle('hidden');
-    });
-
-    if (tagsDropdown) tagsDropdown.addEventListener('click', (e) => e.stopPropagation());
-
-    renderTagsList();
-
-    const tagSearchInput = document.getElementById('jannyTagsSearchInput');
-    if (tagSearchInput) {
-        const debouncedFilter = debounce((val) => renderTagsList(val), 200);
-        tagSearchInput.addEventListener('input', () => debouncedFilter(tagSearchInput.value));
-    }
-
-    on('jannyTagsClearBtn', 'click', () => {
-        jannyIncludeTags.clear();
-        renderTagsList(document.getElementById('jannyTagsSearchInput')?.value || '');
-        updateJannyTagsButton();
-        jannyCurrentPage = 1;
-        loadCharacters(false);
-    });
-
-    // Min/Max tokens
-    const tokenDebounce = debounce(() => {
-        jannyCurrentPage = 1;
-        loadCharacters(false);
-    }, 500);
-
-    on('jannyMinTokens', 'change', () => {
-        const el = document.getElementById('jannyMinTokens');
-        if (el) jannyMinTokens = parseInt(el.value, 10) || 0;
-        tokenDebounce();
-    });
-    on('jannyMaxTokens', 'change', () => {
-        const el = document.getElementById('jannyMaxTokens');
-        if (el) jannyMaxTokens = parseInt(el.value, 10) || 100000;
-        tokenDebounce();
-    });
-
-    // ── Features dropdown ──
-    const filtersDropdown = document.getElementById('jannyFiltersDropdown');
-
-    on('jannyFiltersBtn', 'click', (e) => {
-        e.stopPropagation();
-        CoreAPI.closeAllTopbarDropdowns();
-        if (tagsDropdown) tagsDropdown.classList.add('hidden');
-        if (filtersDropdown) filtersDropdown.classList.toggle('hidden');
-    });
-
-    if (filtersDropdown) filtersDropdown.addEventListener('click', (e) => e.stopPropagation());
-
-    on('jannyFilterLowQuality', 'change', () => {
-        const el = document.getElementById('jannyFilterLowQuality');
-        if (el) jannyShowLowQuality = el.checked;
-        updateJannyFiltersButton();
-        jannyCurrentPage = 1;
-        loadCharacters(false);
-    });
-
-    on('jannyFilterHideOwned', 'change', () => {
-        const el = document.getElementById('jannyFilterHideOwned');
-        if (el) jannyFilterHideOwned = el.checked;
-        updateJannyFiltersButton();
-        jannyCurrentPage = 1;
-        loadCharacters(false);
-    });
-
-    on('jannyFilterHidePossible', 'change', () => {
-        const el = document.getElementById('jannyFilterHidePossible');
-        if (el) jannyFilterHidePossible = el.checked;
-        updateJannyFiltersButton();
-        jannyCurrentPage = 1;
-        loadCharacters(false);
-    });
-
-    // Close dropdowns when clicking outside
-    jannyBrowseView._registerDropdownDismiss([
-        { dropdownId: 'jannyTagsDropdown', buttonId: 'jannyTagsBtn' },
-        { dropdownId: 'jannyFiltersDropdown', buttonId: 'jannyFiltersBtn' }
-    ]);
 
     // ── Preview modal events (only attach once - modal DOM persists across provider switches) ──
     if (!modalEventsAttached) {
@@ -1111,88 +869,36 @@ function initJannyView() {
         }
 
         window.registerOverlay?.({ id: 'jannyCharModal', tier: 7, close: () => closePreviewModal() });
-        window.registerOverlay?.({ id: 'jannyAuthorBanner', tier: 9, close: () => clearAuthorFilter() });
     }
 }
 
-function doSearch() {
-    const input = document.getElementById('jannySearchInput');
-    const clearBtn = document.getElementById('jannyClearSearchBtn');
-    const val = (input?.value || '').trim();
-
-    if (jannyAuthorFilter) {
-        jannyAuthorFilter = null;
-        const banner = document.getElementById('jannyAuthorBanner');
-        if (banner) banner.classList.add('hidden');
-    }
-
-    jannyCurrentSearch = val;
+/** Runs the search in force from its first page, and shows it in the box, the chips and the sheet. */
+function runSearch() {
+    syncSearchBox();
     jannyCurrentPage = 1;
-
-    if (clearBtn) {
-        clearBtn.classList.toggle('hidden', !val);
-    }
-
-    // When searching with text, default to relevance sort
-    const sortSelect = document.getElementById('jannySortSelect');
-    if (val && sortSelect && jannySortMode === 'newest') {
-        jannySortMode = 'relevant';
-        sortSelect.value = 'relevant';
-    }
-
-    loadCharacters(false);
-}
-
-function filterByAuthor(authorName) {
-    jannyAuthorFilter = authorName;
-    view._cdRef = { creatorName: authorName };
-    jannyCurrentSearch = '';
-    jannyCurrentPage = 1;
-    jannySortMode = 'relevant';
-
-    const sortSelect = document.getElementById('jannySortSelect');
-    if (sortSelect) sortSelect.value = 'relevant';
-
-    const searchInput = document.getElementById('jannySearchInput');
-    if (searchInput) searchInput.value = '';
-    const clearBtn = document.getElementById('jannyClearSearchBtn');
-    if (clearBtn) clearBtn.classList.add('hidden');
-
-    const banner = document.getElementById('jannyAuthorBanner');
-    const bannerName = document.getElementById('jannyAuthorBannerName');
-    if (banner && bannerName) {
-        bannerName.textContent = authorName;
-        banner.classList.remove('hidden');
-        window.pushOverlayGuard?.();
-    }
-
-    loadCharacters(false);
-}
-
-function clearAuthorFilter() {
-    jannyAuthorFilter = null;
-
-    const banner = document.getElementById('jannyAuthorBanner');
-    if (banner) banner.classList.add('hidden');
-
     jannyCharacters = [];
-    jannyCurrentPage = 1;
+    jannyBrowseView.refreshSheetTop();
     loadCharacters(false);
 }
 
-function updateNsfwToggle() {
-    const btn = document.getElementById('jannyNsfwToggle');
-    if (!btn) return;
+function syncSearchBox() {
+    const input = document.getElementById('jannySearchInput');
+    if (input && document.activeElement !== input) input.value = jannySearch.q;
+    document.getElementById('jannyClearSearchBtn')?.classList.toggle('hidden', !jannySearch.q && !jannySearch.author);
+}
 
-    if (jannyNsfwEnabled) {
-        btn.classList.add('active');
-        btn.innerHTML = '<i class="fa-solid fa-fire"></i> <span>NSFW On</span>';
-        btn.title = 'NSFW content enabled - click to show SFW only';
-    } else {
-        btn.classList.remove('active');
-        btn.innerHTML = '<i class="fa-solid fa-shield-halved"></i> <span>SFW Only</span>';
-        btn.title = 'Showing SFW only - click to include NSFW';
-    }
+/** Enter in the box over the grid: those words, in place of an author search. */
+function doSearch() {
+    const val = (document.getElementById('jannySearchInput')?.value || '').trim();
+    jannySearch = { ...reduceJanny(jannySearch, { type: 'set', key: 'q', value: val }), author: '' };
+    runSearch();
+}
+
+/** JannyAI has no author filter: an author is searched by name (the "By …" chip takes it off). */
+function filterByAuthor(authorName) {
+    view._cdRef = { creatorName: authorName };
+    jannySearch = { ...jannySearch, author: authorName, q: '', sort: 'relevant' };
+    runSearch();
 }
 
 // ========================================
@@ -1239,83 +945,44 @@ class JannyBrowseView extends BrowseView {
     }
 
     get mobileFilterIds() {
-        return {
-            sort: 'jannySortSelect',
-            tags: 'jannyTagsBtn',
-            filters: 'jannyFiltersBtn',
-            nsfw: 'jannyNsfwToggle',
-            refresh: 'jannyRefreshBtn'
-        };
+        // Search, sort and every filter are on the filter sheet
+        return { sort: null, tags: 'jannyFiltersBtn', filters: null, nsfw: null, refresh: 'jannyRefreshBtn' };
     }
+
+    // -- Filter sheet and saved searches contract --
+
+    get supportsFilterSheet() { return true; }
+
+    getSheetSpec() {
+        return jannySheetSpec(this, { facets: () => jannyFacets });
+    }
+
+    getFilterState() {
+        return normalizeJannyState(jannySearch).state;
+    }
+
+    applyFilterState(raw, { run = false } = {}) {
+        const { state, dropped } = normalizeJannyState(raw);
+        jannySearch = state;
+        if (run) runSearch();
+        else syncSearchBox();
+        return dropped;
+    }
+
+    // SFW or NSFW is a preference: it stays as it is left, like Hide owned
+    getFeatureKeys() { return ['content', 'hideOwned', 'hidePossible']; }
 
     // ── Filter Bar ──────────────────────────────────────────
 
     renderFilterBar() {
+        // Search, sort and every filter are on the sheet; the toolbar keeps the ways in and out.
         return `
-            <!-- Sort -->
-            <div class="browse-sort-container">
-                <select id="jannySortSelect" class="glass-select" title="Sort order">
-                    <optgroup label="Date">
-                        <option value="newest" ${jannySortMode === 'newest' ? 'selected' : ''}>🆕 Newest</option>
-                        <option value="oldest" ${jannySortMode === 'oldest' ? 'selected' : ''}>🕐 Oldest</option>
-                    </optgroup>
-                    <optgroup label="Tokens">
-                        <option value="tokens_desc" ${jannySortMode === 'tokens_desc' ? 'selected' : ''}>📊 Most Tokens</option>
-                        <option value="tokens_asc" ${jannySortMode === 'tokens_asc' ? 'selected' : ''}>📊 Least Tokens</option>
-                    </optgroup>
-                    <optgroup label="Search">
-                        <option value="relevant" ${jannySortMode === 'relevant' ? 'selected' : ''}>🔍 Relevance</option>
-                    </optgroup>
-                </select>
-            </div>
-
-            <!-- Tags & Advanced Filters -->
-            <div class="browse-tags-dropdown-container" style="position: relative;">
-                <button id="jannyTagsBtn" class="glass-btn" title="Tag filters and advanced options">
-                    <i class="fa-solid fa-tags"></i> <span id="jannyTagsBtnLabel">Tags</span>
+            <div class="browse-more-filters">
+                <button id="jannyFiltersBtn" class="glass-btn" title="Search, sort and filters">
+                    <i class="fa-solid fa-sliders"></i> <span>Filters</span>
                 </button>
-                <div id="jannyTagsDropdown" class="dropdown-menu browse-tags-dropdown hidden">
-                    <div class="browse-tags-search-row">
-                        <input type="search" id="jannyTagsSearchInput" placeholder="Search tags..." autocomplete="one-time-code">
-                        <button id="jannyTagsClearBtn" class="glass-btn icon-only" title="Clear all tag filters">
-                            <i class="fa-solid fa-rotate-left"></i>
-                        </button>
-                    </div>
-                    <div class="browse-tags-list" id="jannyTagsList"></div>
-                    <hr style="margin: 10px 0; border-color: var(--glass-border);">
-                    <div class="dropdown-section-title"><i class="fa-solid fa-gear"></i> Advanced Options</div>
-                    <div class="browse-advanced-option">
-                        <label><i class="fa-solid fa-text-width"></i> Min Tokens</label>
-                        <input type="number" id="jannyMinTokens" class="glass-input-small" value="${jannyMinTokens}" min="0" max="100000" step="100">
-                    </div>
-                    <div class="browse-advanced-option">
-                        <label><i class="fa-solid fa-text-width"></i> Max Tokens</label>
-                        <input type="number" id="jannyMaxTokens" class="glass-input-small" value="${jannyMaxTokens}" min="0" max="500000" step="1000">
-                    </div>
-                </div>
             </div>
 
-            <!-- Feature Filters -->
-            <div class="browse-more-filters" style="position: relative;">
-                <button id="jannyFiltersBtn" class="glass-btn" title="Additional filters">
-                    <i class="fa-solid fa-sliders"></i> <span>Features</span>
-                </button>
-                <div id="jannyFiltersDropdown" class="dropdown-menu browse-features-dropdown hidden" style="width: 240px;">
-                    <div class="dropdown-section-title">Content:</div>
-                    <label class="filter-checkbox"><input type="checkbox" id="jannyFilterLowQuality"> <i class="fa-solid fa-filter-circle-xmark"></i> Show Low-Quality</label>
-                    <hr style="margin: 8px 0; border-color: var(--glass-border);">
-                    <div class="dropdown-section-title">Library:</div>
-                    <label class="filter-checkbox"><input type="checkbox" id="jannyFilterHideOwned"> <i class="fa-solid fa-check"></i> Hide Owned Characters</label>
-                    <label class="filter-checkbox"><input type="checkbox" id="jannyFilterHidePossible"> <i class="fa-solid fa-check" style="color: #f0a500;"></i> Hide Possible Matches</label>
-                </div>
-            </div>
-
-            <!-- NSFW toggle -->
-            <button id="jannyNsfwToggle" class="glass-btn nsfw-toggle" title="Toggle NSFW content">
-                <i class="fa-solid fa-shield-halved"></i> <span>SFW Only</span>
-            </button>
-
-            <!-- Refresh -->
             <button id="jannyRefreshBtn" class="glass-btn icon-only" title="Refresh">
                 <i class="fa-solid fa-sync"></i>
             </button>
@@ -1327,6 +994,7 @@ class JannyBrowseView extends BrowseView {
     renderView() {
         return `
             <div id="jannyBrowseSection" class="browse-section">
+                ${this.renderSheetTopArea()}
                 <div class="browse-search-bar">
                     <div class="browse-search-input-wrapper">
                         <i class="fa-solid fa-search"></i>
@@ -1336,19 +1004,6 @@ class JannyBrowseView extends BrowseView {
                         </button>
                         <button id="jannySearchBtn" class="browse-search-submit">
                             <i class="fa-solid fa-arrow-right"></i>
-                        </button>
-                    </div>
-                </div>
-
-                <!-- Author Filter Banner -->
-                <div id="jannyAuthorBanner" class="browse-author-banner hidden">
-                    <div class="browse-author-banner-content">
-                        <i class="fa-solid fa-magnifying-glass"></i>
-                        <span>Searching for <strong id="jannyAuthorBannerName">Author</strong> <span class="browse-author-banner-hint">(keyword search, may include unrelated results)</span></span>
-                    </div>
-                    <div class="browse-author-banner-actions">
-                        <button id="jannyClearAuthorBtn" class="glass-btn icon-only" title="Clear author filter">
-                            <i class="fa-solid fa-times"></i>
                         </button>
                     </div>
                 </div>
@@ -1477,28 +1132,18 @@ class JannyBrowseView extends BrowseView {
     }
 
     applyDefaults(defaults) {
-        if (defaults.sort) {
-            jannySortMode = defaults.sort;
-            const el = document.getElementById('jannySortSelect');
-            if (el) el.value = defaults.sort;
-        }
-        if (defaults.hideOwned) {
-            jannyFilterHideOwned = true;
-            const el = document.getElementById('jannyFilterHideOwned');
-            if (el) el.checked = true;
-        }
-        if (defaults.hidePossible) {
-            jannyFilterHidePossible = true;
-            const el = document.getElementById('jannyFilterHidePossible');
-            if (el) el.checked = true;
-        }
-        if (defaults.hideOwned || defaults.hidePossible) updateJannyFiltersButton();
+        const next = { ...jannySearch };
+        if (defaults.sort) next.sort = defaults.sort;
+        if (defaults.hideOwned) next.hideOwned = true;
+        if (defaults.hidePossible) next.hidePossible = true;
+        jannySearch = normalizeJannyState(next).state;
     }
 
     activate(container, options = {}) {
         if (options.domRecreated) {
-            jannyCurrentSearch = '';
-            jannyAuthorFilter = null;
+            // a fresh visit: the search starts over, NSFW as last chosen (sticky Features land after this)
+            jannySearch = normalizeJannyState({ content: getSetting('jannyNsfw') === true ? 'all' : 'sfw' }).state;
+            jannyFacets = null;
             jannyCharacters = [];
             jannyCurrentPage = 1;
             jannyHasMore = true;
