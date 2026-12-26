@@ -173,7 +173,7 @@ html.cl-mobile .mobile-sheet-overlay.fs-closing.hidden { display: flex !importan
 .fs-body .fs-collapse { width: 100%; padding: 6px 12px; text-align: left; font-weight: 700; }
 
 /* Tags: one brush (+ / or / −) and a short page of chips under it. */
-.fs-brush .fs-segment { font-weight: 700; }
+.fs-body .fs-brush .fs-segment { min-height: 36px; padding: 4px 6px; font-size: var(--font-sm); font-weight: 700; white-space: nowrap; }
 .fs-brush .fs-segment[data-value="plus"][aria-checked="true"] { border-color: var(--accent); background: rgba(var(--accent-rgb), 0.25); }
 .fs-brush .fs-segment[data-value="or"][aria-checked="true"] { border-color: var(--cl-success-bright, #2ecc71); background: rgba(var(--cl-success-bright-rgb, 46, 204, 113), 0.2); }
 .fs-brush .fs-segment[data-value="minus"][aria-checked="true"] { border-color: var(--cl-error-bright, #e74c3c); background: rgba(var(--cl-error-bright-rgb, 231, 76, 60), 0.25); }

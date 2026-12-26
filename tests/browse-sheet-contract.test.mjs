@@ -44,13 +44,20 @@ beforeEach(() => {
     view = new Stub({ id: 'stub', name: 'Stub' });
 });
 
-test('top area holds the saved row, the default line and the result line', () => {
+test('top area holds the saved row, the default line and the result line; no search pill floats over the cards', () => {
     const html = view.renderSheetTopArea();
-    for (const part of ['id="stubSheetTop"', 'fs-saved-new', 'Everything, newest first', 'id="stubResultLine"', 'id="stubSheetPill"', 'Search Stub']) {
+    for (const part of ['id="stubSheetTop"', 'fs-saved-new', 'Everything, newest first', 'id="stubResultLine"']) {
         assert.ok(html.includes(part), part);
     }
+    assert.doesNotMatch(html, /fs-pill|SheetPill/);
     // the old Saved dropdown is gone; the sheet's top area is the only saved-search UI
     assert.equal(view.renderSavedSearchesControl, undefined);
+});
+
+test('the phone search bar says what this source searches, or the search in force', () => {
+    assert.equal(view.searchBarText(), 'Search Stub');
+    view.state = { ...view.state, q: 'dark knight' };
+    assert.equal(view.searchBarText(), 'dark knight');
 });
 
 test('tapping a saved search runs it, tapping it again turns it off', () => {
@@ -138,7 +145,7 @@ test('no Clear all when the only chips set are Features it would keep', () => {
     const html = view.renderSheetTopArea();
     assert.match(html, /Hide owned/);
     assert.doesNotMatch(html, /fs-clear-all/);
-    assert.match(html, /Filters · 2/, 'the pill still counts them');
+    assert.equal(view._sheetTopContent().filterCount, 2, 'the Filters count still counts them');
     view.state = { q: 'x', hideOwned: true, spicy: true };
     assert.doesNotMatch(view.renderSheetTopArea(), /fs-clear-all/);
     view.state = { q: 'x', sort: 'top', hideOwned: true, spicy: true };

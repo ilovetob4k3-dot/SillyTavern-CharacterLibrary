@@ -305,6 +305,11 @@ export class FilterSheet {
         if (commit && !sameState(this._start, current, normalize)) onCommit(current);
     }
 
+    /** Puts the caret in the sheet's search box, when it has one. */
+    focusSearch() {
+        this._els?.body.querySelector('.fs-section--search input')?.focus({ preventScroll: true });
+    }
+
     /** Re-renders the sections; `anchor` (from rowAnchor) is a list row to keep where it was on screen. */
     refresh(anchor = null) {
         if (!this._els) return;

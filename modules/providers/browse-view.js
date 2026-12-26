@@ -782,10 +782,10 @@ export class BrowseView {
      */
     getSheetSpec() { return null; }
 
-    /** Saved row, active-filter chips, result count line (the source fills it) and the phone's search pill. */
+    /** Saved row, active-filter chips and the result count line (the source fills it). */
     renderSheetTopArea() {
         const pid = this.provider.id;
-        const { saved, strip, pillText, pillCount } = this._sheetTopContent();
+        const { saved, strip } = this._sheetTopContent();
         return `
             <div id="${pid}SheetTop" class="fs-top">
                 <div class="fs-saved-row">${saved}</div>
@@ -796,11 +796,6 @@ export class BrowseView {
                         <i class="fa-solid fa-sync"></i>
                     </button>
                 </div>
-                <button type="button" id="${pid}SheetPill" class="fs-pill">
-                    <i class="fa-solid fa-magnifying-glass"></i>
-                    <span class="fs-pill-text">${esc(pillText)}</span>
-                    <span class="fs-pill-count">${esc(pillCount)}</span>
-                </button>
             </div>`;
     }
 
@@ -810,7 +805,8 @@ export class BrowseView {
         if (id) document.getElementById(id)?.click();
     }
 
-    openFilterSheet() {
+    /** `focus: 'search'` puts the caret in the sheet's search box (the phone's search bar opens it so). */
+    openFilterSheet({ focus } = {}) {
         const spec = this.getSheetSpec();
         if (!spec || this._sheet?.isOpen()) return;
         let sheet = null;
@@ -820,6 +816,14 @@ export class BrowseView {
         Object.defineProperty(sheet.opts, 'sections', Object.getOwnPropertyDescriptor(options, 'sections'));
         this._sheet = sheet;
         sheet.open();
+        if (focus === 'search') sheet.focusSearch();
+    }
+
+    /** What the phone's search bar says on this source: the search in force, or what it searches. */
+    searchBarText() {
+        if (!this.supportsFilterSheet) return null;
+        const state = this.getFilterState();
+        return state.q || state.query || this.getSheetSpec().searchLabel || `Search ${this.provider.name}`;
     }
 
     /** For a source's onLookup / onMore, once their rows have arrived. */
@@ -827,18 +831,17 @@ export class BrowseView {
         if (this._sheet?.isOpen()) this._sheet.refresh();
     }
 
-    /** Redraws the saved row, strip, pill and any open sheet. The result line is left to the source. */
+    /** Redraws the saved row, strip and any open sheet, and tells the phone's search bar. The result line is left to the source. */
     refreshSheetTop() {
         if (!this.supportsFilterSheet) return;
         const top = document.getElementById(`${this.provider.id}SheetTop`);
         if (top) {
-            const { saved, strip, pillText, pillCount } = this._sheetTopContent();
+            const { saved, strip } = this._sheetTopContent();
             top.querySelector('.fs-saved-row').innerHTML = saved;
             top.querySelector('.fs-strip').innerHTML = strip;
-            top.querySelector('.fs-pill-text').textContent = pillText;
-            top.querySelector('.fs-pill-count').textContent = pillCount;
         }
         this.refreshFilterSheet();
+        document.dispatchEvent?.(new CustomEvent('cl-browse-top-changed'));
     }
 
     _sheetOptions(spec, getSheet) {
@@ -884,7 +887,6 @@ export class BrowseView {
     }
 
     _sheetTopContent() {
-        const spec = this.getSheetSpec();
         const state = this.getFilterState();
         // Features chips are sticky: Clear all keeps them, so they do not make it show
         const chips = markSticky(this.stripChips(state), this.getFeatureKeys());
@@ -895,8 +897,7 @@ export class BrowseView {
                 defaultLine: this.stripDefaultLine(),
                 editedName: this._isEdited() ? this._activeSaved : undefined,
             }),
-            pillText: state.q || state.query || spec.searchLabel || `Search ${this.provider.name}`,
-            pillCount: count ? `Filters · ${count}` : 'Filters',
+            filterCount: count,
         };
     }
 
@@ -1090,7 +1091,6 @@ export class BrowseView {
             if (hit('.fs-update')) return this._saveSearchAs(this._activeSaved, true);
             if (hit('.fs-saved-new')) return this._openSaveNew(hit('.fs-saved-new'));
             if (hit('.fs-refresh')) return this._refresh();
-            if (hit('.fs-pill')) return this.openFilterSheet();
         });
         // A sideways scroll of the saved row must not also swipe between views (library-mobile.js).
         const row = top.querySelector('.fs-saved-row');

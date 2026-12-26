@@ -947,9 +947,9 @@ class CardexBrowseView extends BrowseView {
         return cardexSheetSpec(this, { restoreLast: { set: (v) => setSetting(SETTING_RESTORE, !!v) } });
     }
 
-    openFilterSheet() {
+    openFilterSheet(opts) {
         onCardexSheetOpen(this);
-        super.openFilterSheet();
+        super.openFilterSheet(opts);
     }
 
     /** The result line's " · from “name”" follows saving, updating, renaming and deleting too. */

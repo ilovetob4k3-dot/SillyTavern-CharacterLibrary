@@ -3010,13 +3010,9 @@ html.cl-mobile .mobile-bottom-nav.hidden-by-keyboard {
 
 /* Modal owns the screen; peeking chrome triggers accidental view switches */
 html.cl-mobile body:has(.modal-overlay:not(.hidden)) .mobile-bottom-nav,
-html.cl-mobile body:has(.modal-overlay:not(.hidden)) .mobile-fab,
 html.cl-mobile body:has(.cl-modal.visible) .mobile-bottom-nav,
-html.cl-mobile body:has(.cl-modal.visible) .mobile-fab,
 html.cl-mobile body:has(.confirm-modal:not(.hidden)) .mobile-bottom-nav,
-html.cl-mobile body:has(.confirm-modal:not(.hidden)) .mobile-fab,
-html.cl-mobile body:has(.mobile-online-search-overlay:not(.hidden)) .mobile-bottom-nav,
-html.cl-mobile body:has(.mobile-online-search-overlay:not(.hidden)) .mobile-fab {
+html.cl-mobile body:has(.mobile-online-search-overlay:not(.hidden)) .mobile-bottom-nav {
     transform: translateY(120%) !important;
     opacity: 0;
     pointer-events: none;
@@ -3040,7 +3036,7 @@ html.cl-mobile .mobile-bottom-nav-action {
     font-family: inherit;
 }
 html.cl-mobile .mobile-bottom-nav-tab { flex: 1; min-width: 0; }
-html.cl-mobile .mobile-bottom-nav-action { flex: 0 0 56px; }
+html.cl-mobile .mobile-bottom-nav-action { flex: 1; min-width: 0; }
 html.cl-mobile .mobile-bottom-nav-tab.active {
     color: var(--accent);
 }
@@ -3060,35 +3056,8 @@ html.cl-mobile .mobile-bottom-nav-action:active {
     background: rgba(var(--accent-rgb), 0.08);
 }
 
-/* Filters + More as small floating icons, separated from view tabs by whitespace */
-html.cl-mobile .mobile-bottom-nav-actions {
-    display: flex;
-    align-items: center;
-    margin-left: var(--space-md);
-    padding-right: var(--space-xs);
-    gap: var(--space-2xs);
-    /* Fixed width for the two 40px icon buttons (80 + 2 gap + 4 padding = 86). Gecko/WebKit collapse
-       an auto/max-content basis here to ~one button and clip More off-screen; a hard basis forces the
-       min-width:0 view tabs to shrink and fill the rest instead (deterministic in every engine). */
-    flex: 0 0 90px;
-}
-html.cl-mobile .mobile-bottom-nav-actions .mobile-bottom-nav-action {
-    flex: 0 0 40px;
-    min-height: 0;
-    padding: var(--space-sm) var(--space-xs);
-    border-radius: var(--radius-circle);
-    color: var(--text-faint);
-}
-html.cl-mobile .mobile-bottom-nav-actions .mobile-bottom-nav-action .mobile-bottom-nav-label {
-    display: none;
-}
-html.cl-mobile .mobile-bottom-nav-actions .mobile-bottom-nav-icon {
-    font-size: var(--font-lg);
-}
-html.cl-mobile .mobile-bottom-nav-actions .mobile-bottom-nav-action:active {
-    background: rgba(var(--accent-rgb), 0.14);
-    color: var(--accent);
-}
+/* Filters and More are labelled tabs like the view tabs */
+html.cl-mobile .mobile-bottom-nav-actions { display: contents; }
 html.cl-filters-active.cl-mobile #mobileNavFiltersBtn::after {
     content: '';
     position: absolute;
@@ -3154,61 +3123,43 @@ html.cl-mobile #onlineFilterArea.mobile-reparented .custom-select-trigger {
     min-height: var(--touch-target-min);
 }
 
-/* --- Floating action button --- */
-html.cl-mobile .mobile-fab {
-    position: fixed;
-    right: 16px;
-    bottom: calc(var(--chrome-h-mobile) + 16px + var(--safe-bottom));
-    width: 56px;
-    height: 56px;
-    border-radius: var(--radius-circle);
-    background: linear-gradient(135deg, var(--accent), var(--accent-secondary));
-    color: var(--accent-text);
-    border: none;
-    font-size: var(--font-xl);
-    box-shadow: 0 8px 24px rgba(var(--accent-rgb), 0.45),
-                0 2px 4px rgba(0, 0, 0, 0.3);
-    cursor: pointer;
-    z-index: 1000;
+/* --- Search bar at the top of the scrolling area (library-mobile.js: setupSearchBar) --- */
+html.cl-mobile .mobile-search-bar {
+    position: sticky;
+    /* .gallery-content has 10px padding: stick to its very top edge and run edge to edge, so no
+       sliver of cards shows above or beside the bar */
+    top: -10px;
+    margin: 0 -10px;
+    z-index: 20;
+    display: flex;
+    gap: 8px;
+    padding: 8px 22px;
+    background: var(--bg-primary);
+    transition: transform 0.2s ease;
+}
+html.cl-mobile .mobile-search-bar:first-child { margin-top: -10px; padding-top: 12px; }
+html.cl-mobile .mobile-search-bar--away { transform: translateY(-110%); }
+html.cl-mobile .mobile-search-bar-btn {
+    flex: 1;
+    min-width: 0;
+    height: 44px;
     display: flex;
     align-items: center;
-    justify-content: center;
-    transition: transform 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+    gap: 10px;
+    padding: 0 14px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-md);
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
     touch-action: manipulation;
 }
-html.cl-mobile .mobile-fab:active {
-    transform: scale(0.94);
-    box-shadow: 0 4px 12px rgba(var(--accent-rgb), 0.4);
-}
-html.cl-mobile .mobile-fab.hidden {
-    display: none !important;
-}
-html.cl-mobile .mobile-fab.hidden-by-keyboard {
-    opacity: 0;
-    pointer-events: none;
-    transform: translateY(120%);
-}
-html.cl-mobile .mobile-fab.fab-hidden-on-scroll {
-    opacity: 0;
-    pointer-events: none;
-    transform: translateY(120%);
-}
+html.cl-mobile .mobile-search-bar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-search-bar { display: none; }
 
-:root[data-btn-style="glass"].cl-mobile .mobile-fab {
-    background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.22) 0%, rgba(var(--accent-rgb), 0.10) 100%);
-    color: var(--accent);
-    border: 1px solid rgba(var(--accent-rgb), 0.45);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    box-shadow: 0 4px 16px rgba(var(--accent-rgb), 0.18),
-                0 1px 3px rgba(0, 0, 0, 0.25);
-}
-:root[data-btn-style="glass"].cl-mobile .mobile-fab:active {
-    background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.32) 0%, rgba(var(--accent-rgb), 0.18) 100%);
-    box-shadow: 0 2px 8px rgba(var(--accent-rgb), 0.15);
-}
-
-/* --- Mobile online search overlay (FAB-spawned) --- */
+/* --- Mobile online search overlay (opened from the search bar) --- */
 html.cl-mobile .mobile-online-search-overlay {
     position: fixed;
     inset: 0;

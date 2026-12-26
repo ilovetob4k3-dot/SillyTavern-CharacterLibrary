@@ -570,3 +570,16 @@ test('a tag row that is a chosen tag under another slug shows as chosen, and act
     assert.deepEqual([row.slug, row.place], ['elf', 'inc']);
     assert.deepEqual(spec.reduce(st, { type: 'tag', op: 'plus', tag: ELF }).tags, ['elf']);
 });
+
+test('opening the sheet from the phone search bar passes its focus wish on to the shared sheet', () => {
+    const base = Object.getPrototypeOf(Object.getPrototypeOf(view));
+    const real = base.openFilterSheet;
+    const seen = [];
+    base.openFilterSheet = function (opts) { seen.push(opts); };
+    try {
+        view.openFilterSheet({ focus: 'search' });
+    } finally {
+        base.openFilterSheet = real;
+    }
+    assert.deepEqual(seen, [{ focus: 'search' }]);
+});

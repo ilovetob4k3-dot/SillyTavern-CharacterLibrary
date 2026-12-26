@@ -481,7 +481,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         // Isolated so one failing step cant silently kill every later one; failures log the step name.
         [
             createSearchButton, createSettingsButton, createMenuButton, createProviderQuickSwitch,
-            setupBottomNav, migrateTopbarToBottomNav, setupHideTopbarOnScroll, setupBottomSheetDismiss,
+            setupBottomNav, migrateTopbarToBottomNav, setupSearchBar, setupHideTopbarOnScroll, setupBottomSheetDismiss,
             setupPullToRefresh, setupCardSwipeGestures, setupOnlineSearchOverlay, setupModalAvatar,
             setupGallerySwipe, setupGreetingsSwipe, setupTabSwipe,
             setupCharModalNavSwipe, setupViewSwipe, setupContextMenu, setupViewportFix,
@@ -494,11 +494,10 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         });
     }
 
-    /* ========== BOTTOM NAVIGATION + FAB ========== */
+    /* ========== BOTTOM NAVIGATION ========== */
 
     function setupBottomNav() {
         const bottomNav = document.getElementById('mobileBottomNav');
-        const fab = document.getElementById('mobileFab');
         if (!bottomNav) return;
 
         const tabs = bottomNav.querySelectorAll('.mobile-bottom-nav-tab');
@@ -521,7 +520,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 if (!activeBtn) return;
                 const activeView = activeBtn.dataset.view;
                 tabs.forEach(t => t.classList.toggle('active', t.dataset.view === activeView));
-                updateFab(activeView);
+                updateSearchBar(activeView);
             };
             const observer = new MutationObserver(syncBottomNav);
             observer.observe(desktopToggle, {
@@ -539,7 +538,6 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 const reduction = window.innerHeight - window.visualViewport.height;
                 const open = reduction > KEYBOARD_THRESHOLD;
                 bottomNav.classList.toggle('hidden-by-keyboard', open);
-                if (fab) fab.classList.toggle('hidden-by-keyboard', open);
                 document.documentElement.classList.toggle('cl-keyboard-open', open);
             };
             window.visualViewport.addEventListener('resize', checkKeyboard);
@@ -588,7 +586,8 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         let lastY = gallery.scrollTop;
         let ticking = false;
 
-        function getFab() { return document.querySelector('.mobile-fab'); }
+        const bar = () => document.getElementById('mobileSearchBar');
+        const AWAY = 'mobile-search-bar--away';
 
         function onScroll() {
             if (ticking) return;
@@ -596,18 +595,17 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             requestAnimationFrame(() => {
                 const curY = gallery.scrollTop;
                 const delta = curY - lastY;
-                const fab = getFab();
 
                 if (curY < HIDE_THRESHOLD) {
                     topbar.classList.remove('topbar-hidden-on-scroll');
-                    fab?.classList.remove('fab-hidden-on-scroll');
+                    bar()?.classList.remove(AWAY);
                 } else if (Math.abs(delta) > DELTA_THRESHOLD) {
                     if (delta > 0) {
                         topbar.classList.add('topbar-hidden-on-scroll');
-                        fab?.classList.add('fab-hidden-on-scroll');
+                        bar()?.classList.add(AWAY);
                     } else {
                         topbar.classList.remove('topbar-hidden-on-scroll');
-                        fab?.classList.remove('fab-hidden-on-scroll');
+                        bar()?.classList.remove(AWAY);
                     }
                 }
 
@@ -622,7 +620,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         if (desktopToggle) {
             new MutationObserver(() => {
                 topbar.classList.remove('topbar-hidden-on-scroll');
-                getFab()?.classList.remove('fab-hidden-on-scroll');
+                bar()?.classList.remove(AWAY);
                 lastY = 0;
             }).observe(desktopToggle, {
                 subtree: true,
@@ -1016,58 +1014,67 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         }, true);
     }
 
-    function updateFab(view) {
-        const fab = document.getElementById('mobileFab');
-        if (!fab) return;
-        const icon = fab.querySelector('i');
+    /* ========== SEARCH BAR ==========
+       One slim bar at the top of the scrolling area on Characters, Chats and
+       Online, in place of a search button and pill floating over the cards.
+       It slides away while scrolling down (setupHideTopbarOnScroll) and is
+       back on the way up. On Online it sits under the source picker.
+       ======================================== */
 
-        // Reset before reconfiguring
-        fab.onclick = null;
+    function setupSearchBar() {
+        const gallery = document.querySelector('.gallery-content');
+        if (!gallery) return;
+        const bar = document.createElement('div');
+        bar.id = 'mobileSearchBar';
+        bar.className = 'mobile-search-bar';
+        bar.innerHTML = '<button type="button" class="mobile-search-bar-btn">'
+            + '<i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>'
+            + '<span class="mobile-search-bar-text"></span></button>';
+        gallery.insertBefore(bar, gallery.firstChild);
 
-        // Shared trigger: clicks the topbar's mobileSearchBtn which opens the
-        // standard search overlay. Same input drives chars and chats filters
-        // (chats module also listens to 'input' on #searchInput).
-        const triggerSharedSearch = () => {
+        bar.querySelector('.mobile-search-bar-btn').addEventListener('click', () => {
             window.hapticFeedback?.(8);
-            const mobileSearch = document.getElementById('mobileSearchBtn');
-            if (mobileSearch) {
-                mobileSearch.click();
-            } else {
-                document.getElementById('searchInput')?.focus();
+            if (getActiveView() === 'online') {
+                // a source with the Filters sheet searches there; the others have the online search
+                if (window.ProviderRegistry?.activeProviderHasFilterSheet?.()) getActiveBrowseView()?.openFilterSheet?.({ focus: 'search' });
+                else openOnlineSearchOverlay();
+                return;
             }
-        };
+            // Characters and Chats share one search box, in the search overlay
+            const btn = document.getElementById('mobileSearchBtn');
+            if (btn) btn.click();
+            else document.getElementById('searchInput')?.focus();
+        });
 
-        const triggerOnlineSearch = () => {
-            window.hapticFeedback?.(8);
-            openOnlineSearchOverlay();
-        };
-
-        switch (view) {
-            case 'characters':
-                fab.classList.remove('hidden');
-                fab.setAttribute('aria-label', 'Search characters');
-                if (icon) icon.className = 'fa-solid fa-magnifying-glass';
-                fab.onclick = triggerSharedSearch;
-                break;
-            case 'chats':
-                fab.classList.remove('hidden');
-                fab.setAttribute('aria-label', 'Search chats');
-                if (icon) icon.className = 'fa-solid fa-magnifying-glass';
-                fab.onclick = triggerSharedSearch;
-                break;
-            case 'online':
-                fab.classList.remove('hidden');
-                fab.setAttribute('aria-label', 'Search online');
-                if (icon) icon.className = 'fa-solid fa-magnifying-glass';
-                fab.onclick = triggerOnlineSearch;
-                break;
-            default:
-                fab.classList.add('hidden');
-                break;
-        }
+        const refresh = () => updateSearchBar(getActiveView());
+        document.getElementById('searchInput')?.addEventListener('input', refresh);
+        // a source's search or filters changed, or another source opened (browse-view.js, provider-registry.js)
+        document.addEventListener('cl-browse-top-changed', refresh);
+        refresh();
     }
 
-    /* ========== MOBILE ONLINE SEARCH OVERLAY ========== */
+    function updateSearchBar(view) {
+        const bar = document.getElementById('mobileSearchBar');
+        if (!bar) return;
+        const gallery = bar.parentElement;
+        const text = bar.querySelector('.mobile-search-bar-text');
+        if (view === 'online') {
+            const picker = document.getElementById('onlineFilterArea');
+            if (picker?.parentElement === gallery && bar.previousElementSibling !== picker) picker.after(bar);
+            const browseView = getActiveBrowseView();
+            const inputId = browseView?.getSearchInputId?.('character');
+            const typed = inputId ? document.getElementById(inputId)?.value?.trim() : '';
+            const name = window.ProviderRegistry?.getActiveProvider?.()?.name || 'online';
+            text.textContent = browseView?.searchBarText?.() || typed || `Search ${name}`;
+        } else {
+            if (gallery.firstElementChild !== bar) gallery.insertBefore(bar, gallery.firstChild);
+            const typed = document.getElementById('searchInput')?.value?.trim();
+            text.textContent = typed || (view === 'chats' ? 'Search chats' : 'Search characters');
+        }
+        bar.classList.remove('mobile-search-bar--away');
+    }
+
+    /* ========== MOBILE ONLINE SEARCH OVERLAY (the search bar opens it on Online) ========== */
 
     function getActiveBrowseView() {
         const provider = window.ProviderRegistry?.getActiveProvider?.();
@@ -1176,6 +1183,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             window.hapticFeedback?.(10);
             browseView.performSearch?.(mode, query);
             closeOnlineSearchOverlay();
+            updateSearchBar('online');
         });
 
         // Escape only; back-button handled by Tier 1.55 in setupBackButton

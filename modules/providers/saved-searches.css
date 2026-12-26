@@ -1,4 +1,4 @@
-/* ---- Filter sheet sources: top area, phone pill, saved-search menu. Prefix: .fs- ---- */
+/* ---- Filter sheet sources: top area and saved-search menu. Prefix: .fs- ---- */
 
 .fs-top { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin-bottom: 10px; }
 .fs-saved-row,
@@ -19,32 +19,6 @@
     color: var(--text-secondary);
     cursor: pointer;
 }
-
-.fs-pill { display: none; }
-html.cl-mobile .fs-pill {
-    position: fixed;
-    left: 12px;
-    right: 84px; /* clear of the search FAB */
-    bottom: calc(var(--chrome-h-mobile) + 20px + var(--safe-bottom, 0px));
-    z-index: 998;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 48px;
-    padding: 0 16px;
-    border: 1px solid var(--glass-border);
-    border-radius: var(--radius-pill, 999px);
-    background: var(--bg-secondary);
-    color: var(--text-primary);
-    font: inherit;
-    text-align: left;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-    cursor: pointer;
-}
-html.cl-mobile.cl-keyboard-open .fs-pill { display: none; }
-html.cl-mobile .browse-section:has(> .fs-top) { padding-bottom: 88px; }
-.fs-pill-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fs-pill-count { flex-shrink: 0; font-size: var(--font-sm); font-weight: 600; color: var(--accent); }
 
 .fs-menu-overlay { position: fixed; inset: 0; }
 .fs-menu-backdrop { position: absolute; inset: 0; }

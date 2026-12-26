@@ -1884,11 +1884,11 @@ class SaucepanBrowseView extends BrowseView {
         });
     }
 
-    openFilterSheet() {
+    openFilterSheet(opts) {
         // who is signed in decides whether Creators shows; the sheet refreshes when the answer lands
         ensureSaucepanMe();
         _saucepanFandomsAsked = false;
-        super.openFilterSheet();
+        super.openFilterSheet(opts);
     }
 
     /** The result line's " · from “name”" follows the saved row. */

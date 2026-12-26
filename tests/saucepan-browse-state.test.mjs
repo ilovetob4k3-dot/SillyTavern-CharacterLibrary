@@ -386,13 +386,13 @@ test('Saucepan M10: browsing a creator, the strip shows only what the creator li
     await tick();
 });
 
-test('Saucepan M12: the Filters button counts what the phone pill counts', async () => {
+test('Saucepan M12: the Filters button counts the chips in force', async () => {
     const label = env.fakeEl();
     env.elements.set('saucepanFiltersBtnLabel', label);
     try {
         view.applyFilterState({ ...fresh(), hideOwned: true, tags: ['omegaverse'] }, { run: false });
-        const n = /Filters · (\d+)/.exec(view._sheetTopContent().pillCount)?.[1];
-        assert.ok(n, view._sheetTopContent().pillCount);
+        const n = view._sheetTopContent().filterCount;
+        assert.ok(n > 0, String(n));
         assert.equal(label.textContent, `Filters (${n})`);
     } finally {
         env.elements.delete('saucepanFiltersBtnLabel');
@@ -494,4 +494,17 @@ test('signed in: Creators shows and is sent', async () => {
     view.applyFilterState({ ...fresh(), creators: 'following' }, { run: true });
     await tick();
     assert.equal(rec.calls[0].creator_follow_filter, 'following');
+});
+
+test('opening the sheet from the phone search bar passes its focus wish on to the shared sheet', () => {
+    const base = Object.getPrototypeOf(Object.getPrototypeOf(view));
+    const real = base.openFilterSheet;
+    const seen = [];
+    base.openFilterSheet = function (opts) { seen.push(opts); };
+    try {
+        view.openFilterSheet({ focus: 'search' });
+    } finally {
+        base.openFilterSheet = real;
+    }
+    assert.deepEqual(seen, [{ focus: 'search' }]);
 });
