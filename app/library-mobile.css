@@ -3803,3 +3803,26 @@ html.cl-mobile .cl-modal-close::before {
     html.cl-mobile .mobile-sheet { max-height: 85vh; }
 }
 
+/* ========== SHORT TAG LISTS (library-mobile.js: attachTagPager) ==========
+   The older dropdown filters show 10 tag rows at a time; the sheet scrolls, not the list. */
+html.cl-mobile .browse-tags-dropdown { overflow-y: auto; }
+html.cl-mobile .browse-tags-list { max-height: none; overflow: visible; }
+html.cl-mobile .browse-tags-list > .cl-paged-out { display: none !important; }
+.cl-list-pager { display: none; }
+html.cl-mobile .cl-list-pager:not([hidden]) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 6px 4px;
+}
+html.cl-mobile .cl-list-page {
+    min-width: 44px;
+    min-height: 36px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: inherit;
+}
+html.cl-mobile .cl-list-page:disabled { opacity: 0.35; }
+.cl-list-range { font-size: var(--font-sm); color: var(--text-secondary); }

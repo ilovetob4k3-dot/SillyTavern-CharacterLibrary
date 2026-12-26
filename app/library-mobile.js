@@ -4327,6 +4327,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             dropdowns.forEach(dd => {
                 dd.setAttribute('data-mobile-relocated', '');
                 document.body.appendChild(dd);
+                dd.querySelectorAll('.browse-tags-list').forEach(attachTagPager);
             });
         }
 
@@ -4335,6 +4336,78 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         // Re-run whenever provider switch rebuilds the filter bar content
         new MutationObserver(() => relocateDropdowns())
             .observe(filterContent, { childList: true });
+    }
+
+    /* ========================================
+       SHORT TAG LISTS
+       The older dropdown filters (Botbooru, DataCat, Pygmalion…) print up to
+       hundreds of tag rows. On a phone they show 10 at a time with ‹ › under
+       them. Rows are only hidden, and only in phone mode (library-mobile.css),
+       so the source's own handlers and in-place updates keep working.
+       ======================================== */
+
+    const TAG_ROWS_PER_PAGE = 10;
+    const tagPagers = new WeakMap();
+    const isTagRow = (el) => el.classList?.contains('browse-tag-filter-item');
+
+    function attachTagPager(list) {
+        if (tagPagers.has(list)) return pageTagList(list);
+        const pager = document.createElement('div');
+        pager.className = 'cl-list-pager';
+        pager.innerHTML = '<button type="button" class="cl-list-page" data-dir="-1" aria-label="Previous"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>'
+            + '<span class="cl-list-range"></span>'
+            + '<button type="button" class="cl-list-page" data-dir="1" aria-label="More"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>';
+        list.after(pager);
+        const st = { page: 0, pager };
+        tagPagers.set(list, st);
+
+        pager.addEventListener('click', (e) => {
+            const btn = e.target.closest('.cl-list-page');
+            if (!btn || btn.disabled) return;
+            const dir = Number(btn.dataset.dir);
+            st.page = Math.max(0, st.page + dir);
+            // a list that adds rows as it is scrolled to its bottom (DataCat) adds the next ones now
+            if (dir > 0 && st.page * TAG_ROWS_PER_PAGE >= [...list.children].filter(isTagRow).length) list.onscroll?.();
+            pageTagList(list);
+        });
+        // a new list (the source re-rendered it after typing) starts from its first page; rows added
+        // at the end, or changed in place, keep the page
+        new MutationObserver((muts) => {
+            if (muts.some(m => [...m.removedNodes].some(isTagRow))) st.page = 0;
+            pageTagList(list);
+        }).observe(list, { childList: true });
+        pageTagList(list);
+    }
+
+    function pageTagList(list) {
+        const st = tagPagers.get(list);
+        const rows = [...list.children].filter(isTagRow);
+        // a source that renders its rows in chunks says how many there are in all
+        const total = Math.max(rows.length, Number(list.dataset.clTotal) || 0);
+        st.page = Math.min(st.page, Math.max(0, Math.ceil(rows.length / TAG_ROWS_PER_PAGE) - 1));
+        const from = st.page * TAG_ROWS_PER_PAGE;
+        const to = Math.min(rows.length, from + TAG_ROWS_PER_PAGE);
+
+        // a section title shows when a row of its section is on the page
+        let i = 0, title = null;
+        const titles = new Map();
+        for (const el of list.children) {
+            if (el.classList.contains('dropdown-section-title')) { title = el; titles.set(el, false); continue; }
+            if (!isTagRow(el)) continue;
+            const on = i >= from && i < to;
+            i++;
+            el.classList.toggle('cl-paged-out', !on);
+            if (on && title) titles.set(title, true);
+        }
+        titles.forEach((on, el) => el.classList.toggle('cl-paged-out', !on));
+
+        const more = rows.length < total;
+        const [prev, next] = st.pager.querySelectorAll('.cl-list-page');
+        st.pager.hidden = rows.length <= TAG_ROWS_PER_PAGE && !more;
+        prev.disabled = st.page === 0;
+        next.disabled = to >= rows.length && !more;
+        st.pager.querySelector('.cl-list-range').textContent = rows.length
+            ? `${(from + 1).toLocaleString('en-US')}–${to.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}` : '';
     }
 
     /* ========================================
