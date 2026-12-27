@@ -838,8 +838,10 @@ export class BrowseView {
         const top = document.getElementById(`${this.provider.id}SheetTop`);
         if (top) {
             const { saved, strip } = this._sheetTopContent();
-            top.querySelector('.fs-saved-row').innerHTML = saved;
-            top.querySelector('.fs-strip').innerHTML = strip;
+            const row = top.querySelector('.fs-saved-row');
+            const chips = top.querySelector('.fs-strip');
+            if (row) row.innerHTML = saved;
+            if (chips) chips.innerHTML = strip;
         }
         this.refreshFilterSheet();
         document.dispatchEvent?.(new CustomEvent('cl-browse-top-changed'));
@@ -1095,7 +1097,7 @@ export class BrowseView {
         });
         // A sideways scroll of the saved row must not also swipe between views (library-mobile.js).
         const row = top.querySelector('.fs-saved-row');
-        row.addEventListener('touchstart', (e) => {
+        row?.addEventListener('touchstart', (e) => {
             if (row.scrollWidth > row.clientWidth) e.stopPropagation();
         }, { passive: true });
         this.refreshSheetTop();

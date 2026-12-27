@@ -1,5 +1,7 @@
 
 import { BrowseView } from '../browse-view.js';
+import { normalizeJaState, jaFetchOpts } from './janitorai-filters.js';
+import { janitoraiSheetSpec } from './janitorai-sheet.js';
 import CoreAPI from '../../core-api.js';
 import { janitoraiSessionStatus } from '../janitor-session.js';
 import { IMG_PLACEHOLDER, formatNumber, BROWSE_PURIFY_CONFIG, skeletonLines, deferRender, deferCall, isMobileMode, finishBrowseImport, renderBrowseError, buildProviderNotice } from '../provider-utils.js';
@@ -80,6 +82,14 @@ let jaFilterHidePossible = false;
 let jaIncludeTags = new Set();
 /** @type {Set<number>} */
 let jaExcludeTags = new Set();
+// The rest of the search (the filter sheet edits all of it; see jaStateNow). jaNsfwEnabled stays the
+// "not SFW only" reading the error screens use.
+let jaContent = 'sfw';            // all | sfw | nsfw (the site's "Limited only")
+let jaCustomTags = [];            // creators' own tags to have (free text)
+let jaExcludeCustomTags = [];
+let jaMessages = { n: null, mode: 'gte' };
+let jaTokens = { n: null, mode: 'gte' };
+let jaSortBeforeCreator = null;   // the browse sort, while a creator's page uses its own
 /** @type {{id: string, name: string}|null} */
 let jaCreatorFilter = null;
 // Set when a creator is opened from the Following manager, so clearing lands back there.
@@ -206,6 +216,59 @@ async function resolvePersistentExcludes() {
     return ids;
 }
 
+/** The search in force as one state (janitorai-filters.js), from the variables the views read. */
+function jaStateNow() {
+    return normalizeJaState({
+        view: jaMode,
+        q: jaCurrentSearch,
+        sort: jaSortMode,
+        tags: [...[...jaIncludeTags].map(String), ...jaCustomTags.map(t => `c:${t}`)],
+        notTags: [...[...jaExcludeTags].map(String), ...jaExcludeCustomTags.map(t => `c:${t}`)],
+        content: jaContent,
+        messages: jaMessages.n,
+        messagesMode: jaMessages.mode,
+        tokens: jaTokens.n,
+        tokensMode: jaTokens.mode,
+        proxy: jaFilterHideNoProxy,
+        hideOwned: jaFilterHideOwned,
+        hidePossible: jaFilterHidePossible,
+    }).state;
+}
+
+/** Sets the variables from a normalized state (the mode switch is setMode's). */
+function applyJaState(st) {
+    const official = (list) => new Set(list.filter(t => !t.startsWith('c:')).map(Number));
+    const custom = (list) => list.filter(t => t.startsWith('c:')).map(t => t.slice(2));
+    jaCurrentSearch = st.q.trim();
+    jaSortMode = st.sort;
+    jaIncludeTags = official(st.tags);
+    jaExcludeTags = official(st.notTags);
+    jaCustomTags = custom(st.tags);
+    jaExcludeCustomTags = custom(st.notTags);
+    jaContent = st.content;
+    jaNsfwEnabled = st.content !== 'sfw';
+    jaMessages = { n: st.messages, mode: st.messagesMode };
+    jaTokens = { n: st.tokens, mode: st.tokensMode };
+    // the server takes is_proxy_enabled in Browse; the feed's cards are filtered here, as before
+    jaFilterHideNoProxy = st.proxy;
+    jaFilterHideOwned = st.hideOwned;
+    jaFilterHidePossible = st.hidePossible;
+}
+
+/** The line over the grid: how many cards the search has. */
+function setJaResultLine(total) {
+    const el = view?.provider && document.getElementById(`${view.provider.id}ResultLine`);
+    if (!el) return;
+    const n = Number(total);
+    el.textContent = total == null || !Number.isFinite(n) ? '' : `${n.toLocaleString('en-US')} card${n === 1 ? '' : 's'}`;
+}
+
+function syncJaSearchBox() {
+    const input = document.getElementById('janitoraiSearchInput');
+    if (input && document.activeElement !== input) input.value = jaCurrentSearch;
+    document.getElementById('janitoraiClearSearchBtn')?.classList.toggle('hidden', !jaCurrentSearch);
+}
+
 function passesClientFilters(hit) {
     if (jaFilterHideOwned && isCharInLocalLibrary(hit)) return false;
     if (jaFilterHidePossible && isCharPossibleMatchObj(hit)) return false;
@@ -313,14 +376,10 @@ async function loadCharacters(append = false) {
         if (thisToken !== jaLoadToken) return;
 
         const data = await fetchJanitoraiCharacters({
+            ...jaFetchOpts(jaStateNow(), { alsoExcludeIds: excludeTagIds }),
             signal,
             following,
-            sort: jaSortMode,
             page: jaCurrentPage,
-            search: jaCurrentSearch,
-            mode: jaNsfwEnabled ? 'all' : 'sfw',
-            tagIds: [...jaIncludeTags],
-            excludeTagIds: [...new Set([...jaExcludeTags, ...excludeTagIds])],
             creatorIds,
         });
 
@@ -334,6 +393,7 @@ async function loadCharacters(append = false) {
             return;
         }
 
+        if (!append) setJaResultLine(following ? null : data.total);
         let hits = data.characters.filter(passesClientFilters);
         jaTotalPages = data.total > 0 ? Math.ceil(data.total / (data.pageSize || HAMPTER_PAGE_SIZE)) : 0;
 
@@ -343,14 +403,10 @@ async function loadCharacters(append = false) {
             autoFetches++;
             jaCurrentPage++;
             const more = await fetchJanitoraiCharacters({
+                ...jaFetchOpts(jaStateNow(), { alsoExcludeIds: excludeTagIds }),
                 signal,
                 following,
-                sort: jaSortMode,
                 page: jaCurrentPage,
-                search: jaCurrentSearch,
-                mode: jaNsfwEnabled ? 'all' : 'sfw',
-                tagIds: [...jaIncludeTags],
-                excludeTagIds: [...new Set([...jaExcludeTags, ...excludeTagIds])],
                 creatorIds,
             });
             if (thisToken !== jaLoadToken || !delegatesInitialized) return;
@@ -1392,88 +1448,16 @@ async function ensureTagCatalogue() {
     return jaTagCatalogue;
 }
 
-function renderTagsList(filter = '') {
-    const container = document.getElementById('janitoraiTagsList');
-    if (!container) return;
-
-    if (!jaTagCatalogue.length) {
-        container.innerHTML = '<div class="browse-tags-loading"><i class="fa-solid fa-spinner fa-spin"></i> Loading tags...</div>';
-        return;
-    }
-
-    const needle = filter.toLowerCase();
-    const filtered = needle
-        ? jaTagCatalogue.filter(t => t.name.toLowerCase().includes(needle) || t.slug.toLowerCase().includes(needle))
-        : jaTagCatalogue;
-
-    if (!filtered.length) {
-        container.innerHTML = '<div class="browse-tags-empty">No matching tags</div>';
-        return;
-    }
-
-    container.innerHTML = filtered.map(tag => {
-        const included = jaIncludeTags.has(tag.id);
-        const excluded = jaExcludeTags.has(tag.id);
-        const stateClass = included ? 'state-include' : excluded ? 'state-exclude' : 'state-neutral';
-        const stateIcon = included ? '<i class="fa-solid fa-plus"></i>' : excluded ? '<i class="fa-solid fa-minus"></i>' : '';
-        const stateTitle = included ? 'Included (click to exclude)' : excluded ? 'Excluded (click to clear)' : 'Click to include';
-        return `
-            <div class="browse-tag-filter-item" data-tag-id="${tag.id}">
-                <button class="browse-tag-state-btn ${stateClass}" title="${stateTitle}">${stateIcon}</button>
-                <span class="tag-label">${escapeHtml(tag.name)}</span>
-            </div>
-        `;
-    }).join('');
-
-    container.querySelectorAll('.browse-tag-filter-item').forEach(item => {
-        const tagId = Number(item.dataset.tagId);
-        item.addEventListener('click', () => {
-            // neutral -> include -> exclude -> neutral
-            if (jaIncludeTags.has(tagId)) {
-                jaIncludeTags.delete(tagId);
-                jaExcludeTags.add(tagId);
-            } else if (jaExcludeTags.has(tagId)) {
-                jaExcludeTags.delete(tagId);
-            } else {
-                jaIncludeTags.add(tagId);
-            }
-            renderTagsList(document.getElementById('janitoraiTagsSearchInput')?.value || '');
-            updateTagsButton();
-            loadCharacters(false);
-        });
-    });
-}
-
 function updateTagsButton() {
-    const btn = document.getElementById('janitoraiTagsBtn');
-    const label = document.getElementById('janitoraiTagsBtnLabel');
-    if (!btn) return;
-    const count = jaIncludeTags.size + jaExcludeTags.size;
-    btn.classList.toggle('has-filters', count > 0);
-    if (label) label.innerHTML = count > 0 ? `Tags <span class="tag-count">(${count})</span>` : 'Tags';
+    view?.refreshSheetTop?.();
 }
 
 function updateFiltersButton() {
-    const btn = document.getElementById('janitoraiFiltersBtn');
-    if (!btn) return;
-    const count = [jaFilterHideOwned, jaFilterHidePossible, jaFilterHideNoProxy].filter(Boolean).length;
-    btn.classList.toggle('has-filters', count > 0);
-    const span = btn.querySelector('span');
-    if (span) span.textContent = count > 0 ? `Features (${count})` : 'Features';
+    view?.refreshSheetTop?.();
 }
 
 function updateNsfwToggle() {
-    const btn = document.getElementById('janitoraiNsfwToggle');
-    if (!btn) return;
-    if (jaNsfwEnabled) {
-        btn.classList.add('active');
-        btn.innerHTML = '<i class="fa-solid fa-fire"></i> <span>NSFW On</span>';
-        btn.title = 'NSFW content enabled - click to show SFW only';
-    } else {
-        btn.classList.remove('active');
-        btn.innerHTML = '<i class="fa-solid fa-shield-halved"></i> <span>SFW Only</span>';
-        btn.title = 'Showing SFW only - click to include NSFW';
-    }
+    view?.refreshSheetTop?.();
 }
 
 // ========================================
@@ -1485,7 +1469,8 @@ const jaModeCache = { browse: null, following: null };
 
 // A cache entry taken under a different query signature is stale and discarded on restore.
 function jaQuerySignature() {
-    return JSON.stringify([jaSortMode, jaNsfwEnabled, jaCurrentSearch, jaCreatorFilter?.id || null, [...jaIncludeTags].sort(), [...jaExcludeTags].sort()]);
+    const { view: _mode, ...search } = jaStateNow();
+    return JSON.stringify([search, jaCreatorFilter?.id || null]);
 }
 
 function stashModeState(mode) {
@@ -1547,14 +1532,10 @@ function syncModeChrome() {
     document.getElementById('janitoraiBrowseSection')?.classList.toggle('hidden', jaMode !== 'browse');
     document.getElementById('janitoraiFollowingSection')?.classList.toggle('hidden', jaMode !== 'following');
 
-    // The following feed takes no sort or tag params, so hide both controls.
     const following = jaMode === 'following';
-    const sortEl = document.getElementById('janitoraiSortSelect');
-    const sortBox = sortEl?._customSelect?.container || sortEl?.closest('.browse-sort-container') || sortEl;
-    sortBox?.classList.toggle('browse-filter-hidden', following);
-    document.getElementById('janitoraiTagsBtn')?.closest('.browse-tags-dropdown-container')
-        ?.classList.toggle('browse-filter-hidden', following);
-    if (following) document.getElementById('janitoraiTagsDropdown')?.classList.add('hidden');
+    // the filter sheet shows Following only what the feed takes (janitorai-sheet.js)
+    view?.refreshSheetTop?.();
+    if (following) setJaResultLine(null);
 }
 
 function activeGridId() {
@@ -1643,6 +1624,7 @@ function filterByCreator(creatorId, creatorName) {
     document.getElementById('janitoraiClearSearchBtn')?.classList.add('hidden');
 
     // Entering a creator resets sort to newest instead of inheriting the global sort.
+    jaSortBeforeCreator ??= jaSortMode;
     jaSortMode = 'latest';
     const creatorSort = document.getElementById('janitoraiCreatorSortSelect');
     if (creatorSort) { creatorSort.value = 'latest'; creatorSort._customSelect?.update?.(); }
@@ -1715,9 +1697,10 @@ function clearCreatorFilter(reload = true) {
         return;
     }
     _returnToFollowing = false;
-    // Resync jaSortMode to the main sort select, which creator entry left untouched.
-    const mainSort = document.getElementById('janitoraiSortSelect');
-    if (mainSort && HAMPTER_SORTS.includes(mainSort.value)) jaSortMode = mainSort.value;
+    // Back to the browse sort the creator's page set aside
+    if (jaSortBeforeCreator) jaSortMode = jaSortBeforeCreator;
+    jaSortBeforeCreator = null;
+    view?.refreshSheetTop?.();
     if (reload) {
         jaCharacters = [];
         loadCharacters(false);
@@ -1736,13 +1719,9 @@ function doSearch() {
 
     // The ranked sorts score over a recency window, so pairing one with a query narrows the
     // results to whatever matches AND happens to be ranking right now. A query always wants
-    // relevance; the sort select stays live, so a deliberate ordering is still one click away.
-    const sortSelect = document.getElementById('janitoraiSortSelect');
-    if (val && sortSelect && jaSortMode !== 'relevance') {
-        jaSortMode = 'relevance';
-        sortSelect.value = 'relevance';
-        sortSelect._customSelect?.update?.();
-    }
+    // relevance; the sheet's sort stays live, so a deliberate ordering is still one tap away.
+    if (val && jaSortMode !== 'relevance') jaSortMode = 'relevance';
+    view?.refreshSheetTop?.();
 
     loadCharacters(false);
 }
@@ -1755,26 +1734,9 @@ let delegatesInitialized = false;
 let modalEventsAttached = false;
 
 function initView() {
-    jaNsfwEnabled = getSetting('janitoraiNsfw') === true;
-
-    // Seed checkboxes from state every init: the flags survive a provider switch but the markup is rebuilt.
-    for (const [id, value] of [
-        ['janitoraiFilterHideOwned', jaFilterHideOwned],
-        ['janitoraiFilterHidePossible', jaFilterHidePossible],
-        ['janitoraiFilterHideNoProxy', jaFilterHideNoProxy],
-    ]) {
-        const el = document.getElementById(id);
-        if (el) el.checked = value;
-    }
-    updateFiltersButton();
-    // Tag filters survive a provider switch the same way; reseed their button too
-    updateTagsButton();
-
     if (delegatesInitialized) return;
     delegatesInitialized = true;
 
-    const sortEl = document.getElementById('janitoraiSortSelect');
-    if (sortEl) CoreAPI.initCustomSelect?.(sortEl);
     const creatorSortEl = document.getElementById('janitoraiCreatorSortSelect');
     if (creatorSortEl) CoreAPI.initCustomSelect?.(creatorSortEl);
 
@@ -1824,22 +1786,6 @@ function initView() {
         loadCharacters(true);
     });
 
-    on('janitoraiNsfwToggle', 'click', () => {
-        jaNsfwEnabled = !jaNsfwEnabled;
-        setSetting('janitoraiNsfw', jaNsfwEnabled);
-        updateNsfwToggle();
-        loadCharacters(false);
-    });
-    updateNsfwToggle();
-
-    on('janitoraiSortSelect', 'change', () => {
-        const el = document.getElementById('janitoraiSortSelect');
-        if (el && HAMPTER_SORTS.includes(el.value)) jaSortMode = el.value;
-        const input = document.getElementById('janitoraiSearchInput');
-        if (input) jaCurrentSearch = input.value.trim();
-        loadCharacters(false);
-    });
-
     on('janitoraiCreatorSearchBtn', 'click', doCreatorSearch);
     on('janitoraiCreatorSearchInput', 'keydown', (e) => {
         if (e.key === 'Enter') { e.preventDefault(); doCreatorSearch(); }
@@ -1869,69 +1815,7 @@ function initView() {
         btn.addEventListener('click', () => setMode(btn.dataset.janitoraiView));
     });
 
-    // ── Tags dropdown ──
-    const tagsDropdown = document.getElementById('janitoraiTagsDropdown');
-    const filtersDropdown = document.getElementById('janitoraiFiltersDropdown');
-
-    on('janitoraiTagsBtn', 'click', (e) => {
-        e.stopPropagation();
-        CoreAPI.closeAllTopbarDropdowns();
-        filtersDropdown?.classList.add('hidden');
-        tagsDropdown?.classList.toggle('hidden');
-        // Key the first-open fill off the DOM, not the catalogue: the list dies with the
-        // container on provider switches while the fetched catalogue survives.
-        const list = document.getElementById('janitoraiTagsList');
-        if (list && !list.querySelector('.browse-tag-filter-item')) {
-            ensureTagCatalogue()
-                .then(() => renderTagsList(document.getElementById('janitoraiTagsSearchInput')?.value || ''))
-                .catch(() => { /* list keeps its loading message */ });
-        }
-    });
-    tagsDropdown?.addEventListener('click', (e) => e.stopPropagation());
-
-    const tagSearchInput = document.getElementById('janitoraiTagsSearchInput');
-    if (tagSearchInput) {
-        const debouncedFilter = debounce((val) => renderTagsList(val), 200);
-        tagSearchInput.addEventListener('input', () => debouncedFilter(tagSearchInput.value));
-    }
-
-    on('janitoraiTagsClearBtn', 'click', () => {
-        jaIncludeTags.clear();
-        jaExcludeTags.clear();
-        renderTagsList(document.getElementById('janitoraiTagsSearchInput')?.value || '');
-        updateTagsButton();
-        loadCharacters(false);
-    });
-
-    // ── Features dropdown ──
-    on('janitoraiFiltersBtn', 'click', (e) => {
-        e.stopPropagation();
-        CoreAPI.closeAllTopbarDropdowns();
-        tagsDropdown?.classList.add('hidden');
-        filtersDropdown?.classList.toggle('hidden');
-    });
-    filtersDropdown?.addEventListener('click', (e) => e.stopPropagation());
-
-    on('janitoraiFilterHideOwned', 'change', (e) => {
-        jaFilterHideOwned = e.target.checked;
-        updateFiltersButton();
-        loadCharacters(false);
-    });
-    on('janitoraiFilterHidePossible', 'change', (e) => {
-        jaFilterHidePossible = e.target.checked;
-        updateFiltersButton();
-        loadCharacters(false);
-    });
-    on('janitoraiFilterHideNoProxy', 'change', (e) => {
-        jaFilterHideNoProxy = e.target.checked;
-        updateFiltersButton();
-        loadCharacters(false);
-    });
-
-    view._registerDropdownDismiss([
-        { dropdownId: 'janitoraiTagsDropdown', buttonId: 'janitoraiTagsBtn' },
-        { dropdownId: 'janitoraiFiltersDropdown', buttonId: 'janitoraiFiltersBtn' },
-    ]);
+    on('janitoraiFiltersBtn', 'click', () => janitoraiBrowseView.openFilterSheet());
 
     // ── Preview modal ──
     if (!modalEventsAttached) {
@@ -2017,13 +1901,43 @@ class JanitoraiBrowseView extends BrowseView {
         closePreviewModal();
     }
 
+    // -- Filter sheet and saved searches contract --
+
+    get supportsFilterSheet() { return true; }
+
+    getSheetSpec() {
+        return janitoraiSheetSpec(this, { catalogue: () => jaTagCatalogue });
+    }
+
+    openFilterSheet(opts) {
+        if (!jaTagCatalogue.length) ensureTagCatalogue().then(() => this.refreshFilterSheet());
+        super.openFilterSheet(opts);
+    }
+
+    getFilterState() {
+        return jaStateNow();
+    }
+
+    applyFilterState(raw, { run = false } = {}) {
+        const { state, dropped } = normalizeJaState(raw);
+        applyJaState(state);
+        if (state.content !== 'sfw' !== (getSetting('janitoraiNsfw') === true)) setSetting('janitoraiNsfw', state.content !== 'sfw');
+        syncJaSearchBox();
+        if (state.view !== jaMode) setMode(state.view); // loads the mode it shows
+        else if (run) loadCharacters(false);
+        this.refreshSheetTop();
+        return dropped;
+    }
+
+    getFeatureKeys() { return ['content', 'hideOwned', 'hidePossible']; }
+
     get mobileFilterIds() {
         return {
-            sort: 'janitoraiSortSelect',
-            // No timelineSort: the following feed takes no sort, so the sheet hides Sort By there.
-            tags: 'janitoraiTagsBtn',
-            filters: 'janitoraiFiltersBtn',
-            nsfw: 'janitoraiNsfwToggle',
+            // search, sort, filters and Browse / Following are on the filter sheet
+            sort: null,
+            tags: 'janitoraiFiltersBtn',
+            filters: null,
+            nsfw: null,
             refresh: 'janitoraiRefreshBtn',
             modeBrowseSelector: '.chub-view-btn[data-janitorai-view="browse"]',
             modeFollowSelector: '.chub-view-btn[data-janitorai-view="following"]',
@@ -2102,8 +2016,6 @@ class JanitoraiBrowseView extends BrowseView {
     // ── Filter Bar ──────────────────────────────────────────
 
     renderFilterBar() {
-        const sortOpt = (value, label) =>
-            `<option value="${value}" ${jaSortMode === value ? 'selected' : ''}>${label}</option>`;
         return `
             <!-- Mode toggle sits in the filter bar, outside both sections, so switching mode cannot hide it. -->
             <div class="chub-view-toggle">
@@ -2115,53 +2027,11 @@ class JanitoraiBrowseView extends BrowseView {
                 </button>
             </div>
 
-            <div class="browse-sort-container">
-                <select id="janitoraiSortSelect" class="glass-select" title="Sort order">
-                    <optgroup label="Popularity">
-                        ${sortOpt('popular', '👑 Popular')}
-                        ${sortOpt('trending', '🔥 Trending')}
-                        ${sortOpt('trending24', '🔥 Trending (24h)')}
-                    </optgroup>
-                    <optgroup label="Date">
-                        ${sortOpt('latest', '🆕 Latest')}
-                    </optgroup>
-                    <optgroup label="Search">
-                        ${sortOpt('relevance', '🔍 Relevance')}
-                    </optgroup>
-                </select>
-            </div>
-
-            <div class="browse-tags-dropdown-container" style="position: relative;">
-                <button id="janitoraiTagsBtn" class="glass-btn" title="Tag filters">
-                    <i class="fa-solid fa-tags"></i> <span id="janitoraiTagsBtnLabel">Tags</span>
+            <div class="browse-more-filters">
+                <button id="janitoraiFiltersBtn" class="glass-btn" title="Search, sort and filters">
+                    <i class="fa-solid fa-sliders"></i> <span>Filters</span>
                 </button>
-                <div id="janitoraiTagsDropdown" class="dropdown-menu browse-tags-dropdown hidden">
-                    <div class="browse-tags-search-row">
-                        <input type="search" id="janitoraiTagsSearchInput" placeholder="Search tags..." autocomplete="one-time-code">
-                        <button id="janitoraiTagsClearBtn" class="glass-btn icon-only" title="Clear all tag filters">
-                            <i class="fa-solid fa-rotate-left"></i>
-                        </button>
-                    </div>
-                    <div class="browse-tags-list" id="janitoraiTagsList"></div>
-                </div>
             </div>
-
-            <div class="browse-more-filters" style="position: relative;">
-                <button id="janitoraiFiltersBtn" class="glass-btn" title="Additional filters">
-                    <i class="fa-solid fa-sliders"></i> <span>Features</span>
-                </button>
-                <div id="janitoraiFiltersDropdown" class="dropdown-menu browse-features-dropdown hidden" style="width: 260px;">
-                    <div class="dropdown-section-title">Library:</div>
-                    <label class="filter-checkbox"><input type="checkbox" id="janitoraiFilterHideOwned"> <i class="fa-solid fa-check"></i> Hide Owned Characters</label>
-                    <label class="filter-checkbox"><input type="checkbox" id="janitoraiFilterHidePossible"> <i class="fa-solid fa-check" style="color: #f0a500;"></i> Hide Possible Matches</label>
-                    <div class="dropdown-section-title">Definitions:</div>
-                    <label class="filter-checkbox" title="Creators who turn off proxy access make a locked definition impossible to extract."><input type="checkbox" id="janitoraiFilterHideNoProxy"> <i class="fa-solid fa-lock"></i> Hide No-Proxy Characters</label>
-                </div>
-            </div>
-
-            <button id="janitoraiNsfwToggle" class="glass-btn nsfw-toggle" title="Toggle NSFW content">
-                <i class="fa-solid fa-shield-halved"></i> <span>SFW Only</span>
-            </button>
 
             <button id="janitoraiRefreshBtn" class="glass-btn icon-only" title="Refresh">
                 <i class="fa-solid fa-sync"></i>
@@ -2173,6 +2043,7 @@ class JanitoraiBrowseView extends BrowseView {
 
     renderView() {
         return `
+            ${this.renderSheetTopArea()}
             <div id="janitoraiBrowseSection" class="browse-section">
                 <div class="browse-search-bar">
                     <div class="browse-search-input-wrapper">
@@ -2394,22 +2265,9 @@ class JanitoraiBrowseView extends BrowseView {
             jaMode = defaults.view;
         }
         syncModeChrome();
-        if (defaults.sort && HAMPTER_SORTS.includes(defaults.sort)) {
-            jaSortMode = defaults.sort;
-            const el = document.getElementById('janitoraiSortSelect');
-            if (el) { el.value = defaults.sort; el._customSelect?.update?.(); }
-        }
-        if (defaults.hideOwned) {
-            jaFilterHideOwned = true;
-            const el = document.getElementById('janitoraiFilterHideOwned');
-            if (el) el.checked = true;
-        }
-        if (defaults.hidePossible) {
-            jaFilterHidePossible = true;
-            const el = document.getElementById('janitoraiFilterHidePossible');
-            if (el) el.checked = true;
-        }
-        if (defaults.hideOwned || defaults.hidePossible) updateFiltersButton();
+        if (defaults.sort && HAMPTER_SORTS.includes(defaults.sort)) jaSortMode = defaults.sort;
+        if (defaults.hideOwned) jaFilterHideOwned = true;
+        if (defaults.hidePossible) jaFilterHidePossible = true;
     }
 
     init() {
@@ -2434,6 +2292,10 @@ class JanitoraiBrowseView extends BrowseView {
             jaIsLoading = false;
             jaGridRenderedCount = 0;
             jaMode = 'browse';
+            // a fresh visit: availability as last chosen (sticky Features land after this)
+            jaContent = getSetting('janitoraiNsfw') === true ? 'all' : 'sfw';
+            jaNsfwEnabled = jaContent !== 'sfw';
+            jaSortBeforeCreator = null;
             _returnToFollowing = false;
             // The grids are gone with the old DOM, so cached results have nothing to repaint into.
             jaModeCache.browse = null;

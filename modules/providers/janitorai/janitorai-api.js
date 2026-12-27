@@ -17,7 +17,8 @@ export const JANITORAI_IMAGE_BASE = 'https://ella.janitorai.com/bot-avatars/';
 // Server-fixed; any page-size param is ignored.
 export const HAMPTER_PAGE_SIZE = 34;
 
-export const HAMPTER_SORTS = ['latest', 'trending', 'trending24', 'popular', 'relevance'];
+// created and random are accepted though the site's panel does not offer them
+export const HAMPTER_SORTS = ['latest', 'trending', 'trending24', 'popular', 'relevance', 'created', 'random'];
 export const HAMPTER_MODES = ['all', 'sfw', 'nsfw'];
 
 /**
@@ -203,10 +204,15 @@ async function hampterAttempt(path, token, signal, wire = {}) {
  * @param {boolean} [opts.following] - followed-creators feed
  * @returns {Promise<{characters: Object[], total: number, page: number, pageSize: number}>}
  */
-export async function fetchJanitoraiCharacters(opts = {}) {
+/**
+ * The /characters path for one search. Besides the site's panel the API takes tags to leave out,
+ * creators' own tags (free text) to have or leave out, and one bound each for messages and tokens.
+ */
+export function hampterSearchPath(opts = {}) {
     const {
         sort = 'popular', page = 1, search = '', mode = 'all',
-        tagIds = [], excludeTagIds = [], creatorIds = [], following = false, signal,
+        tagIds = [], excludeTagIds = [], creatorIds = [], following = false,
+        customTags = [], excludeCustomTags = [], messages, messagesMode = 'gte', tokens, tokensMode = 'gte', proxy = false,
     } = opts;
 
     const params = new URLSearchParams();
@@ -224,9 +230,23 @@ export async function fetchJanitoraiCharacters(opts = {}) {
         for (const id of tagIds) params.append('tag_id[]', String(id));
         for (const id of excludeTagIds) params.append('excluded_tag_id[]', String(id));
         for (const id of creatorIds) params.append('user_id[]', String(id));
+        for (const t of customTags) params.append('custom_tags[]', t);
+        for (const t of excludeCustomTags) params.append('excluded_custom_tags[]', t);
+        const bound = (key, n, m) => {
+            if (!n) return;
+            params.set(key, String(n));
+            params.set(`${key}_mode`, m === 'lte' ? 'lte' : 'gte');
+        };
+        bound('messages', messages, messagesMode);
+        bound('tokens', tokens, tokensMode);
+        if (proxy) params.set('is_proxy_enabled', 'true');
     }
+    return `/characters?${params}`;
+}
 
-    const data = await hampterFetch(`/characters?${params}`, { signal });
+export async function fetchJanitoraiCharacters(opts = {}) {
+    const { page = 1, signal } = opts;
+    const data = await hampterFetch(hampterSearchPath(opts), { signal });
     return {
         characters: (data?.data || []).map(normalizeHampterHit),
         total: data?.total || 0,
