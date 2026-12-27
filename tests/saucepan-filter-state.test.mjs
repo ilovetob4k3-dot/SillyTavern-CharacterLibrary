@@ -223,12 +223,10 @@ test('action toggle cycles a fandom and removes it', () => {
     assert.deepEqual([d.fandoms, d.excludedFandoms], [[], []]);
 });
 
-test('action tag groups tags; or on a lone tag opens the choices', () => {
+test('action tag groups tags with orWith, and minus takes one back out', () => {
     let s = make({ tags: ['a', 'b'] });
-    s = act(s, { type: 'tag', op: 'or', tag: 'a' });
-    assert.equal(s._ui.orOpen, 'a');
     s = act(s, { type: 'tag', op: 'orWith', tag: 'a', target: { tag: 'b' } });
-    assert.deepEqual([s.tags, s.anyTags, s._ui.orOpen], [[], [['b', 'a']], null]);
+    assert.deepEqual([s.tags, s.anyTags], [[], [['b', 'a']]]);
     s = act(s, { type: 'tag', op: 'minus', tag: 'a' });
     assert.deepEqual([s.tags, s.anyTags, s.excludedTags], [['b'], [], ['a']]);
 });

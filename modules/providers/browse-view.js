@@ -4,6 +4,7 @@ import CoreAPI from '../core-api.js';
 import { readFeatures, writeFeatures, listSearches, getSearch, saveSearch, deleteSearch, renameSearch, duplicateSearch, restoreSearch } from './saved-browse-state.js';
 import { FilterSheet } from './filter-sheet/filter-sheet.js';
 import { showUndoToast, openSaveNew, openSavedMenu, closeSavedMenu } from './filter-sheet/saved-menu.js';
+import { offerSaveInPreview } from './saved-later-ui.js';
 import { esc, renderChipStrip, renderSavedRow, savedTapAction, sameState, realChipCount, markSticky } from './filter-sheet/sheet-model.js';
 
 const savedStore = { get: (k) => CoreAPI.getSetting(k), set: (k, v) => CoreAPI.setSetting(k, v) };
@@ -17,7 +18,7 @@ import { fetchDatacatCreatorCharacters, fetchDatacatCharacter, submitExtraction,
 import { fetchSaucepanCompanionsOfUser } from './saucepan/saucepan-api.js';
 import { fetchJanitoraiCharacters } from './janitorai/janitorai-api.js';
 import { meiliMultiSearch } from './janny/janny-api.js';
-import { searchCards, isCtSessionActive, getCtCharName } from './chartavern/chartavern-api.js';
+import { fetchAuthorCards, isCtSessionActive, getCtCharName } from './chartavern/chartavern-api.js';
 
 // ── Shared In-Library lookup base ────────────────────────
 // byNameAndCreator + byNormalizedName are pure functions of the global character list, so
@@ -584,26 +585,17 @@ const CD_ADAPTERS = {
         async fetchAll(view) {
             const authorName = view._cdRef?.name;
             if (!authorName) return [];
-            const wanted = authorName.toLowerCase();
             const nsfw = CoreAPI.getSetting('ctNsfw') === true && isCtSessionActive();
-            const sort = document.getElementById('ctSortSelect')?.value || 'most_popular';
             const results = [];
             const seen = new Set();
-            const MAX_PAGES = 50;
+            const MAX_PAGES = 100;
             for (let page = 1; page <= MAX_PAGES; page++) {
-                const data = await searchCards({ query: authorName, sort, page, limit: 60, nsfw }, CoreAPI.apiRequest);
-                const hits = data?.hits || [];
+                const { hits, totalPages } = await fetchAuthorCards(authorName, { page }, CoreAPI.apiRequest);
                 for (const hit of hits) {
-                    const path = hit.path || '';
-                    if (!path || seen.has(path)) continue;
-                    // exclude_tags alone doesnt catch all isNSFW cards
-                    if (!nsfw && hit.isNSFW) continue;
-                    const hitAuthor = (hit.author_username || hit.author || path.split('/')[0] || '').toLowerCase();
-                    if (hitAuthor !== wanted) continue;
-                    seen.add(path);
-                    results.push({ key: path, name: getCtCharName(hit), creator: hit.author_username || hit.author || '', raw: hit });
+                    if (!hit.path || seen.has(hit.path) || (!nsfw && hit.isNSFW)) continue;
+                    seen.add(hit.path);
+                    results.push({ key: hit.path, name: getCtCharName(hit), creator: hit.author, raw: hit });
                 }
-                const totalPages = data?.totalPages || 1;
                 if (page >= totalPages || hits.length === 0) break;
             }
             return results;
@@ -791,10 +783,10 @@ export class BrowseView {
      */
     getSheetSpec() { return null; }
 
-    /** Saved row, active-filter chips, result count line (the source fills it) and the phone's search pill. */
+    /** Saved row, active-filter chips and the result count line (the source fills it). */
     renderSheetTopArea() {
         const pid = this.provider.id;
-        const { saved, strip, pillText, pillCount } = this._sheetTopContent();
+        const { saved, strip } = this._sheetTopContent();
         return `
             <div id="${pid}SheetTop" class="fs-top">
                 <div class="fs-saved-row">${saved}</div>
@@ -805,11 +797,6 @@ export class BrowseView {
                         <i class="fa-solid fa-sync"></i>
                     </button>
                 </div>
-                <button type="button" id="${pid}SheetPill" class="fs-pill">
-                    <i class="fa-solid fa-magnifying-glass"></i>
-                    <span class="fs-pill-text">${esc(pillText)}</span>
-                    <span class="fs-pill-count">${esc(pillCount)}</span>
-                </button>
             </div>`;
     }
 
@@ -819,7 +806,8 @@ export class BrowseView {
         if (id) document.getElementById(id)?.click();
     }
 
-    openFilterSheet() {
+    /** `focus: 'search'` puts the caret in the sheet's search box (the phone's search bar opens it so). */
+    openFilterSheet({ focus } = {}) {
         const spec = this.getSheetSpec();
         if (!spec || this._sheet?.isOpen()) return;
         let sheet = null;
@@ -829,6 +817,14 @@ export class BrowseView {
         Object.defineProperty(sheet.opts, 'sections', Object.getOwnPropertyDescriptor(options, 'sections'));
         this._sheet = sheet;
         sheet.open();
+        if (focus === 'search') sheet.focusSearch();
+    }
+
+    /** What the phone's search bar says on this source: the search in force, or what it searches. */
+    searchBarText() {
+        if (!this.supportsFilterSheet) return null;
+        const state = this.getFilterState();
+        return state.q || state.query || this.getSheetSpec().searchLabel || `Search ${this.provider.name}`;
     }
 
     /** For a source's onLookup / onMore, once their rows have arrived. */
@@ -836,18 +832,19 @@ export class BrowseView {
         if (this._sheet?.isOpen()) this._sheet.refresh();
     }
 
-    /** Redraws the saved row, strip, pill and any open sheet. The result line is left to the source. */
+    /** Redraws the saved row, strip and any open sheet, and tells the phone's search bar. The result line is left to the source. */
     refreshSheetTop() {
         if (!this.supportsFilterSheet) return;
         const top = document.getElementById(`${this.provider.id}SheetTop`);
         if (top) {
-            const { saved, strip, pillText, pillCount } = this._sheetTopContent();
-            top.querySelector('.fs-saved-row').innerHTML = saved;
-            top.querySelector('.fs-strip').innerHTML = strip;
-            top.querySelector('.fs-pill-text').textContent = pillText;
-            top.querySelector('.fs-pill-count').textContent = pillCount;
+            const { saved, strip } = this._sheetTopContent();
+            const row = top.querySelector('.fs-saved-row');
+            const chips = top.querySelector('.fs-strip');
+            if (row) row.innerHTML = saved;
+            if (chips) chips.innerHTML = strip;
         }
         this.refreshFilterSheet();
+        document.dispatchEvent?.(new CustomEvent('cl-browse-top-changed'));
     }
 
     _sheetOptions(spec, getSheet) {
@@ -893,7 +890,6 @@ export class BrowseView {
     }
 
     _sheetTopContent() {
-        const spec = this.getSheetSpec();
         const state = this.getFilterState();
         // Features chips are sticky: Clear all keeps them, so they do not make it show
         const chips = markSticky(this.stripChips(state), this.getFeatureKeys());
@@ -904,8 +900,7 @@ export class BrowseView {
                 defaultLine: this.stripDefaultLine(),
                 editedName: this._isEdited() ? this._activeSaved : undefined,
             }),
-            pillText: state.q || state.query || spec.searchLabel || `Search ${this.provider.name}`,
-            pillCount: count ? `Filters · ${count}` : 'Filters',
+            filterCount: count,
         };
     }
 
@@ -1099,11 +1094,10 @@ export class BrowseView {
             if (hit('.fs-update')) return this._saveSearchAs(this._activeSaved, true);
             if (hit('.fs-saved-new')) return this._openSaveNew(hit('.fs-saved-new'));
             if (hit('.fs-refresh')) return this._refresh();
-            if (hit('.fs-pill')) return this.openFilterSheet();
         });
         // A sideways scroll of the saved row must not also swipe between views (library-mobile.js).
         const row = top.querySelector('.fs-saved-row');
-        row.addEventListener('touchstart', (e) => {
+        row?.addEventListener('touchstart', (e) => {
             if (row.scrollWidth > row.clientWidth) e.stopPropagation();
         }, { passive: true });
         this.refreshSheetTop();
@@ -2452,6 +2446,19 @@ export class BrowseView {
      * @returns {string|null}
      */
     get previewModalId() { return null; }
+
+    // ── Saved for later (saved-later-ui.js) ──
+
+    /** The card element's data attribute that holds its key, as a dataset name ('cdxSlug'). Null: no bookmark. */
+    get savedCardAttr() { return null; }
+    /** The source's object for a card element: what a tap on the card opens. */
+    savedPreviewFor(cardEl) { return null; }
+    /** A card object's key: the value its card element carries in savedCardAttr. */
+    savedKeyOf(preview) { return null; }
+    /** Whether a kept card is in the library now. */
+    savedInLibrary(preview) { return false; }
+    /** The source's preview calls this as it opens a card, so it can be saved from there too. */
+    offerSaveInPreview(preview) { offerSaveInPreview(this, preview); }
 
     /**
      * Close the preview modal with proper cleanup (abort fetches, release memory, etc.).

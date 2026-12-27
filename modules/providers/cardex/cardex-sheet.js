@@ -7,7 +7,7 @@ import {
     fetchCardexTags, fetchCardexAuthors, fetchCardexCount, CARDEX_PAGE_SIZE,
 } from './cardex-api.js';
 import { normalizeCardexState, cardexChips, cardexTagName, cardexChosenSlug, reduceCardex } from './cardex-filters.js';
-import { tagPlace, orTargets } from '../filter-sheet/tag-groups.js';
+import { tagPlace } from '../filter-sheet/tag-groups.js';
 
 /** Debounce for typing into a lookup box, for the footer's count and for naming chosen tags. Tests set these to 0. */
 export const cardexSheetTiming = { lookupMs: 250, countMs: 250, namesMs: 300 };
@@ -322,13 +322,6 @@ function lookups(view, state) {
             return { ...r, slug, place: tagPlace(state, TAG_KEYS, slug) };
         }),
         tagLabel: (slug) => tagLabel(view, slug), // the chosen chips' names
-        // the targets as orTargets gives them, named as cardex names them
-        tagTargets: (slug) => orTargets(state, TAG_KEYS, slug).map(({ target }) => ({
-            target,
-            label: 'group' in target
-                ? (state.anyTags?.[target.group] || []).map(t => tagLabel(view, t)).join(' or ')
-                : tagLabel(view, target.tag),
-        })),
         tagsMore: L.tags.next != null ? (L.tags.q ? 'Load more matches' : 'Load more tags') : null,
         authors: [...missing, ...authorRows],
     };

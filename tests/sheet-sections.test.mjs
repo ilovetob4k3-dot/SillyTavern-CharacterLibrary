@@ -88,26 +88,30 @@ test('triList: rows show include or exclude, tabs switch with source mode', () =
 const tagSection = { type: 'tagPicker', inc: 'tags', exc: 'notTags', groups: 'anyTags' };
 const row = (slug, place = null, extra = {}) => ({ slug, label: slug, count: 1200, matched: '', place, ...extra });
 
-test('tagPicker: the button for the tag\'s place is pressed', () => {
+test('tagPicker: picked chips are pressed and marked with their place; each chip is known by its tag', () => {
     const html = one(tagSection, {}, { tags: [row('elf', 'or'), row('male', 'inc'), row('dark', 'exc'), row('fae')] });
-    const pressed = (slug, op) => tagOf(html, `data-tag="${slug}"`, `data-op="${op}"`).includes('aria-pressed="true"');
-    assert.deepEqual(['plus', 'or', 'minus'].map(op => pressed('elf', op)), [false, true, false]);
-    assert.deepEqual(['plus', 'or', 'minus'].map(op => pressed('male', op)), [true, false, false]);
-    assert.deepEqual(['plus', 'or', 'minus'].map(op => pressed('dark', op)), [false, false, true]);
-    assert.deepEqual(['plus', 'or', 'minus'].map(op => pressed('fae', op)), [false, false, false]);
-    assert.match(tagOf(html, 'data-tag="fae"', 'data-op="or"'), /data-fs-action="tag"/);
-    assert.match(text(html), /\+ must have · or any of · − must not/);
+    const chip = (slug) => tagOf(html, 'fs-tag-chip', `data-tag="${slug}"`);
+    assert.deepEqual(['elf', 'male', 'dark', 'fae'].map(t => /aria-pressed="true"/.test(chip(t))), [true, true, true, false]);
+    assert.deepEqual(['elf', 'male', 'dark'].map(t => chip(t).match(/data-op="(\w+)"/)[1]), ['ungroup', 'plus', 'minus']);
+    assert.match(chip('fae'), /data-twin="tag:fae"/);
+    assert.match(chip('dark'), /aria-label="Remove dark"/);
+    assert.match(chip('fae'), /aria-label="Must have fae"/);
+    assert.match(text(html), /\+ Must have.*or Any of.*− Must not/);
     assert.match(text(html), /Popular tags/);
 });
 
-test('tagPicker: counts, aliases, more button and the empty list', () => {
-    const html = one(tagSection, {}, { tags: [row('wlw', null, { matched: 'sapphic' }), row('solo', null, { count: null })], tagsMore: 'Load more' });
-    assert.match(text(html), /sapphic → wlw 1,200/);
+test('tagPicker: short counts, aliases, the pager with more to fetch, and the empty list', () => {
+    const html = one(tagSection, {}, { tags: [row('wlw', null, { matched: 'sapphic' }), row('solo', null, { count: null }), row('big', null, { count: 23456 })], tagsMore: 'Load more' });
+    assert.match(text(html), /sapphic → wlw 1\.2K/);
+    assert.match(text(html), /big 23K/);
     assert.doesNotMatch(text(html), /null/);
-    assert.match(tagOf(html, 'data-fs-action="more"'), /data-key="tags"/);
-    assert.match(text(html), /Load more/);
+    assert.match(tagOf(html, 'aria-label="More"'), /data-fs-action="page" data-key="tags" data-value="1" data-more="tags"/);
+    assert.match(text(html), /1–3 of 3\+/);
+    assert.doesNotMatch(html, /data-fs-action="more"/);
+    const few = one(tagSection, {}, { tags: [row('a'), row('b')] });
+    assert.doesNotMatch(few, /fs-pager/, 'no pager when everything fits and the site has no more');
     const none = one(tagSection, {}, { tags: [], tagsMore: '' });
-    assert.doesNotMatch(none, /data-fs-action="more"/);
+    assert.doesNotMatch(none, /fs-pager/);
     assert.match(text(none), /No tag matches\. Enter adds it as typed\./);
 });
 
@@ -132,16 +136,11 @@ test('tagPicker: chosen groups and + / − chips', () => {
     assert.match(text(html), /− dark/);
 });
 
-test('tagPicker: or-with targets, and the hint when there are none', () => {
-    const targets = [{ label: 'elf or fae', target: { group: 0 } }, { label: 'male', target: { tag: 'male' } }];
-    const lookups = { tags: [row('orc')], tagTargets: () => targets };
-    assert.doesNotMatch(one(tagSection, {}, lookups), /or with/);
-    const open = one(tagSection, { _ui: { orOpen: 'orc' } }, lookups);
-    assert.match(text(open), /or with/);
-    assert.match(tagOf(open, 'data-target-group="0"'), /data-fs-action="tag" data-op="orWith" data-tag="orc"/);
-    assert.match(tagOf(open, 'data-target-tag="male"'), /data-fs-action="tag" data-op="orWith" data-tag="orc"/);
-    const hint = one(tagSection, { _ui: { orOpen: 'orc' } }, { tags: [row('orc')], tagTargets: () => [] });
-    assert.match(text(hint), /Tap \+ on one tag first, then “or” here to group them\./);
+test('tagPicker: the “or” brush says how it works; the others need no words', () => {
+    const lookups = { tags: [row('orc')] };
+    assert.doesNotMatch(text(one(tagSection, {}, lookups)), /Tap two tags/);
+    assert.match(text(one(tagSection, { _ui: { brush: 'or' } }, lookups)), /Tap two tags to make an any-of group; more taps join it\./);
+    assert.match(tagOf(one(tagSection, { _ui: { brush: 'or' } }, lookups), 'data-value="or"'), /aria-checked="true"/);
 });
 
 const authorSection = { type: 'authorPicker', key: 'authors', modeKey: 'authorMode' };
@@ -400,4 +399,10 @@ test('tagPicker: the empty-box heading comes from emptyTitle, "Popular tags" by 
     assert.match(text(one(all, {}, { tags: [] })), /All tags/);
     assert.doesNotMatch(text(one(all, {}, { tags: [] })), /Popular tags/);
     assert.match(text(one(all, { _ui: { text: { tags: 'elf' } } }, { tags: [] })), /Matching tags/);
+});
+
+test('numbers: a help line under the boxes when the section has one', () => {
+    const html = one({ type: 'numbers', items: [{ key: 'n', label: 'N' }], help: (s) => s.n ? `n is ${s.n}` : null }, { n: 3 });
+    assert.match(text(html), /n is 3/);
+    assert.doesNotMatch(one({ type: 'numbers', items: [{ key: 'n', label: 'N' }], help: () => null }, {}), /fs-help/);
 });

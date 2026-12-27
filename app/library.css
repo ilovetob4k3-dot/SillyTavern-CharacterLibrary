@@ -5137,9 +5137,8 @@ html.cl-mobile .cl-skeleton-card .cl-skeleton-meta {
     display: none !important;
 }
 
-/* Hidden on desktop, mobile stylesheet flips them on */
-.mobile-bottom-nav,
-.mobile-fab {
+/* Hidden on desktop, mobile stylesheet flips it on */
+.mobile-bottom-nav {
     display: none;
 }
 
@@ -11013,9 +11012,6 @@ html.cl-initial-loading:not(.cl-mobile) .filter-area {
 html.cl-initial-loading .view-toggle-btn,
 html.cl-initial-loading .mobile-bottom-nav-tab {
     cursor: wait !important;
-}
-html.cl-initial-loading .mobile-fab {
-    display: none !important;
 }
 
 /* Filters wrapper - prevents layout shift */

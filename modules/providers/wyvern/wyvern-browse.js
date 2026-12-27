@@ -15,6 +15,8 @@ import {
     firebaseRefreshToken,
     getTokenTTL,
 } from './wyvern-api.js';
+import { normalizeWyState, wyParams, reduceWy } from './wyvern-filters.js';
+import { wyvernSheetSpec } from './wyvern-sheet.js';
 
 // ========================================
 // CORE-API DESTRUCTURE
@@ -67,7 +69,15 @@ let wyvernNsfwEnabled = false;
 let wyvernRefreshTimer = null;
 let wyvernLoginInProgress = false;
 
-let wyvernTagFilters = new Map(); // Map<tagName, 'include' | 'exclude'>
+let wyvernTags = [];      // must have all (tags=)
+let wyvernNotTags = [];   // leave out (excludeTags=; also checked on loaded cards)
+let wyvernSortOrder = 'desc';
+let wyvernMinTokens = null;
+let wyvernMaxTokens = null;
+let wyvernHasNpcs = false;
+let wyvernVerifiedCreator = false;
+let wyvernOnePerCreator = false;
+let wyvernContent = 'sfw'; // sfw | all | mature | explicit — the wish; past SFW needs a token
 let wyvernFilterHideOwned = false;
 let wyvernFilterHidePossible = false;
 let wyvernFilterHasLorebook = false;
@@ -214,9 +224,125 @@ function buildWyvernLookup(characters) {
     }
 }
 
-// Popular tags from Wyvern (populated from API results)
-let wyvernPopularTags = [];
-let wyvernTagsLoaded = false;
+// The site's tag catalogue (/exploreSearch/tags), fetched once when the sheet first opens.
+// Tags seen on loaded cards stand in if it can't be had.
+let wyvernTagCatalogue = null;
+let wyvernTagCatalogueState = 'idle'; // idle | loading | done
+let wyvernTagCatalogueLoad = null;
+const wyvernSeenTags = new Map(); // lower case → tag as first written
+
+function ensureWyvernTagCatalogue() {
+    if (wyvernTagCatalogueState === 'done' && wyvernTagCatalogue) return Promise.resolve();
+    if (wyvernTagCatalogueLoad) return wyvernTagCatalogueLoad;
+    wyvernTagCatalogueState = 'loading';
+    wyvernTagCatalogueLoad = (async () => {
+        try {
+            const resp = await fetchWithProxy(`${WYVERN_API_BASE}/exploreSearch/tags?type=characters`, { method: 'GET', headers: getWyvernHeaders(false) });
+            const data = await readJsonClassified(resp);
+            const list = (Array.isArray(data?.tags) ? data.tags : [])
+                .filter(t => t && typeof t.tag === 'string' && t.tag.trim())
+                .map(t => ({ tag: t.tag.trim(), count: Number.isFinite(Number(t.count)) ? Number(t.count) : null }));
+            if (list.length) wyvernTagCatalogue = list;
+        } catch (e) {
+            debugLog('[Wyvern] Tag catalogue failed:', e?.message || e);
+        } finally {
+            wyvernTagCatalogueState = 'done';
+            wyvernTagCatalogueLoad = null;
+        }
+    })();
+    return wyvernTagCatalogueLoad;
+}
+
+/** What the sheet lists: the catalogue, else the tags seen so far; null while the first fetch runs. */
+function wyvernTagsForSheet() {
+    if (wyvernTagCatalogue) return wyvernTagCatalogue;
+    if (wyvernTagCatalogueState !== 'done') return null;
+    return [...wyvernSeenTags.values()].map(tag => ({ tag, count: null }));
+}
+
+/** The search as one state (wyvern-filters.js). */
+function wyStateNow() {
+    return normalizeWyState({
+        view: wyvernViewMode,
+        q: wyvernCurrentSearch,
+        sort: wyvernCurrentSort,
+        order: wyvernSortOrder,
+        tags: wyvernTags,
+        notTags: wyvernNotTags,
+        minTokens: wyvernMinTokens,
+        maxTokens: wyvernMaxTokens,
+        hasNpcs: wyvernHasNpcs,
+        verifiedCreator: wyvernVerifiedCreator,
+        onePerCreator: wyvernOnePerCreator,
+        content: wyvernContent,
+        hasLorebook: wyvernFilterHasLorebook,
+        hasAltGreetings: wyvernFilterHasAltGreetings,
+        hideOwned: wyvernFilterHideOwned,
+        hidePossible: wyvernFilterHidePossible,
+    }).state;
+}
+
+/** Sets the variables from a normalized state (the mode switch is switchWyvernViewMode's). */
+function applyWyState(st) {
+    wyvernCurrentSearch = st.q.trim();
+    wyvernCurrentSort = st.sort;
+    wyvernSortOrder = st.order;
+    wyvernTags = [...st.tags];
+    wyvernNotTags = [...st.notTags];
+    wyvernMinTokens = st.minTokens;
+    wyvernMaxTokens = st.maxTokens;
+    wyvernHasNpcs = st.hasNpcs;
+    wyvernVerifiedCreator = st.verifiedCreator;
+    wyvernOnePerCreator = st.onePerCreator;
+    wyvernContent = st.content;
+    wyvernNsfwEnabled = st.content !== 'sfw';
+    wyvernFilterHasLorebook = st.hasLorebook;
+    wyvernFilterHasAltGreetings = st.hasAltGreetings;
+    wyvernFilterHideOwned = st.hideOwned;
+    wyvernFilterHidePossible = st.hidePossible;
+}
+
+/** The wish kept in settings (wyvernNsfw) as a rating: on keeps a finer choice, off is SFW. */
+function seedWyvernContentFromSetting() {
+    const on = getSetting('wyvernNsfw') === true;
+    if (!on) wyvernContent = 'sfw';
+    else if (wyvernContent === 'sfw') wyvernContent = 'all';
+    wyvernNsfwEnabled = wyvernContent !== 'sfw';
+}
+
+/** Tags left out, lower case: this search's and the ones hidden everywhere in Settings. */
+function wyvernExcludeTagsLower() {
+    const out = [];
+    for (const t of [...wyvernNotTags, ...getProviderExcludeTags('wyvern')]) {
+        const lt = String(t).toLowerCase();
+        if (lt && !out.includes(lt)) out.push(lt);
+    }
+    return out;
+}
+
+/** The line over the grid: how many cards the search has. */
+function setWyResultLine(total) {
+    const el = view?.provider && document.getElementById(`${view.provider.id}ResultLine`);
+    if (!el) return;
+    const n = Number(total);
+    el.textContent = total == null || !Number.isFinite(n) ? '' : `${n.toLocaleString('en-US')} card${n === 1 ? '' : 's'}`;
+}
+
+function syncWyvernSearchBox() {
+    const input = document.getElementById('wyvernSearchInput');
+    if (input && document.activeElement !== input) input.value = wyvernCurrentSearch;
+    document.getElementById('wyvernClearSearchBtn')?.classList.toggle('hidden', !wyvernCurrentSearch);
+}
+
+/** A new search from page 1; a load still running is left to finish unseen. */
+function restartWyvernSearch(forceRefresh = false) {
+    ++wyvernLoadGeneration;
+    wyvernIsLoading = false;
+    wyvernCharacters = [];
+    wyvernCurrentPage = 1;
+    wyvernHasMore = true;
+    loadWyvernCharacters(forceRefresh);
+}
 
 class WyvernBrowseView extends BrowseView {
 
@@ -232,6 +358,14 @@ class WyvernBrowseView extends BrowseView {
 
     get previewModalId() { return 'wyvernCharModal'; }
 
+    get savedCardAttr() { return 'charId'; }
+    savedPreviewFor(card) {
+        const key = card.dataset.charId;
+        return key ? (wyvernCardLookup.get(key) || wyvernCharacters.find(c => c.id === key) || wyvernFollowingCharacters.find(c => c.id === key)) || null : null;
+    }
+    savedKeyOf(hit) { return hit ? hit.id : null; }
+    savedInLibrary(hit) { return !!hit && isCharInLocalLibrary(hit); }
+
     _getImageGridIds() {
         return ['wyvernGrid', 'wyvernFollowingGrid'];
     }
@@ -242,10 +376,11 @@ class WyvernBrowseView extends BrowseView {
 
     get mobileFilterIds() {
         return {
-            sort: 'wyvernSortSelect',
-            tags: 'wyvernTagsBtn',
-            filters: 'wyvernFiltersBtn',
-            nsfw: 'wyvernNsfwToggle',
+            // search, sort, tags, filters and Browse / Following are on the filter sheet
+            sort: null,
+            tags: 'wyvernFiltersBtn',
+            filters: null,
+            nsfw: null,
             refresh: 'refreshWyvernBtn',
             modeBrowseSelector: '.wyvern-view-btn[data-wyvern-view="browse"]',
             modeFollowSelector: '.wyvern-view-btn[data-wyvern-view="following"]',
@@ -254,6 +389,42 @@ class WyvernBrowseView extends BrowseView {
     }
 
     get hasModeToggle() { return true; }
+
+    // -- Filter sheet and saved searches contract --
+
+    get supportsFilterSheet() { return true; }
+
+    getSheetSpec() {
+        return wyvernSheetSpec(this, { catalogue: wyvernTagsForSheet, signedIn: () => !!wyvernToken });
+    }
+
+    openFilterSheet(opts) {
+        if (!wyvernTagCatalogue) ensureWyvernTagCatalogue().then(() => this.refreshFilterSheet());
+        super.openFilterSheet(opts);
+    }
+
+    getFilterState() {
+        return wyStateNow();
+    }
+
+    applyFilterState(raw, { run = false } = {}) {
+        const { state, dropped } = normalizeWyState(raw);
+        applyWyState(state);
+        if ((state.content !== 'sfw') !== (getSetting('wyvernNsfw') === true)) setSetting('wyvernNsfw', state.content !== 'sfw');
+        syncWyvernSearchBox();
+        if (state.view !== wyvernViewMode) {
+            if (run) switchWyvernViewMode(state.view); // loads the mode it shows
+            else wyvernViewMode = state.view;
+        } else if (run) {
+            if (state.view === 'following') renderWyvernFollowing();
+            else if (wyvernCreatorFilter) { _returnToFollowing = false; clearWyvernCreatorFilter(); }
+            else restartWyvernSearch();
+        }
+        this.refreshSheetTop();
+        return dropped;
+    }
+
+    getFeatureKeys() { return ['content', 'hideOwned', 'hidePossible']; }
 
     _getScrollThreshold() {
         const zoom = parseFloat(document.body.style.zoom) || 1;
@@ -307,54 +478,11 @@ class WyvernBrowseView extends BrowseView {
                 </button>
             </div>
 
-            <!-- Sort dropdown -->
-            <div class="browse-sort-container">
-                <select id="wyvernSortSelect" class="glass-select" title="Sort characters">
-                    <option value="popular" selected>🔥 Popular</option>
-                    <option value="nsfw-popular">🔞 Popular NSFW</option>
-                    <option value="recommended">⭐ Recommended</option>
-                    <option value="created_at">🆕 New</option>
-                    <option value="votes">❤️ Most Likes</option>
-                    <option value="messages">💬 Most Messages</option>
-                </select>
-            </div>
-
-            <!-- Tag Filter -->
-            <div class="browse-tags-dropdown-container" style="position: relative;">
-                <button id="wyvernTagsBtn" class="glass-btn" title="Filter by tag">
-                    <i class="fa-solid fa-tags"></i> <span id="wyvernTagsBtnLabel">Tags</span>
+            <div class="browse-more-filters">
+                <button id="wyvernFiltersBtn" class="glass-btn" title="Search, sort and filters">
+                    <i class="fa-solid fa-sliders"></i> <span>Filters</span>
                 </button>
-                <div id="wyvernTagsDropdown" class="dropdown-menu browse-tags-dropdown hidden">
-                    <div class="browse-tags-search-row">
-                        <input type="search" id="wyvernTagsSearchInput" placeholder="Type a tag name..." autocomplete="one-time-code">
-                        <button id="wyvernTagsClearBtn" class="glass-btn icon-only" title="Clear tag filter">
-                            <i class="fa-solid fa-rotate-left"></i>
-                        </button>
-                    </div>
-                    <div class="browse-tags-list" id="wyvernTagsList"></div>
-                </div>
             </div>
-
-            <!-- Feature Filters -->
-            <div class="browse-more-filters" style="position: relative;">
-                <button id="wyvernFiltersBtn" class="glass-btn" title="Filter options">
-                    <i class="fa-solid fa-sliders"></i> <span>Features</span>
-                </button>
-                <div id="wyvernFiltersDropdown" class="dropdown-menu browse-features-dropdown hidden" style="width: 240px;">
-                    <div class="dropdown-section-title">Character must have:</div>
-                    <label class="filter-checkbox"><input type="checkbox" id="wyvernFilterLorebook"> <i class="fa-solid fa-book"></i> Lorebook</label>
-                    <label class="filter-checkbox"><input type="checkbox" id="wyvernFilterGreetings"> <i class="fa-solid fa-comments"></i> Alt Greetings</label>
-                    <hr style="margin: 8px 0; border-color: var(--glass-border);">
-                    <div class="dropdown-section-title">Library:</div>
-                    <label class="filter-checkbox"><input type="checkbox" id="wyvernFilterHideOwned"> <i class="fa-solid fa-check"></i> Hide Owned Characters</label>
-                    <label class="filter-checkbox"><input type="checkbox" id="wyvernFilterHidePossible"> <i class="fa-solid fa-check" style="color: #f0a500;"></i> Hide Possible Matches</label>
-                </div>
-            </div>
-
-            <!-- NSFW Toggle -->
-            <button id="wyvernNsfwToggle" class="glass-btn nsfw-toggle" style="opacity: 0.5;">
-                <i class="fa-solid fa-shield-halved"></i> <span>SFW Only</span>
-            </button>
 
             <!-- Refresh -->
             <button id="refreshWyvernBtn" class="glass-btn icon-only" title="Refresh">
@@ -367,6 +495,7 @@ class WyvernBrowseView extends BrowseView {
 
     renderView() {
         return `
+            ${this.renderSheetTopArea()}
             <div id="wyvernBrowseSection" class="browse-section">
                 <div class="browse-search-bar">
                     <div class="browse-search-input-wrapper">
@@ -631,10 +760,6 @@ class WyvernBrowseView extends BrowseView {
     init() {
         super.init();
         initWyvernView();
-        this._registerDropdownDismiss([
-            { dropdownId: 'wyvernFiltersDropdown', buttonId: 'wyvernFiltersBtn' },
-            { dropdownId: 'wyvernTagsDropdown', buttonId: 'wyvernTagsBtn' },
-        ]);
     }
 
     getSearchModes() { return ['character', 'creator']; }
@@ -647,21 +772,10 @@ class WyvernBrowseView extends BrowseView {
             wyvernViewMode = 'following';
         }
         if (defaults.sort && wyvernViewMode === 'browse') {
-            wyvernCurrentSort = defaults.sort;
-            const el = document.getElementById('wyvernSortSelect');
-            if (el) el.value = defaults.sort;
+            wyvernCurrentSort = normalizeWyState({ sort: defaults.sort }).state.sort;
         }
-        if (defaults.hideOwned) {
-            wyvernFilterHideOwned = true;
-            const el = document.getElementById('wyvernFilterHideOwned');
-            if (el) el.checked = true;
-        }
-        if (defaults.hidePossible) {
-            wyvernFilterHidePossible = true;
-            const el = document.getElementById('wyvernFilterHidePossible');
-            if (el) el.checked = true;
-        }
-        if (defaults.hideOwned || defaults.hidePossible) updateWyvernFiltersButtonState();
+        if (defaults.hideOwned) wyvernFilterHideOwned = true;
+        if (defaults.hidePossible) wyvernFilterHidePossible = true;
     }
 
     async activate(container, options = {}) {
@@ -676,7 +790,15 @@ class WyvernBrowseView extends BrowseView {
             wyvernFollowingCharacters = [];
             wyvernFollowingPage = 1;
             wyvernFollowingHasMore = true;
-            wyvernTagFilters = new Map();
+            wyvernTags = [];
+            wyvernNotTags = [];
+            wyvernSortOrder = 'desc';
+            wyvernMinTokens = null;
+            wyvernMaxTokens = null;
+            wyvernHasNpcs = false;
+            wyvernVerifiedCreator = false;
+            wyvernOnePerCreator = false;
+            wyvernContent = 'sfw';
             wyvernFilterHideOwned = false;
             wyvernFilterHidePossible = false;
             wyvernFilterHasLorebook = false;
@@ -839,10 +961,6 @@ class WyvernBrowseView extends BrowseView {
         }
     }
 
-    closeDropdowns() {
-        document.getElementById('wyvernTagsDropdown')?.classList.add('hidden');
-        document.getElementById('wyvernFiltersDropdown')?.classList.add('hidden');
-    }
 }
 
 // ========================================
@@ -852,12 +970,6 @@ class WyvernBrowseView extends BrowseView {
 
 
 function initWyvernView() {
-    const sortEl = document.getElementById('wyvernSortSelect');
-    if (sortEl) {
-        sortEl.value = wyvernCurrentSort;
-        CoreAPI.initCustomSelect?.(sortEl);
-    }
-
     const creatorSortEl = document.getElementById('wyvernCreatorSortSelect');
     if (creatorSortEl) {
         creatorSortEl.value = wyvernCreatorSort;
@@ -881,53 +993,7 @@ function initWyvernView() {
         });
     });
 
-    // Sort change
-    on('wyvernSortSelect', 'change', (e) => {
-        wyvernCurrentSort = e.target.value;
-        wyvernCharacters = [];
-        wyvernCurrentPage = 1;
-        loadWyvernCharacters();
-    });
-
-    // Filters dropdown toggle
-    on('wyvernFiltersBtn', 'click', (e) => {
-        e.stopPropagation();
-        CoreAPI.closeAllTopbarDropdowns();
-        document.getElementById('wyvernTagsDropdown')?.classList.add('hidden');
-        document.getElementById('wyvernFiltersDropdown')?.classList.toggle('hidden');
-    });
-
-    // Hide owned checkbox
-    document.getElementById('wyvernFilterHideOwned')?.addEventListener('change', (e) => {
-        wyvernFilterHideOwned = e.target.checked;
-        updateWyvernFiltersButtonState();
-        if (wyvernViewMode === 'browse') renderWyvernGrid();
-        else renderWyvernFollowing();
-    });
-
-    // Hide possible matches checkbox
-    document.getElementById('wyvernFilterHidePossible')?.addEventListener('change', (e) => {
-        wyvernFilterHidePossible = e.target.checked;
-        updateWyvernFiltersButtonState();
-        if (wyvernViewMode === 'browse') renderWyvernGrid();
-        else renderWyvernFollowing();
-    });
-
-    // Feature filter: Lorebook
-    document.getElementById('wyvernFilterLorebook')?.addEventListener('change', (e) => {
-        wyvernFilterHasLorebook = e.target.checked;
-        updateWyvernFiltersButtonState();
-        if (wyvernViewMode === 'browse') renderWyvernGrid();
-        else renderWyvernFollowing();
-    });
-
-    // Feature filter: Alt Greetings
-    document.getElementById('wyvernFilterGreetings')?.addEventListener('change', (e) => {
-        wyvernFilterHasAltGreetings = e.target.checked;
-        updateWyvernFiltersButtonState();
-        if (wyvernViewMode === 'browse') renderWyvernGrid();
-        else renderWyvernFollowing();
-    });
+    on('wyvernFiltersBtn', 'click', () => view.openFilterSheet());
 
     // Creator filter
     on('wyvernClearCreatorBtn', 'click', clearWyvernCreatorFilter);
@@ -937,14 +1003,11 @@ function initWyvernView() {
         renderWyvernGrid();
     });
 
-    // Tags dropdown
-    initWyvernTagsDropdown();
-
     // Refresh
     on('refreshWyvernBtn', 'click', () => {
-        wyvernCharacters = [];
-        wyvernCurrentPage = 1;
-        loadWyvernCharacters(true);
+        if (wyvernViewMode === 'following') loadWyvernFollowing(true);
+        else if (!wyvernCreatorFilter) restartWyvernSearch(true);
+        else loadWyvernCreatorCharacters(wyvernCreatorFilter.uid, wyvernCreatorFilter.displayName, wyvernCreatorFilter.vanityUrl);
     });
 
     // Load more
@@ -1022,16 +1085,6 @@ function initWyvernView() {
         document.getElementById('wyvernLoginEmail')?.addEventListener('keypress', loginKeyHandler);
         document.getElementById('wyvernLoginPassword')?.addEventListener('keypress', loginKeyHandler);
 
-        // NSFW toggle
-        on('wyvernNsfwToggle', 'click', () => {
-            wyvernNsfwEnabled = !wyvernNsfwEnabled;
-            setSetting('wyvernNsfw', wyvernNsfwEnabled);
-            updateWyvernNsfwToggle();
-            wyvernCharacters = [];
-            wyvernCurrentPage = 1;
-            loadWyvernCharacters();
-        });
-
         window.registerOverlay?.({ id: 'wyvernCharModal', tier: 7, close: closeWyvernCharPreview });
         window.registerOverlay?.({ id: 'wyvernLoginModal', tier: 6, close: () => hideModal('wyvernLoginModal') });
         window.registerOverlay?.({ id: 'wyvernCreatorBanner', tier: 9, close: () => clearWyvernCreatorFilter() });
@@ -1052,7 +1105,7 @@ function loadWyvernToken() {
         wyvernToken = savedToken;
         debugLog('[WyvernAuth] Loaded token from settings');
     }
-    wyvernNsfwEnabled = getSetting('wyvernNsfw') === true;
+    seedWyvernContentFromSetting();
     updateWyvernNsfwToggle();
     updateWyvernLoginUI();
 }
@@ -1099,16 +1152,14 @@ async function wyvernLoginWithCredentials() {
 
         scheduleWyvernTokenRefresh(idToken, refreshToken);
 
-        wyvernNsfwEnabled = getSetting('wyvernNsfw') === true;
+        seedWyvernContentFromSetting();
         updateWyvernNsfwToggle();
         updateWyvernLoginUI();
 
         hideModal('wyvernLoginModal');
         showToast('Logged in to Wyvern!', 'success');
 
-        wyvernCharacters = [];
-        wyvernCurrentPage = 1;
-        loadWyvernCharacters();
+        if (wyvernViewMode === 'browse' && !wyvernCreatorFilter) restartWyvernSearch();
     } catch (e) {
         console.error('[WyvernAuth] Login failed:', e);
         if (statusEl) {
@@ -1128,6 +1179,8 @@ async function wyvernLoginWithCredentials() {
 function wyvernLogout() {
     clearWyvernTokenRefresh();
     wyvernToken = null;
+    // logging out turns NSFW off, as it always has
+    wyvernContent = 'sfw';
     wyvernNsfwEnabled = false;
     setSettings({
         wyvernToken: null,
@@ -1146,6 +1199,7 @@ function wyvernLogout() {
     if (passwordInput) passwordInput.value = '';
     if (rememberCheckbox) rememberCheckbox.checked = false;
 
+    view?.rememberFeatures?.();
     updateWyvernNsfwToggle();
     updateWyvernLoginUI();
     showToast('Logged out of Wyvern', 'info');
@@ -1195,7 +1249,6 @@ function scheduleWyvernTokenRefresh(idToken, refreshToken) {
             const recovered = await attemptWyvernTokenRecovery();
             if (!recovered) {
                 wyvernToken = null;
-                wyvernNsfwEnabled = false;
                 updateWyvernNsfwToggle();
                 updateWyvernLoginUI();
             }
@@ -1259,31 +1312,13 @@ async function tryWyvernAutoLogin() {
     if (recovered) {
         updateWyvernNsfwToggle();
         updateWyvernLoginUI();
-        if (wyvernNsfwEnabled) {
-            wyvernCharacters = [];
-            wyvernCurrentPage = 1;
-            loadWyvernCharacters();
-        }
+        if (wyvernNsfwEnabled && wyvernViewMode === 'browse' && !wyvernCreatorFilter) restartWyvernSearch();
     }
 }
 
+/** The rating chip and the sheet's hints say whether you are logged in. */
 function updateWyvernNsfwToggle() {
-    const btn = document.getElementById('wyvernNsfwToggle');
-    if (!btn) return;
-
-    if (wyvernNsfwEnabled) {
-        btn.classList.add('active');
-        btn.style.opacity = '1';
-        btn.innerHTML = '<i class="fa-solid fa-fire"></i> <span>NSFW On</span>';
-        btn.title = wyvernToken
-            ? 'NSFW content enabled — click to disable'
-            : 'NSFW content enabled (limited without login) — click to disable';
-    } else {
-        btn.classList.remove('active');
-        btn.style.opacity = '0.7';
-        btn.innerHTML = '<i class="fa-solid fa-shield-halved"></i> <span>SFW Only</span>';
-        btn.title = 'Click to enable NSFW content';
-    }
+    view?.refreshSheetTop?.(); // also redraws an open sheet
 }
 
 function updateWyvernLoginUI() {
@@ -1328,239 +1363,14 @@ function openWyvernLoginModal() {
     modal.classList.remove('hidden');
 }
 
-// ========================================
-// WYVERN TAGS DROPDOWN
-// ========================================
-
-function initWyvernTagsDropdown() {
-    const btn = document.getElementById('wyvernTagsBtn');
-    const dropdown = document.getElementById('wyvernTagsDropdown');
-    const searchInput = document.getElementById('wyvernTagsSearchInput');
-    const clearBtn = document.getElementById('wyvernTagsClearBtn');
-
-    if (!btn || !dropdown) return;
-
-    btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        CoreAPI.closeAllTopbarDropdowns();
-        document.getElementById('wyvernFiltersDropdown')?.classList.add('hidden');
-        const wasHidden = dropdown.classList.contains('hidden');
-        dropdown.classList.toggle('hidden');
-        if (wasHidden) {
-            renderWyvernTagsList();
-            if (!isMobileMode()) searchInput?.focus();
-        }
-    });
-
-    dropdown.addEventListener('click', (e) => e.stopPropagation());
-
-    searchInput?.addEventListener('input', debounce(() => {
-        renderWyvernTagsList(searchInput.value);
-    }, 150));
-
-    searchInput?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            const value = searchInput.value.trim().toLowerCase();
-            if (value && !wyvernTagFilters.has(value)) {
-                wyvernTagFilters.set(value, 'include');
-                searchInput.value = '';
-                updateWyvernTagsButtonState();
-                renderWyvernTagsList('');
-                triggerWyvernReloadDebounced();
-            }
-        }
-    });
-
-    clearBtn?.addEventListener('click', () => {
-        wyvernTagFilters.clear();
-        if (searchInput) searchInput.value = '';
-        renderWyvernTagsList('');
-        updateWyvernTagsButtonState();
-        wyvernCharacters = [];
-        wyvernCurrentPage = 1;
-        loadWyvernCharacters();
-    });
-}
-
-let wyvernTagFilterDebounceTimeout = null;
-
-function triggerWyvernReloadDebounced() {
-    if (wyvernTagFilterDebounceTimeout) clearTimeout(wyvernTagFilterDebounceTimeout);
-    wyvernTagFilterDebounceTimeout = setTimeout(() => {
-        wyvernTagFilterDebounceTimeout = null;
-        wyvernCharacters = [];
-        wyvernCurrentPage = 1;
-        loadWyvernCharacters();
-    }, 500);
-}
-
-function renderWyvernTagsList(filter = '') {
-    const container = document.getElementById('wyvernTagsList');
-    if (!container) return;
-
-    if (wyvernPopularTags.length === 0) {
-        container.innerHTML = '<div class="browse-tags-empty">Type a tag name and press Enter to filter</div>';
-        return;
-    }
-
-    const filterLower = filter.toLowerCase();
-    const filteredTags = filter
-        ? wyvernPopularTags.filter(tag => tag.toLowerCase().includes(filterLower))
-        : wyvernPopularTags;
-
-    const hasExactMatch = filter && filteredTags.some(t => t.toLowerCase() === filterLower);
-    const showCustomAdd = filter && filterLower.length >= 2 && !hasExactMatch;
-
-    if (filteredTags.length === 0 && !showCustomAdd) {
-        container.innerHTML = '<div class="browse-tags-empty">No matching tags — press Enter to add as filter</div>';
-        return;
-    }
-
-    const sortedTags = [...filteredTags].sort((a, b) => {
-        const aState = wyvernTagFilters.get(a);
-        const bState = wyvernTagFilters.get(b);
-        if (aState && !bState) return -1;
-        if (!aState && bState) return 1;
-        return a.localeCompare(b);
-    });
-
-    const customAddHtml = showCustomAdd ? `
-        <div class="browse-tag-filter-item browse-tag-custom-add" data-custom-tag="${escapeHtml(filterLower)}">
-            <button class="browse-tag-state-btn state-include"><i class="fa-solid fa-plus"></i></button>
-            <span class="tag-label">Add <strong>${escapeHtml(filterLower)}</strong> as filter</span>
-        </div>
-    ` : '';
-
-    container.innerHTML = customAddHtml + sortedTags.map(tag => {
-        const state = wyvernTagFilters.get(tag) || 'neutral';
-        const stateClass = `state-${state}`;
-        const stateIcon = state === 'include' ? '<i class="fa-solid fa-check"></i>'
-                        : state === 'exclude' ? '<i class="fa-solid fa-minus"></i>'
-                        : '';
-        const stateTitle = state === 'include' ? 'Included - click to exclude'
-                        : state === 'exclude' ? 'Excluded - click to clear'
-                        : 'Neutral - click to include';
-
-        return `
-            <div class="browse-tag-filter-item" data-tag="${escapeHtml(tag)}">
-                <button class="browse-tag-state-btn ${stateClass}" title="${stateTitle}">${stateIcon}</button>
-                <span class="tag-label">${escapeHtml(tag)}</span>
-            </div>
-        `;
-    }).join('');
-
-    container.querySelector('.browse-tag-custom-add')?.addEventListener('click', () => {
-        if (!wyvernTagFilters.has(filterLower)) {
-            wyvernTagFilters.set(filterLower, 'include');
-            updateWyvernTagsButtonState();
-            renderWyvernTagsList('');
-            const searchInput = document.getElementById('wyvernTagsSearchInput');
-            if (searchInput) searchInput.value = '';
-            triggerWyvernReloadDebounced();
-        }
-    });
-
-    container.querySelectorAll('.browse-tag-filter-item[data-tag]').forEach(item => {
-        const tag = item.dataset.tag;
-        const stateBtn = item.querySelector('.browse-tag-state-btn');
-        const label = item.querySelector('.tag-label');
-
-        const cycleState = () => {
-            const current = wyvernTagFilters.get(tag) || 'neutral';
-            let newState;
-            if (current === 'neutral') {
-                newState = 'include';
-                wyvernTagFilters.set(tag, 'include');
-            } else if (current === 'include') {
-                newState = 'exclude';
-                wyvernTagFilters.set(tag, 'exclude');
-            } else {
-                newState = 'neutral';
-                wyvernTagFilters.delete(tag);
-            }
-            updateWyvernTagStateButton(stateBtn, newState);
-            updateWyvernTagsButtonState();
-            triggerWyvernReloadDebounced();
-        };
-
-        stateBtn?.addEventListener('click', (e) => {
-            e.stopPropagation();
-            cycleState();
-        });
-        label?.addEventListener('click', cycleState);
-    });
-}
-
-function updateWyvernTagStateButton(btn, state) {
-    if (!btn) return;
-    btn.className = 'browse-tag-state-btn';
-    if (state === 'include') {
-        btn.classList.add('state-include');
-        btn.innerHTML = '<i class="fa-solid fa-check"></i>';
-        btn.title = 'Included - click to exclude';
-    } else if (state === 'exclude') {
-        btn.classList.add('state-exclude');
-        btn.innerHTML = '<i class="fa-solid fa-minus"></i>';
-        btn.title = 'Excluded - click to clear';
-    } else {
-        btn.classList.add('state-neutral');
-        btn.innerHTML = '';
-        btn.title = 'Neutral - click to include';
-    }
-}
-
-function updateWyvernTagsButtonState() {
-    const label = document.getElementById('wyvernTagsBtnLabel');
-    const btn = document.getElementById('wyvernTagsBtn');
-    if (!label || !btn) return;
-
-    const includeCount = Array.from(wyvernTagFilters.values()).filter(v => v === 'include').length;
-    const excludeCount = Array.from(wyvernTagFilters.values()).filter(v => v === 'exclude').length;
-
-    let text = 'Tags';
-    const parts = [];
-    if (includeCount > 0) parts.push(`+${includeCount}`);
-    if (excludeCount > 0) parts.push(`-${excludeCount}`);
-    if (parts.length > 0) text += ` (${parts.join('/')})`;
-
-    label.textContent = text;
-    btn.classList.toggle('has-filters', includeCount > 0 || excludeCount > 0);
-}
-
-function updateWyvernFiltersButtonState() {
-    const btn = document.getElementById('wyvernFiltersBtn');
-    if (!btn) return;
-    const count = (wyvernFilterHideOwned ? 1 : 0) + (wyvernFilterHidePossible ? 1 : 0) + (wyvernFilterHasLorebook ? 1 : 0) + (wyvernFilterHasAltGreetings ? 1 : 0);
-    btn.classList.toggle('has-filters', count > 0);
-    btn.innerHTML = count > 0
-        ? `<i class="fa-solid fa-sliders"></i> Features (${count})`
-        : '<i class="fa-solid fa-sliders"></i> Features';
-}
-
+/** Tags seen on loaded cards: the sheet's stand-in when the catalogue can't be had. */
 function extractWyvernTagsFromResults(characters) {
-    if (wyvernTagsLoaded && wyvernPopularTags.length >= 100) return;
-
-    const tagCounts = new Map();
-    for (const tag of wyvernPopularTags) tagCounts.set(tag, 10);
-
+    if (wyvernTagCatalogue || wyvernSeenTags.size >= 400) return;
     for (const char of characters) {
-        for (const tag of (char.tags || [])) {
-            const normalized = tag.toLowerCase().trim();
-            if (normalized && normalized.length > 1 && normalized.length < 40) {
-                tagCounts.set(normalized, (tagCounts.get(normalized) || 0) + 1);
-            }
+        for (const raw of (char.tags || [])) {
+            const tag = String(raw ?? '').trim();
+            if (tag.length > 1 && tag.length < 40 && !wyvernSeenTags.has(tag.toLowerCase())) wyvernSeenTags.set(tag.toLowerCase(), tag);
         }
-    }
-
-    const sortedTags = [...tagCounts.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 200)
-        .map(([tag]) => tag);
-
-    if (sortedTags.length > wyvernPopularTags.length) {
-        wyvernPopularTags = sortedTags;
-        wyvernTagsLoaded = true;
     }
 }
 
@@ -1570,12 +1380,12 @@ function extractWyvernTagsFromResults(characters) {
 
 function performWyvernSearch() {
     const searchInput = document.getElementById('wyvernSearchInput');
-    wyvernCurrentSearch = searchInput?.value.trim() || '';
-    const clearBtn = document.getElementById('wyvernClearSearchBtn');
-    if (clearBtn) clearBtn.classList.toggle('hidden', !wyvernCurrentSearch);
-    wyvernCharacters = [];
-    wyvernCurrentPage = 1;
-    loadWyvernCharacters();
+    const next = reduceWy(wyStateNow(), { type: 'set', key: 'q', value: searchInput?.value.trim() || '' });
+    applyWyState(normalizeWyState(next).state);
+    syncWyvernSearchBox();
+    view.refreshSheetTop();
+    if (wyvernCreatorFilter) { _returnToFollowing = false; clearWyvernCreatorFilter(); }
+    else restartWyvernSearch();
 }
 
 async function performWyvernCreatorSearch() {
@@ -1642,7 +1452,14 @@ async function loadWyvernCharacters(forceRefresh = false) {
         // Recommended: separate endpoint, single batch, requires auth
         if (wyvernCurrentSort === 'recommended') {
             if (!wyvernToken) {
-                showToast('Login required for recommendations', 'warning');
+                if (grid) grid.innerHTML = `
+                    <div class="browse-empty">
+                        <i class="fa-solid fa-right-to-bracket"></i>
+                        <h3>Log in for recommendations</h3>
+                        <p>Recommended is picked for your Wyvern account. Log in, or choose another sort in Filters.</p>
+                    </div>`;
+                setWyResultLine(null);
+                wyvernBrowseView.updateLoadMoreVisibility('wyvernLoadMore', false, false);
                 wyvernIsLoading = false;
                 return;
             }
@@ -1658,6 +1475,7 @@ async function loadWyvernCharacters(forceRefresh = false) {
 
             wyvernCharacters = data.results || [];
             extractWyvernTagsFromResults(wyvernCharacters);
+            setWyResultLine(null);
             wyvernHasMore = false;
             renderWyvernGrid(false);
             wyvernBrowseView.updateLoadMoreVisibility('wyvernLoadMore', false, true);
@@ -1665,39 +1483,16 @@ async function loadWyvernCharacters(forceRefresh = false) {
             return;
         }
 
-        const params = new URLSearchParams();
-        params.set('limit', '48');
-        params.set('page', wyvernCurrentPage.toString());
-
-        // Include tags → API parameter (comma-separated)
-        const includeTags = [];
-        for (const [tag, state] of wyvernTagFilters) {
-            if (state === 'include') includeTags.push(tag);
-        }
-        if (includeTags.length > 0) {
-            params.set('tags', includeTags.join(','));
-        }
-
-        // Search - omit sort so results are global, not restricted to a trending/votes pool
-        if (wyvernCurrentSearch) {
-            params.set('q', wyvernCurrentSearch);
-        } else {
-            params.set('sort', wyvernCurrentSort);
-            params.set('order', 'DESC');
-        }
-
-        // NSFW rating filter
-        if (wyvernNsfwEnabled && wyvernToken) {
-            // Authenticated + NSFW on: omit rating to get all content
-        } else if (wyvernCurrentSort === 'nsfw-popular') {
-            // nsfw-popular sort returns explicit content without auth
-        } else {
-            params.set('rating', 'none');
-        }
+        const { params: query, authed } = wyParams(wyStateNow(), {
+            signedIn: !!wyvernToken,
+            alsoExclude: getProviderExcludeTags('wyvern'),
+            page: wyvernCurrentPage,
+        });
+        const params = new URLSearchParams(query);
 
         debugLog('[Wyvern] Loading characters:', params.toString());
 
-        const headers = getWyvernHeaders(wyvernNsfwEnabled && !!wyvernToken);
+        const headers = getWyvernHeaders(authed);
         const response = await fetchWithProxy(`${WYVERN_API_BASE}/exploreSearch/characters?${params}`, {
             method: 'GET',
             headers
@@ -1712,6 +1507,7 @@ async function loadWyvernCharacters(forceRefresh = false) {
         if (wyvernCurrentPage === 1) {
             wyvernCharacters = nodes;
             extractWyvernTagsFromResults(nodes);
+            setWyResultLine(data.total);
         } else {
             const existingIds = new Set(wyvernCharacters.map(c => c.id));
             for (const node of nodes) {
@@ -1722,16 +1518,8 @@ async function loadWyvernCharacters(forceRefresh = false) {
         wyvernHasMore = data.hasMore === true;
         const wasAppend = wyvernCurrentPage > 1;
 
-        // Build exclude list for client-side filtering
-        const autoFetchExcludeTags = [];
-        for (const [tag, state] of wyvernTagFilters) {
-            if (state === 'exclude') autoFetchExcludeTags.push(tag);
-        }
-        // Persistent excludes are user-typed so may carry any case; charTags below are lowercased before comparison.
-        for (const t of getProviderExcludeTags('wyvern')) {
-            const lt = t.toLowerCase();
-            if (!autoFetchExcludeTags.includes(lt)) autoFetchExcludeTags.push(lt);
-        }
+        // The server leaves these out too (excludeTags); the check here also catches a tag in another case.
+        const autoFetchExcludeTags = wyvernExcludeTagsLower();
         const hasClientFilters = wyvernFilterHideOwned || wyvernFilterHidePossible || autoFetchExcludeTags.length > 0 || wyvernFilterHasLorebook || wyvernFilterHasAltGreetings;
 
         const isVisible = (c) => {
@@ -1793,10 +1581,12 @@ async function loadWyvernCharacters(forceRefresh = false) {
             showToast('Failed to load more: ' + e.message, 'error');
         }
     } finally {
-        wyvernIsLoading = false;
-        if (loadMoreBtn) {
-            loadMoreBtn.disabled = false;
-            loadMoreBtn.innerHTML = '<i class="fa-solid fa-plus"></i> Load More';
+        if (gen === wyvernLoadGeneration) {
+            wyvernIsLoading = false;
+            if (loadMoreBtn) {
+                loadMoreBtn.disabled = false;
+                loadMoreBtn.innerHTML = '<i class="fa-solid fa-plus"></i> Load More';
+            }
         }
     }
 }
@@ -1807,6 +1597,8 @@ async function loadWyvernCharacters(forceRefresh = false) {
 
 async function switchWyvernViewMode(mode) {
     wyvernViewMode = mode;
+    view?.refreshSheetTop?.();
+    if (mode === 'following') setWyResultLine(null);
 
     document.querySelectorAll('.wyvern-view-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.wyvernView === mode);
@@ -1815,13 +1607,9 @@ async function switchWyvernViewMode(mode) {
     const browseSection = document.getElementById('wyvernBrowseSection');
     const followingSection = document.getElementById('wyvernFollowingSection');
 
-    const sortContainer = document.getElementById('wyvernSortSelect')?.closest('.browse-sort-container');
-
     if (mode === 'browse') {
         browseSection?.classList.remove('hidden');
         followingSection?.classList.add('hidden');
-
-        if (sortContainer) sortContainer.style.display = '';
 
         if (wyvernCharacters.length === 0) {
             loadWyvernCharacters();
@@ -1831,8 +1619,6 @@ async function switchWyvernViewMode(mode) {
     } else if (mode === 'following') {
         browseSection?.classList.add('hidden');
         followingSection?.classList.remove('hidden');
-
-        if (sortContainer) sortContainer.style.display = 'none';
 
         if (wyvernFollowingCharacters.length === 0) {
             loadWyvernFollowing();
@@ -2080,6 +1866,7 @@ async function loadWyvernCreatorCharacters(uid, displayName, vanityUrl) {
         const data = await readJsonClassified(resp);
         wyvernCharacters = data.characters || data.results || [];
         wyvernHasMore = false;
+        setWyResultLine(wyvernCharacters.length);
 
         renderWyvernGrid();
 
@@ -2233,15 +2020,8 @@ function renderWyvernGrid(appendOnly = false) {
     if (wyvernFilterHidePossible) {
         displayCharacters = displayCharacters.filter(c => !isCharPossibleMatchObj(c));
     }
-    // Exclude tags - client-side filter (Wyvern API has no server-side exclude)
-    const excludeTags = [];
-    for (const [tag, state] of wyvernTagFilters) {
-        if (state === 'exclude') excludeTags.push(tag);
-    }
-    for (const t of getProviderExcludeTags('wyvern')) {
-        const lt = t.toLowerCase();
-        if (!excludeTags.includes(lt)) excludeTags.push(lt);
-    }
+    // Tags left out: the server drops them too; this also covers the creator page, which takes no filters
+    const excludeTags = wyvernExcludeTagsLower();
     if (excludeTags.length > 0) {
         displayCharacters = displayCharacters.filter(c => {
             const charTags = (c.tags || []).map(t => t.toLowerCase());
@@ -2404,6 +2184,7 @@ function abortWyvernDetailFetch() {
 }
 
 async function openWyvernCharPreview(char) {
+    wyvernBrowseView.offerSaveInPreview(char);
     abortWyvernDetailFetch();
     wyvernSelectedChar = char;
 

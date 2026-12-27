@@ -13,20 +13,7 @@ export const JANNY_SITE_BASE = 'https://jannyai.com';
 const JANNY_FALLBACK_TOKEN = '88a6463b66e04fb07ba87ee3db06af337f492ce511d93df6e2d2968cb2ff2b30';
 
 // Tag ID → name mapping (JannyAI uses numeric IDs internally)
-export const TAG_MAP = {
-    1: 'Male', 2: 'Female', 3: 'Non-binary', 4: 'Celebrity', 5: 'OC',
-    6: 'Fictional', 7: 'Real', 8: 'Game', 9: 'Anime', 10: 'Historical',
-    11: 'Royalty', 12: 'Detective', 13: 'Hero', 14: 'Villain', 15: 'Magical',
-    16: 'Non-human', 17: 'Monster', 18: 'Monster Girl', 19: 'Alien', 20: 'Robot',
-    21: 'Politics', 22: 'Vampire', 23: 'Giant', 24: 'OpenAI', 25: 'Elf',
-    26: 'Multiple', 27: 'VTuber', 28: 'Dominant', 29: 'Submissive', 30: 'Scenario',
-    31: 'Pokemon', 32: 'Assistant', 34: 'Non-English', 36: 'Philosophy',
-    38: 'RPG', 39: 'Religion', 41: 'Books', 42: 'AnyPOV', 43: 'Angst',
-    44: 'Demi-Human', 45: 'Enemies to Lovers', 46: 'Smut', 47: 'MLM',
-    48: 'WLW', 49: 'Action', 50: 'Romance', 51: 'Horror', 52: 'Slice of Life',
-    53: 'Fantasy', 54: 'Drama', 55: 'Comedy', 56: 'Mystery', 57: 'Sci-Fi',
-    59: 'Yandere', 60: 'Furry', 61: 'Movies/TV'
-};
+export { TAG_MAP } from './janny-tags.js';
 
 // ========================================
 // TOKEN MANAGEMENT
@@ -34,6 +21,9 @@ export const TAG_MAP = {
 
 let _cachedToken = null;
 let _tokenFetchPromise = null;
+
+/** The search key inside the site's client-config script, or null. */
+export const searchKeyFrom = (js) => String(js).match(/(["'`])([a-f0-9]{64})\1/)?.[2] ?? null;
 
 /**
  * Fetch the MeiliSearch API key from JannyAI's client config JS bundle.
@@ -69,9 +59,9 @@ async function getSearchToken() {
                 const cfgResp = await fetchWithProxy(`${JANNY_SITE_BASE}${configPath}`);
                 if (cfgResp.ok) {
                     const cfgJs = await cfgResp.text();
-                    const tokenMatch = cfgJs.match(/"([a-f0-9]{64})"/);
-                    if (tokenMatch) {
-                        _cachedToken = tokenMatch[1];
+                    const key = searchKeyFrom(cfgJs);
+                    if (key) {
+                        _cachedToken = key;
                         return _cachedToken;
                     }
                 }
@@ -94,6 +84,7 @@ async function getSearchToken() {
 // NETWORK & TEXT UTILITIES (shared)
 // ========================================
 
+import { TAG_MAP } from './janny-tags.js';
 import { fetchWithProxy, readJsonClassified } from '../provider-utils.js';
 export { fetchWithProxy };
 export { slugify, stripHtml } from '../provider-utils.js';
@@ -113,7 +104,7 @@ export { slugify, stripHtml } from '../provider-utils.js';
  * @param {boolean} [opts.highlight] - add the crop/highlight attributes the browse grids render
  * @returns {Promise<Object>} raw multi-search response ({ results: [...] })
  */
-export async function meiliMultiSearch({ search = '', page = 1, limit = 80, filters = [], facets = [], sort = [], highlight = false } = {}) {
+export async function meiliMultiSearch({ search = '', page = 1, limit = 80, filters = [], facets = [], sort = [], highlight = false, attributesToSearchOn, matchingStrategy } = {}) {
     const query = {
         indexUid: 'janny-characters',
         q: search,
@@ -130,6 +121,9 @@ export async function meiliMultiSearch({ search = '', page = 1, limit = 80, filt
         query.highlightPostTag = '__/ais-highlight__';
     }
     if (sort.length) query.sort = sort;
+    // the index takes these though the site's panel does not offer them
+    if (attributesToSearchOn) query.attributesToSearchOn = attributesToSearchOn;
+    if (matchingStrategy) query.matchingStrategy = matchingStrategy;
 
     const token = await getSearchToken();
     const headers = {

@@ -18,7 +18,7 @@ export function makeRouter() {
 export const ADMIN = { profile: { admin: true } };
 
 /** Runs the route at `key` ("POST /path") and resolves with { status, body }. */
-export function call(routes, key, { body = {}, query = {}, user = ADMIN, headers = {} } = {}) {
+export function call(routes, key, { body = {}, query = {}, user = ADMIN, headers = {}, params = {}, url = '/' } = {}) {
     const handler = routes[key];
     if (!handler) throw new Error(`no route ${key}`);
     return new Promise((resolve, reject) => {
@@ -30,7 +30,7 @@ export function call(routes, key, { body = {}, query = {}, user = ADMIN, headers
             end(d) { resolve({ status: this.statusCode, body: d }); return this; },
             set() { return this; }, setHeader() {}, type() { return this; },
         };
-        Promise.resolve(handler({ body, query, params: {}, headers, user }, res)).catch(reject);
+        Promise.resolve(handler({ body, query, params, url, headers, user }, res)).catch(reject);
     });
 }
 

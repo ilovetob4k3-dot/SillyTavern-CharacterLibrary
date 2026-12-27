@@ -481,7 +481,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         // Isolated so one failing step cant silently kill every later one; failures log the step name.
         [
             createSearchButton, createSettingsButton, createMenuButton, createProviderQuickSwitch,
-            setupBottomNav, migrateTopbarToBottomNav, setupHideTopbarOnScroll, setupBottomSheetDismiss,
+            setupBottomNav, migrateTopbarToBottomNav, setupSearchBar, setupHideTopbarOnScroll, setupBottomSheetDismiss,
             setupPullToRefresh, setupCardSwipeGestures, setupOnlineSearchOverlay, setupModalAvatar,
             setupGallerySwipe, setupGreetingsSwipe, setupTabSwipe,
             setupCharModalNavSwipe, setupViewSwipe, setupContextMenu, setupViewportFix,
@@ -494,11 +494,10 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         });
     }
 
-    /* ========== BOTTOM NAVIGATION + FAB ========== */
+    /* ========== BOTTOM NAVIGATION ========== */
 
     function setupBottomNav() {
         const bottomNav = document.getElementById('mobileBottomNav');
-        const fab = document.getElementById('mobileFab');
         if (!bottomNav) return;
 
         const tabs = bottomNav.querySelectorAll('.mobile-bottom-nav-tab');
@@ -521,7 +520,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 if (!activeBtn) return;
                 const activeView = activeBtn.dataset.view;
                 tabs.forEach(t => t.classList.toggle('active', t.dataset.view === activeView));
-                updateFab(activeView);
+                updateSearchBar(activeView);
             };
             const observer = new MutationObserver(syncBottomNav);
             observer.observe(desktopToggle, {
@@ -539,7 +538,6 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 const reduction = window.innerHeight - window.visualViewport.height;
                 const open = reduction > KEYBOARD_THRESHOLD;
                 bottomNav.classList.toggle('hidden-by-keyboard', open);
-                if (fab) fab.classList.toggle('hidden-by-keyboard', open);
                 document.documentElement.classList.toggle('cl-keyboard-open', open);
             };
             window.visualViewport.addEventListener('resize', checkKeyboard);
@@ -588,7 +586,8 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         let lastY = gallery.scrollTop;
         let ticking = false;
 
-        function getFab() { return document.querySelector('.mobile-fab'); }
+        const bar = () => document.getElementById('mobileSearchBar');
+        const AWAY = 'mobile-search-bar--away';
 
         function onScroll() {
             if (ticking) return;
@@ -596,18 +595,17 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             requestAnimationFrame(() => {
                 const curY = gallery.scrollTop;
                 const delta = curY - lastY;
-                const fab = getFab();
 
                 if (curY < HIDE_THRESHOLD) {
                     topbar.classList.remove('topbar-hidden-on-scroll');
-                    fab?.classList.remove('fab-hidden-on-scroll');
+                    bar()?.classList.remove(AWAY);
                 } else if (Math.abs(delta) > DELTA_THRESHOLD) {
                     if (delta > 0) {
                         topbar.classList.add('topbar-hidden-on-scroll');
-                        fab?.classList.add('fab-hidden-on-scroll');
+                        bar()?.classList.add(AWAY);
                     } else {
                         topbar.classList.remove('topbar-hidden-on-scroll');
-                        fab?.classList.remove('fab-hidden-on-scroll');
+                        bar()?.classList.remove(AWAY);
                     }
                 }
 
@@ -622,7 +620,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         if (desktopToggle) {
             new MutationObserver(() => {
                 topbar.classList.remove('topbar-hidden-on-scroll');
-                getFab()?.classList.remove('fab-hidden-on-scroll');
+                bar()?.classList.remove(AWAY);
                 lastY = 0;
             }).observe(desktopToggle, {
                 subtree: true,
@@ -1016,58 +1014,80 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         }, true);
     }
 
-    function updateFab(view) {
-        const fab = document.getElementById('mobileFab');
-        if (!fab) return;
-        const icon = fab.querySelector('i');
+    /* ========== SEARCH BAR ==========
+       One slim bar at the top of the scrolling area on Characters, Chats and
+       Online, in place of a search button and pill floating over the cards.
+       It slides away while scrolling down (setupHideTopbarOnScroll) and is
+       back on the way up. On Online it sits under the source picker.
+       ======================================== */
 
-        // Reset before reconfiguring
-        fab.onclick = null;
-
-        // Shared trigger: clicks the topbar's mobileSearchBtn which opens the
-        // standard search overlay. Same input drives chars and chats filters
-        // (chats module also listens to 'input' on #searchInput).
-        const triggerSharedSearch = () => {
+    function setupSearchBar() {
+        const gallery = document.querySelector('.gallery-content');
+        if (!gallery) return;
+        const bar = document.createElement('div');
+        bar.id = 'mobileSearchBar';
+        bar.className = 'mobile-search-bar';
+        bar.innerHTML = '<button type="button" class="mobile-search-bar-btn">'
+            + '<i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>'
+            + '<span class="mobile-search-bar-text"></span></button>'
+            // cards kept to come back to (saved-later-ui.js); Online only
+            + '<button type="button" class="mobile-search-bar-saved hidden" aria-label="Saved for later">'
+            + '<i class="fa-solid fa-bookmark" aria-hidden="true"></i><span class="mobile-search-bar-count"></span></button>';
+        gallery.insertBefore(bar, gallery.firstChild);
+        bar.querySelector('.mobile-search-bar-saved').addEventListener('click', () => {
             window.hapticFeedback?.(8);
-            const mobileSearch = document.getElementById('mobileSearchBtn');
-            if (mobileSearch) {
-                mobileSearch.click();
-            } else {
-                document.getElementById('searchInput')?.focus();
+            window.clSavedForLater?.open();
+        });
+
+        bar.querySelector('.mobile-search-bar-btn').addEventListener('click', () => {
+            window.hapticFeedback?.(8);
+            if (getActiveView() === 'online') {
+                // a source with the Filters sheet searches there; the others have the online search
+                if (window.ProviderRegistry?.activeProviderHasFilterSheet?.()) getActiveBrowseView()?.openFilterSheet?.({ focus: 'search' });
+                else openOnlineSearchOverlay();
+                return;
             }
-        };
+            // Characters and Chats share one search box, in the search overlay
+            const btn = document.getElementById('mobileSearchBtn');
+            if (btn) btn.click();
+            else document.getElementById('searchInput')?.focus();
+        });
 
-        const triggerOnlineSearch = () => {
-            window.hapticFeedback?.(8);
-            openOnlineSearchOverlay();
-        };
-
-        switch (view) {
-            case 'characters':
-                fab.classList.remove('hidden');
-                fab.setAttribute('aria-label', 'Search characters');
-                if (icon) icon.className = 'fa-solid fa-magnifying-glass';
-                fab.onclick = triggerSharedSearch;
-                break;
-            case 'chats':
-                fab.classList.remove('hidden');
-                fab.setAttribute('aria-label', 'Search chats');
-                if (icon) icon.className = 'fa-solid fa-magnifying-glass';
-                fab.onclick = triggerSharedSearch;
-                break;
-            case 'online':
-                fab.classList.remove('hidden');
-                fab.setAttribute('aria-label', 'Search online');
-                if (icon) icon.className = 'fa-solid fa-magnifying-glass';
-                fab.onclick = triggerOnlineSearch;
-                break;
-            default:
-                fab.classList.add('hidden');
-                break;
-        }
+        const refresh = () => updateSearchBar(getActiveView());
+        document.getElementById('searchInput')?.addEventListener('input', refresh);
+        // a source's search or filters changed, or another source opened (browse-view.js, provider-registry.js)
+        document.addEventListener('cl-browse-top-changed', refresh);
+        document.addEventListener('cl-saved-later-changed', refresh);
+        refresh();
     }
 
-    /* ========== MOBILE ONLINE SEARCH OVERLAY ========== */
+    function updateSearchBar(view) {
+        const bar = document.getElementById('mobileSearchBar');
+        if (!bar) return;
+        const gallery = bar.parentElement;
+        const text = bar.querySelector('.mobile-search-bar-text');
+        if (view === 'online') {
+            const picker = document.getElementById('onlineFilterArea');
+            if (picker?.parentElement === gallery && bar.previousElementSibling !== picker) picker.after(bar);
+            const browseView = getActiveBrowseView();
+            const inputId = browseView?.getSearchInputId?.('character');
+            const typed = inputId ? document.getElementById(inputId)?.value?.trim() : '';
+            const name = window.ProviderRegistry?.getActiveProvider?.()?.name || 'online';
+            text.textContent = browseView?.searchBarText?.() || typed || `Search ${name}`;
+        } else {
+            if (gallery.firstElementChild !== bar) gallery.insertBefore(bar, gallery.firstChild);
+            const typed = document.getElementById('searchInput')?.value?.trim();
+            text.textContent = typed || (view === 'chats' ? 'Search chats' : 'Search characters');
+        }
+        const saved = bar.querySelector('.mobile-search-bar-saved');
+        const n = window.clSavedForLater?.count?.() ?? null;
+        saved.classList.toggle('hidden', view !== 'online' || n === null);
+        bar.querySelector('.mobile-search-bar-count').textContent = n ? String(n) : '';
+        saved.setAttribute('aria-label', n ? `Saved for later, ${n}` : 'Saved for later');
+        bar.classList.remove('mobile-search-bar--away');
+    }
+
+    /* ========== MOBILE ONLINE SEARCH OVERLAY (the search bar opens it on Online) ========== */
 
     function getActiveBrowseView() {
         const provider = window.ProviderRegistry?.getActiveProvider?.();
@@ -1176,6 +1196,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             window.hapticFeedback?.(10);
             browseView.performSearch?.(mode, query);
             closeOnlineSearchOverlay();
+            updateSearchBar('online');
         });
 
         // Escape only; back-button handled by Tier 1.55 in setupBackButton
@@ -3802,8 +3823,9 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             const menu = document.createElement('div');
             menu.className = 'mobile-more-actions-menu';
 
+            // Save for later keeps its own button in the header
             const originals = controls.querySelectorAll(
-                '.action-btn:not(.mobile-more-actions-btn)'
+                '.action-btn:not(.mobile-more-actions-btn):not(.cl-save-later-preview)'
             );
             originals.forEach(orig => {
                 if (orig.classList.contains('close-btn')) return;
@@ -4327,6 +4349,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             dropdowns.forEach(dd => {
                 dd.setAttribute('data-mobile-relocated', '');
                 document.body.appendChild(dd);
+                dd.querySelectorAll('.browse-tags-list').forEach(attachTagPager);
             });
         }
 
@@ -4335,6 +4358,78 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         // Re-run whenever provider switch rebuilds the filter bar content
         new MutationObserver(() => relocateDropdowns())
             .observe(filterContent, { childList: true });
+    }
+
+    /* ========================================
+       SHORT TAG LISTS
+       The older dropdown filters (Botbooru, DataCat, Pygmalion…) print up to
+       hundreds of tag rows. On a phone they show 10 at a time with ‹ › under
+       them. Rows are only hidden, and only in phone mode (library-mobile.css),
+       so the source's own handlers and in-place updates keep working.
+       ======================================== */
+
+    const TAG_ROWS_PER_PAGE = 10;
+    const tagPagers = new WeakMap();
+    const isTagRow = (el) => el.classList?.contains('browse-tag-filter-item');
+
+    function attachTagPager(list) {
+        if (tagPagers.has(list)) return pageTagList(list);
+        const pager = document.createElement('div');
+        pager.className = 'cl-list-pager';
+        pager.innerHTML = '<button type="button" class="cl-list-page" data-dir="-1" aria-label="Previous"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>'
+            + '<span class="cl-list-range"></span>'
+            + '<button type="button" class="cl-list-page" data-dir="1" aria-label="More"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>';
+        list.after(pager);
+        const st = { page: 0, pager };
+        tagPagers.set(list, st);
+
+        pager.addEventListener('click', (e) => {
+            const btn = e.target.closest('.cl-list-page');
+            if (!btn || btn.disabled) return;
+            const dir = Number(btn.dataset.dir);
+            st.page = Math.max(0, st.page + dir);
+            // a list that adds rows as it is scrolled to its bottom (DataCat) adds the next ones now
+            if (dir > 0 && st.page * TAG_ROWS_PER_PAGE >= [...list.children].filter(isTagRow).length) list.onscroll?.();
+            pageTagList(list);
+        });
+        // a new list (the source re-rendered it after typing) starts from its first page; rows added
+        // at the end, or changed in place, keep the page
+        new MutationObserver((muts) => {
+            if (muts.some(m => [...m.removedNodes].some(isTagRow))) st.page = 0;
+            pageTagList(list);
+        }).observe(list, { childList: true });
+        pageTagList(list);
+    }
+
+    function pageTagList(list) {
+        const st = tagPagers.get(list);
+        const rows = [...list.children].filter(isTagRow);
+        // a source that renders its rows in chunks says how many there are in all
+        const total = Math.max(rows.length, Number(list.dataset.clTotal) || 0);
+        st.page = Math.min(st.page, Math.max(0, Math.ceil(rows.length / TAG_ROWS_PER_PAGE) - 1));
+        const from = st.page * TAG_ROWS_PER_PAGE;
+        const to = Math.min(rows.length, from + TAG_ROWS_PER_PAGE);
+
+        // a section title shows when a row of its section is on the page
+        let i = 0, title = null;
+        const titles = new Map();
+        for (const el of list.children) {
+            if (el.classList.contains('dropdown-section-title')) { title = el; titles.set(el, false); continue; }
+            if (!isTagRow(el)) continue;
+            const on = i >= from && i < to;
+            i++;
+            el.classList.toggle('cl-paged-out', !on);
+            if (on && title) titles.set(title, true);
+        }
+        titles.forEach((on, el) => el.classList.toggle('cl-paged-out', !on));
+
+        const more = rows.length < total;
+        const [prev, next] = st.pager.querySelectorAll('.cl-list-page');
+        st.pager.hidden = rows.length <= TAG_ROWS_PER_PAGE && !more;
+        prev.disabled = st.page === 0;
+        next.disabled = to >= rows.length && !more;
+        st.pager.querySelector('.cl-list-range').textContent = rows.length
+            ? `${(from + 1).toLocaleString('en-US')}–${to.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}` : '';
     }
 
     /* ========================================

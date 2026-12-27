@@ -223,20 +223,15 @@ test('toggle flips a boolean, or adds and removes a value of a list', () => {
     assert.deepEqual(act(s, { type: 'toggle', key: 'fields', value: 'name' }).fields, ['description', 'character', 'lorebook', 'name']);
 });
 
-test('tag: plus and minus change the tags and close the or-with list', () => {
+test('tag: plus and minus change the tags', () => {
     assert.deepEqual(act(make(), { type: 'tag', op: 'plus', tag: 'knight' }).tags, ['knight']);
-    const s = act(make({ _ui: { orOpen: 'wlw' } }), { type: 'tag', op: 'minus', tag: 'wlw' });
-    assert.deepEqual(s.notTags, ['wlw']);
-    assert.equal(s._ui.orOpen, null);
+    assert.deepEqual(act(make(), { type: 'tag', op: 'minus', tag: 'wlw' }).notTags, ['wlw']);
 });
 
-test('tag: or on an ungrouped tag opens and closes its list; on a grouped tag it ungroups', () => {
-    let s = act(make(), { type: 'tag', op: 'or', tag: 'elf' });
-    assert.equal(s._ui.orOpen, 'elf');
-    assert.deepEqual(s.tags, []);
-    s = act(s, { type: 'tag', op: 'or', tag: 'elf' });
-    assert.equal(s._ui.orOpen, null);
-    s = act(make({ anyTags: [['a', 'b', 'c']] }), { type: 'tag', op: 'or', tag: 'c' });
+test('tag: orWith groups two tags; a grouped tag ungroups; a group can be dropped whole', () => {
+    let s = act(make({ tags: ['elf'] }), { type: 'tag', op: 'orWith', tag: 'orc', target: { tag: 'elf' } });
+    assert.deepEqual([s.tags, s.anyTags], [[], [['elf', 'orc']]]);
+    s = act(make({ anyTags: [['a', 'b', 'c']] }), { type: 'tag', op: 'ungroup', tag: 'c' });
     assert.deepEqual(s.anyTags, [['a', 'b']]);
     s = act(s, { type: 'tag', op: 'dropGroup', target: { group: 0 } });
     assert.deepEqual(s.anyTags, []);

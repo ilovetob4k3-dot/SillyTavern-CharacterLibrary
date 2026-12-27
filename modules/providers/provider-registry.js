@@ -214,6 +214,8 @@ export async function activateProvider(providerId, container, filterContainer) {
 
     // Show recovery banner if extensions are still being recovered (ST lazy loading)
     updateRecoveryBanner();
+    // the phone's search bar names the source now open (library-mobile.js)
+    if (typeof document !== 'undefined') document.dispatchEvent?.(new CustomEvent('cl-browse-top-changed'));
 }
 
 /**

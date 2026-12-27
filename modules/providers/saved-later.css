@@ -1,0 +1,115 @@
+/* ---- Saved for later (saved-later-ui.js). Prefix: .cl-saved-, .cl-save-later ---- */
+
+/* The bookmark at the end of every card's footer, and on the Saved for later screen */
+.browse-card-footer > .cl-save-later { margin-left: auto; }
+.cl-save-later {
+    position: relative;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 15px;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+.cl-save-later::after { content: ''; position: absolute; inset: -6px; } /* a 44px target */
+.cl-save-later:hover { color: var(--text-primary); }
+.cl-save-later[aria-pressed="true"] { color: var(--accent); }
+.cl-save-later-preview[aria-pressed="true"] i { color: var(--accent); }
+
+/* The way in on a computer, beside the source picker (the phone's is in its search bar) */
+.cl-saved-entry { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.cl-saved-entry i { color: var(--accent); }
+html.cl-mobile .cl-saved-entry { display: none; }
+
+/* The screen: a phone sheet or the wide-screen side panel */
+.cl-saved-sheet { display: flex; flex-direction: column; }
+html.cl-mobile .mobile-sheet.cl-saved-sheet { height: 90vh; height: 90dvh; max-height: 90dvh; overflow: hidden; padding-bottom: 0; }
+.fs-panel.cl-saved-sheet { width: min(520px, 100vw); }
+.cl-saved-sheet:focus { outline: none; }
+.cl-saved-closing { pointer-events: none; }
+.cl-saved-header { display: flex; align-items: center; gap: 8px; padding: 12px 12px 8px 16px; }
+.cl-saved-title { flex: 1; font-size: var(--font-lg, 18px); font-weight: 700; }
+.cl-saved-close {
+    width: 44px;
+    height: 44px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 18px;
+    cursor: pointer;
+}
+.cl-saved-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 12px max(16px, var(--safe-bottom, 0px)); }
+.cl-saved-tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 8px; }
+.cl-saved-tab {
+    flex: none;
+    min-height: 36px;
+    padding: 0 14px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-pill, 999px);
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: var(--font-sm);
+    cursor: pointer;
+}
+.cl-saved-tab[aria-selected="true"] { border-color: var(--accent); background: rgba(var(--accent-rgb), 0.2); }
+.cl-saved-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 10px; }
+.cl-saved-sort-label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--font-sm); color: var(--text-secondary); }
+.cl-saved-sort {
+    min-height: 36px;
+    padding: 0 8px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font: inherit;
+}
+.cl-saved-owned {
+    min-height: 36px;
+    padding: 0 12px;
+    border: 1px dashed var(--glass-border);
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: var(--font-sm);
+    cursor: pointer;
+}
+.cl-saved-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.cl-saved-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-md, 10px);
+    background: var(--bg-secondary);
+}
+.cl-saved-open {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 0 0 10px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.cl-saved-img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; background: rgba(0, 0, 0, 0.2); }
+.cl-saved-name,
+.cl-saved-meta { padding: 0 40px 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cl-saved-name { margin-top: 6px; font-weight: 600; }
+.cl-saved-meta { font-size: var(--font-sm); color: var(--text-secondary); }
+.cl-saved-card > .cl-save-later { position: absolute; right: 4px; bottom: 6px; }
+.cl-saved-empty { padding: 32px 16px; text-align: center; color: var(--text-secondary); line-height: 1.5; }

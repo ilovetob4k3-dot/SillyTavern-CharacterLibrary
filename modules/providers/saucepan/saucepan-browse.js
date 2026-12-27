@@ -980,6 +980,7 @@ function updateSaucepanTagline(blurb, charName) {
 }
 
 function openPreviewModal(hit) {
+    saucepanBrowseView.offerSaveInPreview(hit);
     saucepanSelectedChar = hit;
 
     // Ensure modal DOM + listeners exist even when called from outside the
@@ -1884,11 +1885,11 @@ class SaucepanBrowseView extends BrowseView {
         });
     }
 
-    openFilterSheet() {
+    openFilterSheet(opts) {
         // who is signed in decides whether Creators shows; the sheet refreshes when the answer lands
         ensureSaucepanMe();
         _saucepanFandomsAsked = false;
-        super.openFilterSheet();
+        super.openFilterSheet(opts);
     }
 
     /** The result line's " · from “name”" follows the saved row. */
@@ -1922,6 +1923,14 @@ class SaucepanBrowseView extends BrowseView {
     // -- Mobile / registry contract --
 
     get previewModalId() { return 'saucepanCharModal'; }
+
+    get savedCardAttr() { return 'saucepanId'; }
+    savedPreviewFor(card) {
+        const key = card.dataset.saucepanId;
+        return key ? saucepanCharacters.find(c => String(getCharId(c)) === key) || null : null;
+    }
+    savedKeyOf(hit) { return hit ? String(getCharId(hit) ?? '') : null; }
+    savedInLibrary(hit) { return !!hit && isCharInLocalLibrary(hit); }
 
     closePreview() { closePreviewModal(); }
 

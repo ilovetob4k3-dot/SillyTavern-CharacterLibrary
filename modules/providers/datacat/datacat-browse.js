@@ -768,6 +768,7 @@ async function refreshTagCounts() {
 function renderTagsList(filter = '') {
     const container = document.getElementById('datacatTagsList');
     if (!container) return;
+    delete container.dataset.clTotal; // the phone's short list (library-mobile.js) reads it
 
     if (datacatTags.length === 0) {
         container.innerHTML = '<div class="browse-tags-empty">No tags available</div>';
@@ -801,11 +802,13 @@ function renderTagsList(filter = '') {
     const sortedGroups = [...datacatTagGroups].sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
 
     let html = '';
+    let groupedRows = 0;
     for (const group of sortedGroups) {
         const groupTags = datacatTags
             .filter(t => t.groupId === group.id && matchesFilter(t))
             .sort((a, b) => (b.count || 0) - (a.count || 0));
         if (groupTags.length === 0) continue;
+        groupedRows += groupTags.length;
         html += `<div class="dropdown-section-title">${escapeHtml(group.name)}</div>`;
         html += groupTags.map(buildRow).join('');
     }
@@ -830,6 +833,7 @@ function renderTagsList(filter = '') {
     if (ungrouped.length > 0) {
         html += '<div class="dropdown-section-title">All Tags</div>';
     }
+    container.dataset.clTotal = String(groupedRows + ungrouped.length);
     container.innerHTML = html;
 
     const CHUNK = 250;
@@ -2212,6 +2216,7 @@ let datacatDetailFetchPromise = null;
 let datacatLastCreatorNotes = '';
 
 function openPreviewModal(hit) {
+    datacatBrowseView.offerSaveInPreview(hit);
     datacatSelectedChar = hit;
 
     // Ensure modal DOM exists and event listeners are wired even when called
@@ -3635,6 +3640,14 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
     }
 
     get previewModalId() { return 'datacatCharModal'; }
+
+    get savedCardAttr() { return 'datacatId'; }
+    savedPreviewFor(card) {
+        const key = card.dataset.datacatId;
+        return key ? (datacatCharacters.find(c => String(getCharId(c)) === key) || datacatFollowingCharacters.find(c => String(getCharId(c)) === key)) || null : null;
+    }
+    savedKeyOf(hit) { return hit ? String(getCharId(hit) ?? '') : null; }
+    savedInLibrary(hit) { return !!hit && isCharInLocalLibrary(hit); }
 
     getSettingsConfig() {
         return {

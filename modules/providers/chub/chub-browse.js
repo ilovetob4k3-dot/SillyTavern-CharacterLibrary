@@ -1,6 +1,8 @@
 // ChubBrowseView - ChubAI browse/search UI for the Online tab
 
 import { BrowseView } from '../browse-view.js';
+import { normalizeChubState, chubParams, chubAiRatingApplies, chubPresetState } from './chub-filters.js';
+import { chubSheetSpec } from './chub-sheet.js';
 import CoreAPI from '../../core-api.js';
 import { IMG_PLACEHOLDER, formatNumber, BROWSE_PURIFY_CONFIG, skeletonLines, deferRender, deferCall, isMobileMode, finishBrowseImport, proxyEncode, readJsonClassified, renderBrowseError } from '../provider-utils.js';
 import {
@@ -57,26 +59,14 @@ let chubCurrentPage = 1;
 let chubHasMore = true;
 let chubIsLoading = false;
 let chubLoadToken = 0;
-let chubDiscoveryPreset = 'popular_week'; // Combined sort + time preset
+// The browse search's sort and time window (the filter sheet edits them; see chubStateNow)
+let chubSortKey = 'download_count';
+let chubDays = 7;
 let chubNsfwEnabled = false; // Default to SFW only
 let chubCurrentSearch = '';
 let chubSelectedChar = null;
 let chubToken = null; // URQL_TOKEN from chub.ai localStorage for Authorization Bearer
 
-// Discovery preset definitions (sort + time combinations)
-const CHUB_DISCOVERY_PRESETS = {
-    'trending':      { sort: 'trending', days: 0 }, // Chub's own trending signal (distinct from raw download_count)
-    'popular_week':  { sort: 'download_count', days: 7 },
-    'popular_month': { sort: 'download_count', days: 30 },
-    'popular_year':  { sort: 'download_count', days: 365 }, // Most downloaded within the last year
-    'popular_all':   { sort: 'download_count', days: 0 },
-    'rated_week':    { sort: 'star_count', days: 7 },
-    'rated_all':     { sort: 'star_count', days: 0 },
-    'newest':        { sort: 'id', days: 30 }, // Last 30 days of new chars (id = creation order)
-    'updated':       { sort: 'last_activity_at', days: 0 }, // Recently updated characters
-    'recent_hits':   { sort: 'default', days: 0, special_mode: 'newcomer' }, // Recent hits - new characters getting lots of activity
-    'random':        { sort: 'random', days: 0 }
-};
 
 // Additional ChubAI filters
 let chubFilterImages = false;
@@ -97,6 +87,15 @@ let chubSortAscending = false; // false = descending (default), true = ascending
 let chubMinTokens = 50; // Minimum tokens (API default)
 let chubMaxTokens = 100000; // Maximum tokens
 let chubMinAiRating = 0; // Minimum AI quality score 0-100 (chub's AI judge, not user stars; 0 = off)
+let chubNsfl = true;          // with NSFW, Chub's most extreme cards too
+let chubNsfwOnly = false;
+let chubLanguage = '';
+let chubAnyTag = false;       // the + tags: any one of them is enough (inclusive_or)
+let chubLoreEmbedded = false;
+let chubLoreLinked = false;
+let chubExpressions = false;
+let chubTagCatalogue = null;  // Chub's most used tags [{ name, title, count }], once fetched
+let chubTagsFound = [];       // Chub's tags for the text typed in the sheet's tag box
 let chubAiRatingSortWarned = false; // once-per-session toast for the trending/newcomer incompatibility
 
 // ChubAI View mode and author filter
@@ -298,6 +297,14 @@ class ChubBrowseView extends BrowseView {
 
     get previewModalId() { return 'chubCharModal'; }
 
+    get savedCardAttr() { return 'fullPath'; }
+    savedPreviewFor(card) {
+        const key = card.dataset.fullPath;
+        return key ? (chubCardLookup.get(key) || chubTimelineLookup.get(key) || chubCharacters.find(c => getChubFullPath(c) === key) || chubTimelineCharacters.find(c => getChubFullPath(c) === key)) || null : null;
+    }
+    savedKeyOf(hit) { return hit ? getChubFullPath(hit) : null; }
+    savedInLibrary(hit) { return !!hit && isCharInLocalLibrary(hit); }
+
     _getImageGridIds() {
         return chubViewMode === 'timeline'
             ? ['chubTimelineGrid']
@@ -310,12 +317,13 @@ class ChubBrowseView extends BrowseView {
 
     get mobileFilterIds() {
         return {
-            sort: 'chubDiscoveryPreset',
-            tags: 'chubTagsBtn',
-            filters: 'chubFiltersBtn',
-            nsfw: 'chubNsfwToggle',
+            // search, sort, filters and Browse / Following are on the filter sheet
+            sort: null,
+            tags: 'chubFiltersBtn',
+            filters: null,
+            nsfw: null,
             refresh: 'refreshChubBtn',
-            timelineSort: 'chubTimelineSortHeader',
+            timelineSort: null,
             modeBrowseSelector: '.chub-view-btn[data-chub-view="browse"]',
             modeFollowSelector: '.chub-view-btn[data-chub-view="timeline"]',
             modeBtnClass: 'chub-view-btn',
@@ -323,6 +331,55 @@ class ChubBrowseView extends BrowseView {
     }
 
     get hasModeToggle() { return true; }
+
+    // -- Filter sheet and saved searches contract --
+
+    get supportsFilterSheet() { return true; }
+
+    getSheetSpec() {
+        return chubSheetSpec(this, {
+            catalogue: () => chubTagCatalogue || (chubPopularTags.length ? chubPopularTags.map(name => ({ name, title: name, count: null })) : null),
+            found: () => chubTagsFound,
+            author: () => chubAuthorFilter || '',
+            signedIn: () => !!chubToken,
+            lookupTags: lookupChubTags,
+        });
+    }
+
+    openFilterSheet(opts) {
+        if (!chubTagsLoaded && !chubTagsLoading) fetchChubPopularTags();
+        super.openFilterSheet(opts);
+    }
+
+    getFilterState() {
+        return chubStateNow();
+    }
+
+    applyFilterState(raw, { run = false } = {}) {
+        const { state, dropped } = normalizeChubState(raw);
+        let s = state;
+        // favorites and Following both need the Chub token
+        if ((s.favorites || s.view === 'timeline') && !chubToken) {
+            showToast(`Your Chub token is needed for ${s.view === 'timeline' ? 'Following' : 'favorites'}. Add it here.`, 'warning');
+            openChubTokenModal();
+            s = { ...s, favorites: false, view: 'browse' };
+        }
+        applyChubState(s);
+        if (s.content !== 'sfw' !== (getSetting('chubNsfw') === true)) setSetting('chubNsfw', s.content !== 'sfw');
+        if (s.view !== chubViewMode) {
+            syncChubSearchBox();
+            switchChubViewMode(s.view); // loads the view it shows
+            _returnToTimeline = false;
+            this.refreshSheetTop();
+        } else if (run) {
+            runChubSearch();
+        } else {
+            syncChubSearchBox();
+        }
+        return dropped;
+    }
+
+    getFeatureKeys() { return ['content', 'nsfl', 'hideOwned', 'hidePossible']; }
 
     getSettingsConfig() {
         return {
@@ -398,111 +455,11 @@ class ChubBrowseView extends BrowseView {
                 </button>
             </div>
 
-            <!-- Sort dropdown container -->
-            <div class="browse-sort-container">
-                <!-- Discovery Preset (Browse mode) -->
-                <select id="chubDiscoveryPreset" class="glass-select" title="Discovery mode">
-                    <optgroup label="Popular">
-                        <option value="trending">🚀 Trending</option>
-                        <option value="popular_week" selected>🔥 Hot This Week</option>
-                        <option value="popular_month">📈 Hot This Month</option>
-                        <option value="popular_year">📅 Popular This Year</option>
-                        <option value="popular_all">👑 Most Downloaded</option>
-                    </optgroup>
-                    <optgroup label="Quality">
-                        <option value="rated_week">⭐ Top Rated (Week)</option>
-                        <option value="rated_all">⭐ Top Rated (All Time)</option>
-                    </optgroup>
-                    <optgroup label="Discovery">
-                        <option value="newest">🆕 Newest</option>
-                        <option value="updated">🔄 Recently Updated</option>
-                        <option value="recent_hits">🌟 Recent Hits</option>
-                        <option value="random">🎲 Random</option>
-                    </optgroup>
-                </select>
-
-                <!-- Timeline Sort (Following mode) -->
-                <select id="chubTimelineSortHeader" class="glass-select browse-filter-hidden" title="Sort timeline">
-                    <option value="newest">🆕 Newest Created</option>
-                    <option value="updated">🔄 Recently Updated</option>
-                    <option value="oldest">🕐 Oldest First</option>
-                    <option value="name_asc">📝 Name A-Z</option>
-                    <option value="name_desc">📝 Name Z-A</option>
-                    <option value="downloads">📥 Most Downloads</option>
-                    <option value="favorites">❤️ Most Favorites</option>
-                    <option value="rating">⭐ Top Rated</option>
-                </select>
-            </div>
-
-            <!-- Tags & Advanced Filters -->
-            <div class="browse-tags-dropdown-container" style="position: relative;">
-                <button id="chubTagsBtn" class="glass-btn" title="Tag filters and advanced options">
-                    <i class="fa-solid fa-tags"></i> <span id="chubTagsBtnLabel">Tags</span>
+            <div class="browse-more-filters">
+                <button id="chubFiltersBtn" class="glass-btn" title="Search, sort and filters">
+                    <i class="fa-solid fa-sliders"></i> <span>Filters</span>
                 </button>
-                <div id="chubTagsDropdown" class="dropdown-menu browse-tags-dropdown hidden">
-                    <div class="browse-tags-search-row">
-                        <input type="search" id="chubTagsSearchInput" placeholder="Search tags..." autocomplete="one-time-code">
-                        <button id="chubTagsClearBtn" class="glass-btn icon-only" title="Clear all tag filters">
-                            <i class="fa-solid fa-rotate-left"></i>
-                        </button>
-                    </div>
-                    <div class="browse-tags-list" id="chubTagsList">
-                        <div class="browse-tags-loading"><i class="fa-solid fa-spinner fa-spin"></i> Loading tags...</div>
-                    </div>
-                    <hr id="chubAdvancedDivider" style="margin: 10px 0; border-color: var(--glass-border);">
-                    <div id="chubAdvancedOptions">
-                    <div class="dropdown-section-title"><i class="fa-solid fa-gear"></i> Advanced Options</div>
-                    <div class="browse-advanced-option">
-                        <label><i class="fa-solid fa-arrow-down-wide-short"></i> Sort Direction</label>
-                        <select id="chubSortDirection" class="glass-select-small">
-                            <option value="desc" selected data-icon="fa-solid fa-arrow-down-wide-short">Descending</option>
-                            <option value="asc" data-icon="fa-solid fa-arrow-up-short-wide">Ascending</option>
-                        </select>
-                    </div>
-                    <div class="browse-advanced-option">
-                        <label><i class="fa-solid fa-text-width"></i> Min Tokens</label>
-                        <input type="number" id="chubMinTokens" class="glass-input-small" value="50" min="0" max="100000" step="100">
-                    </div>
-                    <div class="browse-advanced-option">
-                        <label><i class="fa-solid fa-text-width"></i> Max Tokens</label>
-                        <input type="number" id="chubMaxTokens" class="glass-input-small" value="100000" min="0" max="500000" step="1000">
-                    </div>
-                    <div class="browse-advanced-option" title="ChubAI's automated quality score from 0 to 100, not the user star rating. 0 disables the filter. ChubAI scores cards roughly two weeks after upload, so newer cards are always excluded while this is set, and the Trending, Hot This Week, Top Rated (Week), and Recent Hits sorts don't support it at all.">
-                        <label><i class="fa-solid fa-ranking-star"></i> Min AI Score</label>
-                        <input type="number" id="chubMinAiRating" class="glass-input-small" value="0" min="0" max="100" step="5">
-                    </div>
-                    </div>
-                </div>
             </div>
-
-            <!-- Feature Filters -->
-            <div class="browse-more-filters" style="position: relative;">
-                <button id="chubFiltersBtn" class="glass-btn" title="Filter by character features">
-                    <i class="fa-solid fa-sliders"></i> <span>Features</span>
-                </button>
-                <div id="chubFiltersDropdown" class="dropdown-menu browse-features-dropdown hidden" style="width: 240px;">
-                    <div class="dropdown-section-title">Character must have:</div>
-                    <label class="filter-checkbox"><input type="checkbox" id="chubFilterImages"> <i class="fa-solid fa-images"></i> Image Gallery</label>
-                    <label class="filter-checkbox"><input type="checkbox" id="chubFilterLore"> <i class="fa-solid fa-book"></i> Lorebook</label>
-                    <label class="filter-checkbox"><input type="checkbox" id="chubFilterGreetings"> <i class="fa-solid fa-comments"></i> Alt Greetings</label>
-                    <label class="filter-checkbox"><input type="checkbox" id="chubFilterCustomPrompt"> <i class="fa-solid fa-terminal"></i> Custom System Prompt</label>
-                    <label class="filter-checkbox"><input type="checkbox" id="chubFilterExampleDialogues"> <i class="fa-solid fa-comment-dots"></i> Example Dialogues</label>
-                    <hr style="margin: 8px 0; border-color: var(--glass-border);">
-                    <label class="filter-checkbox"><input type="checkbox" id="chubExcludeForks"> <i class="fa-solid fa-code-branch"></i> Exclude Forks</label>
-                    <hr style="margin: 8px 0; border-color: var(--glass-border);">
-                    <div class="dropdown-section-title">Personal <span style="font-size: 0.8em; opacity: 0.6;">(requires login)</span>:</div>
-                    <label class="filter-checkbox"><input type="checkbox" id="chubFilterFavorites"> <i class="fa-solid fa-heart" style="color: #e74c3c;"></i> My Favorites</label>
-                    <hr style="margin: 8px 0; border-color: var(--glass-border);">
-                    <div class="dropdown-section-title">Library:</div>
-                    <label class="filter-checkbox"><input type="checkbox" id="chubFilterHideOwned"> <i class="fa-solid fa-check"></i> Hide Owned Characters</label>
-                    <label class="filter-checkbox"><input type="checkbox" id="chubFilterHidePossible"> <i class="fa-solid fa-check" style="color: #f0a500;"></i> Hide Possible Matches</label>
-                </div>
-            </div>
-
-            <!-- Content Toggles -->
-            <button id="chubNsfwToggle" class="glass-btn nsfw-toggle" title="Toggle NSFW content">
-                <i class="fa-solid fa-shield-halved"></i> <span>SFW Only</span>
-            </button>
 
             <!-- Refresh -->
             <button id="refreshChubBtn" class="glass-btn icon-only" title="Refresh">
@@ -515,6 +472,7 @@ class ChubBrowseView extends BrowseView {
 
     renderView() {
         return `
+            ${this.renderSheetTopArea()}
             <!-- Browse Section -->
             <div id="chubBrowseSection" class="browse-section">
                 <div class="browse-search-bar">
@@ -806,10 +764,6 @@ class ChubBrowseView extends BrowseView {
     init() {
         super.init();
         initChubView();
-        this._registerDropdownDismiss([
-            { dropdownId: 'chubFiltersDropdown', buttonId: 'chubFiltersBtn' },
-            { dropdownId: 'chubTagsDropdown', buttonId: 'chubTagsBtn' },
-        ]);
     }
 
     getSearchModes() { return ['character', 'creator']; }
@@ -827,38 +781,21 @@ class ChubBrowseView extends BrowseView {
             const timelineSection = document.getElementById('chubTimelineSection');
             browseSection?.classList.add('hidden');
             timelineSection?.classList.remove('hidden');
-            const dp = document.getElementById('chubDiscoveryPreset');
-            const ts = document.getElementById('chubTimelineSortHeader');
-            const dpTarget = dp?._customSelect?.container || dp;
-            const tsTarget = ts?._customSelect?.container || ts;
-            if (dpTarget) dpTarget.classList.add('browse-filter-hidden');
-            if (tsTarget) tsTarget.classList.remove('browse-filter-hidden');
-            const tagsContainer = document.querySelector('.browse-tags-dropdown-container');
-            if (tagsContainer) tagsContainer.classList.add('browse-filter-hidden');
             updateChubFeatureFilterAvailability();
         }
         if (defaults.sort) {
             if (chubViewMode === 'browse') {
-                chubDiscoveryPreset = defaults.sort;
-                const el = document.getElementById('chubDiscoveryPreset');
-                if (el) el.value = defaults.sort;
+                const preset = chubPresetState(defaults.sort); // the settings' sorts are CL's old presets
+                if (preset) {
+                    chubSortKey = preset.sort;
+                    chubDays = preset.days;
+                }
             } else {
                 chubTimelineSort = defaults.sort;
-                const el = document.getElementById('chubTimelineSortHeader');
-                if (el) el.value = defaults.sort;
             }
         }
-        if (defaults.hideOwned) {
-            chubFilterHideOwned = true;
-            const el = document.getElementById('chubFilterHideOwned');
-            if (el) el.checked = true;
-        }
-        if (defaults.hidePossible) {
-            chubFilterHidePossible = true;
-            const el = document.getElementById('chubFilterHidePossible');
-            if (el) el.checked = true;
-        }
-        if (defaults.hideOwned || defaults.hidePossible) updateChubFiltersButtonState();
+        if (defaults.hideOwned) chubFilterHideOwned = true;
+        if (defaults.hidePossible) chubFilterHidePossible = true;
     }
 
     activate(container, options = {}) {
@@ -930,10 +867,6 @@ class ChubBrowseView extends BrowseView {
         }
     }
 
-    closeDropdowns() {
-        document.getElementById('chubTagsDropdown')?.classList.add('hidden');
-        document.getElementById('chubFiltersDropdown')?.classList.add('hidden');
-    }
 }
 
 // ========================================
@@ -942,29 +875,129 @@ class ChubBrowseView extends BrowseView {
 
 
 
+/** The search in force as one state (chub-filters.js), from the variables the browse and Following views read. */
+function chubStateNow() {
+    const tags = [];
+    const notTags = [];
+    for (const [tag, state] of chubTagFilters) (state === 'include' ? tags : notTags).push(tag);
+    return normalizeChubState({
+        view: chubViewMode === 'timeline' ? 'timeline' : 'browse',
+        timelineSort: chubTimelineSort,
+        q: chubCurrentSearch,
+        sort: chubSortKey,
+        asc: chubSortAscending,
+        days: chubDays,
+        tags,
+        notTags,
+        anyTag: chubAnyTag,
+        content: !chubNsfwEnabled ? 'sfw' : chubNsfwOnly ? 'nsfwOnly' : 'nsfw',
+        nsfl: chubNsfl,
+        language: chubLanguage,
+        minTokens: chubMinTokens,
+        maxTokens: chubMaxTokens >= 100000 ? null : chubMaxTokens,
+        minAiRating: chubMinAiRating || null,
+        images: chubFilterImages,
+        lore: chubFilterLore,
+        loreEmbedded: chubLoreEmbedded,
+        loreLinked: chubLoreLinked,
+        greetings: chubFilterGreetings,
+        examples: chubFilterExampleDialogues,
+        customPrompt: chubFilterCustomPrompt,
+        expressions: chubExpressions,
+        forks: !chubExcludeForks,
+        favorites: chubFilterFavorites,
+        hideOwned: chubFilterHideOwned,
+        hidePossible: chubFilterHidePossible,
+    }).state;
+}
+
+/** Sets the variables from a normalized state (the view switch is the browse view's to make). */
+function applyChubState(s) {
+    chubTimelineSort = s.timelineSort;
+    chubCurrentSearch = s.q.trim();
+    chubSortKey = s.sort;
+    chubSortAscending = s.asc;
+    chubDays = s.days;
+    chubTagFilters = new Map([...s.tags.map(t => [t, 'include']), ...s.notTags.map(t => [t, 'exclude'])]);
+    chubAnyTag = s.anyTag;
+    chubNsfwEnabled = s.content !== 'sfw';
+    chubNsfwOnly = s.content === 'nsfwOnly';
+    chubNsfl = s.nsfl;
+    chubLanguage = s.language;
+    chubMinTokens = s.minTokens ?? 0;
+    chubMaxTokens = s.maxTokens ?? 100000;
+    chubMinAiRating = s.minAiRating || 0;
+    chubFilterImages = s.images;
+    chubFilterLore = s.lore;
+    chubLoreEmbedded = s.loreEmbedded;
+    chubLoreLinked = s.loreLinked;
+    chubFilterGreetings = s.greetings;
+    chubFilterExampleDialogues = s.examples;
+    chubFilterCustomPrompt = s.customPrompt;
+    chubExpressions = s.expressions;
+    chubExcludeForks = !s.forks;
+    chubFilterFavorites = s.favorites;
+    chubFilterHideOwned = s.hideOwned;
+    chubFilterHidePossible = s.hidePossible;
+}
+
+/** Runs the search in force: Browse asks Chub again, Following sorts and filters the feed it has. */
+async function runChubSearch() {
+    syncChubSearchBox();
+    chubBrowseView.refreshSheetTop();
+    if (chubViewMode === 'timeline') {
+        if (chubFilterFavorites) await fetchChubUserFavoriteIds();
+        renderChubTimeline();
+        return;
+    }
+    chubCharacters = [];
+    chubCurrentPage = 1;
+    loadChubCharacters();
+}
+
+function syncChubSearchBox() {
+    const input = document.getElementById('chubSearchInput');
+    if (input && document.activeElement !== input) input.value = chubCurrentSearch;
+    document.getElementById('chubClearSearchBtn')?.classList.toggle('hidden', !chubCurrentSearch);
+}
+
+/** The line over the grid: how many cards Chub counted (it stops at 100,000). */
+function setChubResultLine(total) {
+    const el = view?.provider && document.getElementById(`${view.provider.id}ResultLine`);
+    if (!el) return;
+    const n = Number(total);
+    el.textContent = total == null || !Number.isFinite(n) ? '' : n >= 100000 ? '100,000+ cards' : `${n.toLocaleString('en-US')} card${n === 1 ? '' : 's'}`;
+}
+
+/** Chub's tags for text typed in the sheet's tag box: all of its tags, not only the most used. */
+const lookupChubTags = debounce(async (typed) => {
+    const want = String(typed ?? '').trim().replace(/^-/, '').trim();
+    if (want.length < 2) { chubTagsFound = []; view?.refreshFilterSheet(); return; }
+    for (const base of [CHUB_API_BASE, 'https://gateway.chub.ai']) {
+        try {
+            const res = await fetch(`${base}/tags?search=${encodeURIComponent(want)}&first=40`, { headers: getChubHeaders(true) });
+            if (!res.ok) continue;
+            chubTagsFound = chubTagList(await res.json());
+            view?.refreshFilterSheet();
+            return;
+        } catch { /* the next host */ }
+    }
+}, 350);
+
+const chubTagList = (data) => (data?.tags || [])
+    .map(t => ({ name: String(t.name || '').toLowerCase(), title: t.title || t.name, count: t.non_private_projects_count ?? null }))
+    .filter(t => t.name);
+
 function initChubView() {
     chubNsfwEnabled = getSetting('chubNsfw') === true;
 
-    // Sync dropdown values with JS state (browser may cache old form values)
-    const discoveryPresetEl = document.getElementById('chubDiscoveryPreset');
-    const timelineSortEl = document.getElementById('chubTimelineSortHeader');
+    // The author page's sort select (the rest is on the filter sheet)
     const authorSortEl = document.getElementById('chubAuthorSortSelect');
-    const sortDirectionEl = document.getElementById('chubSortDirection');
-    
-    if (discoveryPresetEl) discoveryPresetEl.value = chubDiscoveryPreset;
-    if (timelineSortEl) timelineSortEl.value = chubTimelineSort;
-    if (authorSortEl) authorSortEl.value = chubAuthorSort;
-    
-    for (const el of [discoveryPresetEl, timelineSortEl, authorSortEl, sortDirectionEl]) {
-        if (!el) continue;
-        const wasHidden = el.classList.contains('browse-filter-hidden');
-        CoreAPI.initCustomSelect?.(el);
-        // Transfer visibility class to the custom-select container
-        if (wasHidden && el._customSelect?.container) {
-            el._customSelect.container.classList.add('browse-filter-hidden');
-        }
+    if (authorSortEl) {
+        authorSortEl.value = chubAuthorSort;
+        CoreAPI.initCustomSelect?.(authorSortEl);
     }
-    
+
     // Also sync NSFW toggle state
     updateNsfwToggleState();
 
@@ -1077,95 +1110,8 @@ function initChubView() {
     
     on('chubCreatorSearchBtn', 'click', () => performChubCreatorSearch());
     
-    // Discovery preset select (combined sort + time)
-    on('chubDiscoveryPreset', 'change', (e) => {
-        chubDiscoveryPreset = e.target.value;
-        chubCharacters = [];
-        chubCurrentPage = 1;
-        loadChubCharacters();
-    });
-    
-    // More filters dropdown toggle
-    on('chubFiltersBtn', 'click', (e) => {
-        e.stopPropagation();
-        CoreAPI.closeAllTopbarDropdowns();
-        document.getElementById('chubTagsDropdown')?.classList.add('hidden');
-        document.getElementById('chubFiltersDropdown')?.classList.toggle('hidden');
-    });
-    
-    // Filter checkboxes - with getter for syncing
-    const filterCheckboxes = [
-        { id: 'chubFilterImages', setter: (v) => chubFilterImages = v, getter: () => chubFilterImages },
-        { id: 'chubFilterLore', setter: (v) => chubFilterLore = v, getter: () => chubFilterLore },
-        { id: 'chubFilterGreetings', setter: (v) => chubFilterGreetings = v, getter: () => chubFilterGreetings },
-        { id: 'chubFilterCustomPrompt', setter: (v) => chubFilterCustomPrompt = v, getter: () => chubFilterCustomPrompt },
-        { id: 'chubFilterExampleDialogues', setter: (v) => chubFilterExampleDialogues = v, getter: () => chubFilterExampleDialogues },
-        { id: 'chubExcludeForks', setter: (v) => chubExcludeForks = v, getter: () => chubExcludeForks },
-        { id: 'chubFilterFavorites', setter: (v) => chubFilterFavorites = v, getter: () => chubFilterFavorites },
-        { id: 'chubFilterHideOwned', setter: (v) => chubFilterHideOwned = v, getter: () => chubFilterHideOwned },
-        { id: 'chubFilterHidePossible', setter: (v) => chubFilterHidePossible = v, getter: () => chubFilterHidePossible }
-    ];
-    
-    // Sync checkbox states with JS variables (browser may cache old form values)
-    filterCheckboxes.forEach(({ id, getter }) => {
-        const checkbox = document.getElementById(id);
-        if (checkbox) checkbox.checked = getter();
-    });
-    updateChubFeatureFilterAvailability();
-    
-    filterCheckboxes.forEach(({ id, setter }) => {
-        document.getElementById(id)?.addEventListener('change', async (e) => {
-            // Special handling for favorites - requires token
-            if (id === 'chubFilterFavorites' && e.target.checked && !chubToken) {
-                e.target.checked = false;
-                showToast('URQL token required for favorites. Click the key icon to add your ChubAI token.', 'warning');
-                show('chubLoginModal');
-                return;
-            }
-            setter(e.target.checked);
-            debugLog(`Filter ${id} set to:`, e.target.checked);
-            updateChubFiltersButtonState();
-            
-            // For timeline mode with favorites filter, fetch favorite IDs first
-            if (chubViewMode === 'timeline') {
-                if (id === 'chubFilterFavorites' && e.target.checked) {
-                    await fetchChubUserFavoriteIds();
-                }
-                renderChubTimeline();
-            } else {
-                // For browse mode, always reload from API when changing filters
-                // This ensures we get fresh data and don't mix old results
-                chubCharacters = [];
-                chubCurrentPage = 1;
-                loadChubCharacters();
-            }
-        });
-    });
-    
-    // === Tags Dropdown Handlers ===
-    initChubTagsDropdown();
-    
-    // NSFW toggle - single button toggle
-    on('chubNsfwToggle', 'click', () => {
-        chubNsfwEnabled = !chubNsfwEnabled;
-        setSetting('chubNsfw', chubNsfwEnabled);
-        updateNsfwToggleState();
-        
-        // Refresh the appropriate view based on current mode
-        if (chubViewMode === 'timeline') {
-            chubTimelineCharacters = [];
-            chubTimelinePage = 1;
-            chubTimelineCursor = null;
-            chubTimelineAuthorPage = 1;
-            chubTimelineAuthorHasMore = false;
-            loadChubTimeline(true);
-        } else {
-            chubCharacters = [];
-            chubCurrentPage = 1;
-            loadChubCharacters();
-        }
-    });
-    
+    on('chubFiltersBtn', 'click', () => chubBrowseView.openFilterSheet());
+
     // Refresh button - works for both Browse and Timeline modes
     on('refreshChubBtn', 'click', () => {
         if (chubViewMode === 'timeline') {
@@ -1189,12 +1135,6 @@ function initChubView() {
         loadChubCharacters();
     });
     
-    // Timeline sort dropdown (header only)
-    on('chubTimelineSortHeader', 'change', (e) => {
-        chubTimelineSort = e.target.value;
-        debugLog('[ChubTimeline] Sort changed to:', chubTimelineSort);
-        renderChubTimeline();
-    });
     
     // Author sort dropdown
     on('chubAuthorSortSelect', 'change', (e) => {
@@ -1372,8 +1312,6 @@ function clearChubToken() {
 
     if (chubFilterFavorites) {
         chubFilterFavorites = false;
-        const favCheckbox = document.getElementById('chubFilterFavorites');
-        if (favCheckbox) favCheckbox.checked = false;
         updateChubFiltersButtonState();
     }
 
@@ -1420,92 +1358,28 @@ export function openChubTokenModal() {
     }
 }
 
-/**
- * Fetch popular tags from ChubAI API by aggregating tags from top characters
- * Uses multiple requests to get a diverse set of tags from different character rankings
- */
+/** Chub's most used tags with counts (its /tags), for the sheet's tag chips; asked once. */
 async function fetchChubPopularTags() {
     if (chubTagsLoading || chubTagsLoaded) return;
-    
     chubTagsLoading = true;
-    
     try {
-        const headers = getChubHeaders(true);
-        const PAGES_PER_SORT = 2;
-        
-        // Fetch all sort orders in parallel; pages within each are sequential
-        const sortOrders = ['download_count', 'id', 'rating', 'default'];
-        const results = await Promise.all(sortOrders.map(async (sortOrder) => {
-            const chars = [];
-            for (let page = 1; page <= PAGES_PER_SORT; page++) {
-                try {
-                    const params = new URLSearchParams({
-                        search: '',
-                        first: '200',
-                        page: page.toString(),
-                        sort: sortOrder,
-                        nsfw: 'true',
-                        nsfl: 'true',
-                        include_forks: 'false',
-                        min_tokens: '50'
-                    });
-                    
-                    const response = await fetch(`${CHUB_API_BASE}/search?${params.toString()}`, {
-                        method: 'GET',
-                        headers
-                    });
-                    
-                    if (!response.ok) break;
-                    
-                    const data = await response.json();
-                    const characters = extractNodes(data);
-                    if (characters.length === 0) break;
-                    chars.push(...characters);
-                } catch (err) {
-                    console.warn(`[ChubTags] Failed to fetch sort=${sortOrder} page=${page}:`, err);
+        for (const base of [CHUB_API_BASE, 'https://gateway.chub.ai']) {
+            try {
+                const res = await fetch(`${base}/tags`, { headers: getChubHeaders(true) });
+                if (!res.ok) continue;
+                const tags = chubTagList(await res.json());
+                if (tags.length) {
+                    chubTagCatalogue = tags;
+                    chubTagsLoaded = true;
                     break;
                 }
-            }
-            return chars;
-        }));
-        
-        const tagCounts = new Map();
-        let totalChars = 0;
-        for (const chars of results) {
-            totalChars += chars.length;
-            for (const char of chars) {
-                for (const tag of (char.topics || [])) {
-                    const normalized = tag.toLowerCase().trim();
-                    if (normalized && normalized.length > 1 && normalized.length < 40) {
-                        tagCounts.set(normalized, (tagCounts.get(normalized) || 0) + 1);
-                    }
-                }
-            }
+            } catch { /* the next host */ }
         }
-        
-        const sortedTags = [...tagCounts.entries()]
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 1000)
-            .map(([tag]) => tag);
-        
-        if (sortedTags.length > 0) {
-            chubPopularTags = sortedTags;
-            chubTagsLoaded = true;
-        }
-        
-        debugLog(`[ChubTags] Loaded ${chubPopularTags.length} unique tags from ${totalChars} characters`);
-        
-    } catch (error) {
-        console.error('[ChubTags] Error fetching popular tags:', error);
+        // neither answered: the tags of the cards on screen stand in (extractChubTagsFromResults)
+        if (!chubTagsLoaded) debugLog('[ChubTags] Chub sent no tag list; using the tags of loaded cards');
     } finally {
         chubTagsLoading = false;
-        
-        // If the tags dropdown is already open, refresh it live
-        const dropdown = document.getElementById('chubTagsDropdown');
-        if (dropdown && !dropdown.classList.contains('hidden')) {
-            const searchInput = document.getElementById('chubTagsSearchInput');
-            renderChubTagsDropdownList(searchInput?.value || '');
-        }
+        view?.refreshFilterSheet?.();
     }
 }
 
@@ -1545,353 +1419,18 @@ function extractChubTagsFromResults(characters) {
     }
 }
 
+/** The chips and the sheet follow the filters (the Filters button carries no count). */
 function updateChubFiltersButtonState() {
-    const btn = document.getElementById('chubFiltersBtn');
-    if (!btn) return;
-    
-    // Browse-only toggles don't count in the Following tab, where they can't filter anything
-    const browseOnly = chubViewMode === 'timeline' ? []
-        : [chubFilterCustomPrompt, chubFilterExampleDialogues, chubExcludeForks];
-    const count = [chubFilterImages, chubFilterLore, chubFilterGreetings,
-                   ...browseOnly,
-                   chubFilterFavorites, chubFilterHideOwned, chubFilterHidePossible].filter(Boolean).length;
-
-    btn.classList.toggle('has-filters', count > 0);
-
-    if (count > 0) {
-        btn.innerHTML = `<i class="fa-solid fa-sliders"></i> Features (${count})`;
-    } else {
-        btn.innerHTML = `<i class="fa-solid fa-sliders"></i> Features`;
-    }
+    view?.refreshSheetTop?.();
 }
 
+/** The sheet offers Following only what it can filter (chub-sheet.js). */
 function updateChubFeatureFilterAvailability() {
-    const inTimeline = chubViewMode === 'timeline';
-    for (const id of CHUB_BROWSE_ONLY_FILTER_IDS) {
-        const input = document.getElementById(id);
-        if (!input) continue;
-        input.disabled = inTimeline;
-        const row = input.closest('label.filter-checkbox');
-        if (!row) continue;
-        row.classList.toggle('browse-option-disabled', inTimeline);
-        if (inTimeline) row.title = 'Not available in the Following tab';
-        else row.removeAttribute('title');
-    }
     updateChubFiltersButtonState();
 }
 
 function updateNsfwToggleState() {
-    const btn = document.getElementById('chubNsfwToggle');
-    if (!btn) return;
-    
-    if (chubNsfwEnabled) {
-        btn.classList.add('active');
-        btn.innerHTML = '<i class="fa-solid fa-fire"></i> <span>NSFW On</span>';
-        btn.title = 'NSFW content enabled - click to show SFW only';
-    } else {
-        btn.classList.remove('active');
-        btn.innerHTML = '<i class="fa-solid fa-shield-halved"></i> <span>SFW Only</span>';
-        btn.title = 'Showing SFW only - click to include NSFW';
-    }
-}
-
-// ============================================================================
-// CHUBAI TAGS DROPDOWN (Tri-state tag filters + advanced options)
-// ============================================================================
-
-/**
- * Add a custom tag as an include filter (typed by the user, not from the pre-fetched list)
- */
-function addCustomChubTagFilter(tagText) {
-    const normalized = tagText.toLowerCase().trim();
-    if (!normalized || normalized.length < 2) return;
-
-    if (!chubPopularTags.includes(normalized)) {
-        chubPopularTags.unshift(normalized);
-    }
-    chubTagFilters.set(normalized, 'include');
-
-    const searchInput = document.getElementById('chubTagsSearchInput');
-    if (searchInput) searchInput.value = '';
-    renderChubTagsDropdownList();
-    updateChubTagsButtonState();
-    triggerChubReloadDebounced();
-}
-
-/**
- * Initialize the Tags dropdown with event handlers
- */
-function initChubTagsDropdown() {
-    const btn = document.getElementById('chubTagsBtn');
-    const dropdown = document.getElementById('chubTagsDropdown');
-    const searchInput = document.getElementById('chubTagsSearchInput');
-    const clearBtn = document.getElementById('chubTagsClearBtn');
-    
-    if (!btn || !dropdown) return;
-    
-    btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        CoreAPI.closeAllTopbarDropdowns();
-        const wasHidden = dropdown.classList.contains('hidden');
-        document.getElementById('chubFiltersDropdown')?.classList.add('hidden');
-        dropdown.classList.toggle('hidden');
-        
-        // Populate tags when opening
-        if (wasHidden) {
-            renderChubTagsDropdownList();
-            // Skip auto-focus on mobile - it spawns the virtual keyboard
-            if (!isMobileMode()) {
-                searchInput?.focus();
-            }
-        }
-    });
-    
-    // Prevent dropdown from closing when clicking inside
-    dropdown.addEventListener('click', (e) => {
-        e.stopPropagation();
-    });
-    
-    // Tag search filtering
-    searchInput?.addEventListener('input', debounce(() => {
-        renderChubTagsDropdownList(searchInput.value);
-    }, 150));
-
-    // Enter key adds typed tag directly as a filter
-    searchInput?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            const value = searchInput.value.trim();
-            if (value) addCustomChubTagFilter(value);
-        }
-    });
-    
-    clearBtn?.addEventListener('click', () => {
-        chubTagFilters.clear();
-        // Also clear the search input
-        if (searchInput) searchInput.value = '';
-        renderChubTagsDropdownList('');
-        updateChubTagsButtonState();
-        triggerChubReload();
-    });
-    
-    // Advanced options handlers
-    const sortDir = document.getElementById('chubSortDirection');
-    const minTokens = document.getElementById('chubMinTokens');
-    const maxTokens = document.getElementById('chubMaxTokens');
-    
-    sortDir?.addEventListener('change', (e) => {
-        chubSortAscending = e.target.value === 'asc';
-        triggerChubReload();
-    });
-    
-    minTokens?.addEventListener('change', (e) => {
-        chubMinTokens = parseInt(e.target.value) || 50;
-        triggerChubReload();
-    });
-    
-    maxTokens?.addEventListener('change', (e) => {
-        chubMaxTokens = parseInt(e.target.value) || 100000;
-        triggerChubReload();
-    });
-
-    document.getElementById('chubMinAiRating')?.addEventListener('change', (e) => {
-        chubMinAiRating = parseInt(e.target.value) || 0;
-        triggerChubReload();
-    });
-}
-
-/**
- * Trigger a reload of ChubAI characters
- */
-function triggerChubReload() {
-    if (chubViewMode === 'timeline') {
-        renderChubTimeline();
-    } else {
-        chubCharacters = [];
-        chubCurrentPage = 1;
-        loadChubCharacters();
-    }
-}
-
-// Debounce timeout for tag filter changes
-let chubTagFilterDebounceTimeout = null;
-
-/**
- * Debounced version of triggerChubReload for tag filtering
- * Waits 500ms after the last change before reloading
- */
-function triggerChubReloadDebounced() {
-    if (chubTagFilterDebounceTimeout) {
-        clearTimeout(chubTagFilterDebounceTimeout);
-    }
-    chubTagFilterDebounceTimeout = setTimeout(() => {
-        chubTagFilterDebounceTimeout = null;
-        triggerChubReload();
-    }, 500);
-}
-
-/**
- * Render the tag list in the dropdown with tri-state buttons
- */
-function renderChubTagsDropdownList(filter = '') {
-    const container = document.getElementById('chubTagsList');
-    if (!container) return;
-    
-    if (chubTagsLoading) {
-        container.innerHTML = '<div class="browse-tags-loading"><i class="fa-solid fa-spinner fa-spin"></i> Loading tags...</div>';
-        return;
-    }
-    
-    // Try to load tags if not available
-    if (chubPopularTags.length === 0) {
-        if (!chubTagsLoaded) {
-            fetchChubPopularTags().then(() => renderChubTagsDropdownList(filter));
-        } else {
-            container.innerHTML = '<div class="browse-tags-empty">No tags available</div>';
-        }
-        return;
-    }
-    
-    // Filter tags
-    const filterLower = filter.toLowerCase();
-    const filteredTags = filter
-        ? chubPopularTags.filter(tag => tag.toLowerCase().includes(filterLower))
-        : chubPopularTags;
-
-    const hasExactMatch = filter && filteredTags.some(t => t.toLowerCase() === filterLower);
-    const showCustomAdd = filter && filterLower.length >= 2 && !hasExactMatch;
-    
-    if (filteredTags.length === 0 && !showCustomAdd) {
-        container.innerHTML = '<div class="browse-tags-empty">No matching tags</div>';
-        return;
-    }
-    
-    // Sort: active filters first, then alphabetically
-    const sortedTags = [...filteredTags].sort((a, b) => {
-        const aState = chubTagFilters.get(a);
-        const bState = chubTagFilters.get(b);
-        // Active filters (include/exclude) come first
-        if (aState && !bState) return -1;
-        if (!aState && bState) return 1;
-        // Then sort alphabetically
-        return a.localeCompare(b);
-    });
-    
-    // "Add as filter" row when typed text isn't in the list
-    const customAddHtml = showCustomAdd ? `
-        <div class="browse-tag-filter-item browse-tag-custom-add" data-custom-tag="${escapeHtml(filterLower)}">
-            <button class="browse-tag-state-btn state-include"><i class="fa-solid fa-plus"></i></button>
-            <span class="tag-label">Add <strong>${escapeHtml(filterLower)}</strong> as filter</span>
-        </div>
-    ` : '';
-
-    container.innerHTML = customAddHtml + sortedTags.map(tag => {
-        const state = chubTagFilters.get(tag) || 'neutral';
-        const stateClass = `state-${state}`;
-        const stateIcon = state === 'include' ? '<i class="fa-solid fa-check"></i>' 
-                        : state === 'exclude' ? '<i class="fa-solid fa-minus"></i>' 
-                        : '';
-        const stateTitle = state === 'include' ? 'Included - click to exclude'
-                        : state === 'exclude' ? 'Excluded - click to clear'
-                        : 'Neutral - click to include';
-        
-        return `
-            <div class="browse-tag-filter-item" data-tag="${escapeHtml(tag)}">
-                <button class="browse-tag-state-btn ${stateClass}" title="${stateTitle}">${stateIcon}</button>
-                <span class="tag-label">${escapeHtml(tag)}</span>
-            </div>
-        `;
-    }).join('');
-    
-    // Custom-add row click handler
-    container.querySelector('.browse-tag-custom-add')?.addEventListener('click', () => {
-        addCustomChubTagFilter(filterLower);
-    });
-
-    // Attach click handlers
-    container.querySelectorAll('.browse-tag-filter-item').forEach(item => {
-        const tag = item.dataset.tag;
-        const stateBtn = item.querySelector('.browse-tag-state-btn');
-        const label = item.querySelector('.tag-label');
-        
-        const cycleState = () => {
-            const current = chubTagFilters.get(tag) || 'neutral';
-            let newState;
-            
-            // Cycle: neutral -> include -> exclude -> neutral
-            if (current === 'neutral') {
-                newState = 'include';
-                chubTagFilters.set(tag, 'include');
-            } else if (current === 'include') {
-                newState = 'exclude';
-                chubTagFilters.set(tag, 'exclude');
-            } else {
-                newState = 'neutral';
-                chubTagFilters.delete(tag);
-            }
-            
-            updateChubTagStateButton(stateBtn, newState);
-            updateChubTagsButtonState();
-            triggerChubReloadDebounced();
-        };
-        
-        stateBtn?.addEventListener('click', (e) => {
-            e.stopPropagation();
-            cycleState();
-        });
-        
-        label?.addEventListener('click', cycleState);
-    });
-}
-
-/**
- * Update a single tag state button's appearance
- */
-function updateChubTagStateButton(btn, state) {
-    if (!btn) return;
-    
-    btn.className = 'browse-tag-state-btn';
-    if (state === 'include') {
-        btn.classList.add('state-include');
-        btn.innerHTML = '<i class="fa-solid fa-check"></i>';
-        btn.title = 'Included - click to exclude';
-    } else if (state === 'exclude') {
-        btn.classList.add('state-exclude');
-        btn.innerHTML = '<i class="fa-solid fa-minus"></i>';
-        btn.title = 'Excluded - click to clear';
-    } else {
-        btn.classList.add('state-neutral');
-        btn.innerHTML = '';
-        btn.title = 'Neutral - click to include';
-    }
-}
-
-/**
- * Update the Tags button to show active filter count
- */
-function updateChubTagsButtonState() {
-    const btn = document.getElementById('chubTagsBtn');
-    const label = document.getElementById('chubTagsBtnLabel');
-    if (!btn || !label) return;
-    
-    const includeCount = Array.from(chubTagFilters.values()).filter(v => v === 'include').length;
-    const excludeCount = Array.from(chubTagFilters.values()).filter(v => v === 'exclude').length;
-    
-    const hasAdvanced = chubSortAscending || chubMinTokens !== 50 || chubMaxTokens !== 100000 || chubMinAiRating > 0;
-    
-    let text = 'Tags';
-    const parts = [];
-    if (includeCount > 0) parts.push(`+${includeCount}`);
-    if (excludeCount > 0) parts.push(`-${excludeCount}`);
-    if (parts.length > 0) {
-        text += ` (${parts.join('/')})`;
-    }
-    
-    label.textContent = text;
-    
-    // Visual indicator for active filters
-    const hasFilters = includeCount > 0 || excludeCount > 0 || hasAdvanced;
-    btn.classList.toggle('has-filters', hasFilters);
+    updateChubFiltersButtonState();
 }
 
 // ============================================================================
@@ -1915,20 +1454,6 @@ async function switchChubViewMode(mode) {
         browseSection?.classList.remove('hidden');
         timelineSection?.classList.add('hidden');
         
-        const discoveryPreset = document.getElementById('chubDiscoveryPreset');
-        const timelineSortHeader = document.getElementById('chubTimelineSortHeader');
-        const tagsDropdownContainer = document.querySelector('.browse-tags-dropdown-container');
-        const dpTarget = discoveryPreset?._customSelect?.container || discoveryPreset;
-        const tsTarget = timelineSortHeader?._customSelect?.container || timelineSortHeader;
-        if (dpTarget) dpTarget.classList.remove('browse-filter-hidden');
-        if (tsTarget) tsTarget.classList.add('browse-filter-hidden');
-        if (tagsDropdownContainer) tagsDropdownContainer.classList.remove('browse-filter-hidden');
-        // Show advanced options (API-only params) in browse mode
-        const advancedOpts = document.getElementById('chubAdvancedOptions');
-        const advancedDivider = document.getElementById('chubAdvancedDivider');
-        if (advancedOpts) advancedOpts.style.display = '';
-        if (advancedDivider) advancedDivider.style.display = '';
-        
         const grid = document.getElementById('chubGrid');
         if (grid) {
             renderSkeletonGrid(grid);
@@ -1941,19 +1466,6 @@ async function switchChubViewMode(mode) {
     } else if (mode === 'timeline') {
         browseSection?.classList.add('hidden');
         timelineSection?.classList.remove('hidden');
-        
-        const discoveryPreset = document.getElementById('chubDiscoveryPreset');
-        const timelineSortHeader = document.getElementById('chubTimelineSortHeader');
-        const tagsDropdownContainer = document.querySelector('.browse-tags-dropdown-container');
-        const dpTarget = discoveryPreset?._customSelect?.container || discoveryPreset;
-        const tsTarget = timelineSortHeader?._customSelect?.container || timelineSortHeader;
-        if (dpTarget) dpTarget.classList.add('browse-filter-hidden');
-        if (tsTarget) tsTarget.classList.remove('browse-filter-hidden');
-        // Hide advanced options (sort direction, token limits) - not applicable to timeline
-        const advancedOpts = document.getElementById('chubAdvancedOptions');
-        const advancedDivider = document.getElementById('chubAdvancedDivider');
-        if (advancedOpts) advancedOpts.style.display = 'none';
-        if (advancedDivider) advancedDivider.style.display = 'none';
         
         // If favorites filter is enabled, fetch the favorite IDs first
         if (chubFilterFavorites && chubToken) {
@@ -2784,6 +2296,7 @@ function performChubSearch() {
         chubAuthorFilter = null;
         hide('chubAuthorBanner');
     }
+    chubBrowseView.refreshSheetTop();
     chubCharacters = [];
     chubCurrentPage = 1;
     loadChubCharacters();
@@ -2794,26 +2307,11 @@ function performChubSearch() {
 // (boundary verified live: max_days_ago=14 breaks, 15 works). Author views filter correctly but
 // lose the creator's sub-two-week cards. Mirrors the sort-branch selection in the param builder.
 function chubAiRatingSupported() {
-    if (chubAuthorFilter) return true;
-    const preset = CHUB_DISCOVERY_PRESETS[chubDiscoveryPreset] || CHUB_DISCOVERY_PRESETS['popular_week'];
-    if (preset.sort === 'trending' || preset.sort === 'trending_downloads') return false;
-    // Search mode drops special_mode and max_days_ago from the query, so those only block general browsing
-    if (chubCurrentSearch) return true;
-    return !preset.special_mode && !(preset.days > 0 && preset.days <= 14);
-}
-
-function updateChubAiRatingFieldState() {
-    const input = document.getElementById('chubMinAiRating');
-    if (!input) return;
-    const supported = chubAiRatingSupported();
-    input.disabled = !supported;
-    input.closest('.browse-advanced-option')?.classList.toggle('browse-option-disabled', !supported);
+    return chubAiRatingApplies(chubStateNow(), { author: chubAuthorFilter });
 }
 
 async function loadChubCharacters(forceRefresh = false) {
     const thisToken = ++chubLoadToken;
-
-    updateChubAiRatingFieldState();
 
     const grid = document.getElementById('chubGrid');
 
@@ -2837,109 +2335,12 @@ async function loadChubCharacters(forceRefresh = false) {
     }
     
     try {
-        // Build query parameters - ChubAI uses query params even with POST
-        const params = new URLSearchParams();
-        params.set('first', '48');
-        // Get sort and time from discovery preset
-        const preset = CHUB_DISCOVERY_PRESETS[chubDiscoveryPreset] || CHUB_DISCOVERY_PRESETS['popular_week'];
-        
-        params.set('page', chubCurrentPage.toString());
-        params.set('nsfw', chubNsfwEnabled.toString());
-        params.set('nsfl', chubNsfwEnabled.toString()); // NSFL follows NSFW setting
-        params.set('include_forks', chubExcludeForks ? 'false' : 'true'); // Exclude Forks toggle
-        params.set('venus', 'false');
-        
-        if (chubCurrentSearch) {
-            params.set('search', chubCurrentSearch);
-        }
-        
-        // Author filter - use 'username' parameter
-        if (chubAuthorFilter) {
-            params.set('username', chubAuthorFilter);
-            // Use author-specific sort instead of preset sort
-            params.set('sort', chubAuthorSort);
-            // Don't apply time period filter when viewing an author's profile
-            // We want to see all their characters, not just recent ones
-        } else if (chubCurrentSearch) {
-            // When searching, drop time period and special_mode so older
-            // characters aren't excluded. Keep the preset sort unless it's
-            // 'default' (which triggers server-side relevance).
-            if (preset.sort !== 'default') {
-                params.set('sort', preset.sort);
-            }
-        } else {
-            // Use preset sort for general browsing
-            if (preset.sort !== 'default') {
-                params.set('sort', preset.sort);
-            }
-            // Add special_mode filter if preset has one (e.g., newcomer for recent hits)
-            if (preset.special_mode) {
-                params.set('special_mode', preset.special_mode);
-            }
-            // Add time period filter from preset (max_days_ago) only for general browsing
-            if (preset.days > 0) {
-                params.set('max_days_ago', preset.days.toString());
-            }
-        }
-        
-        // Add additional filters
-        if (chubFilterImages) {
-            params.set('require_images', 'true');
-        }
-        if (chubFilterLore) {
-            params.set('require_lore', 'true');
-        }
-        if (chubFilterGreetings) {
-            params.set('require_alternate_greetings', 'true');
-        }
-        if (chubFilterCustomPrompt) {
-            params.set('require_custom_prompt', 'true');
-        }
-        if (chubFilterExampleDialogues) {
-            params.set('require_example_dialogues', 'true');
-        }
-
-        // === Advanced Tag Filters ===
-        // Include tags (topics)
-        const includeTags = [];
-        const excludeTags = [];
-        for (const [tag, state] of chubTagFilters) {
-            if (state === 'include') includeTags.push(tag);
-            else if (state === 'exclude') excludeTags.push(tag);
-        }
-        // Merge persistent exclude tags from settings
-        for (const t of getProviderExcludeTags('chub')) {
-            if (!excludeTags.includes(t)) excludeTags.push(t);
-        }
-        if (includeTags.length > 0) {
-            params.set('topics', includeTags.join(','));
-        }
-        if (excludeTags.length > 0) {
-            params.set('excludetopics', excludeTags.join(','));
-        }
-        
-        // Sort direction
-        if (chubSortAscending) {
-            params.set('asc', 'true');
-        }
-        
-        // Token limits (only set if different from defaults)
-        if (chubMinTokens !== 50) {
-            params.set('min_tokens', chubMinTokens.toString());
-        } else {
-            params.set('min_tokens', '50');
-        }
-        if (chubMaxTokens !== 100000) {
-            params.set('max_tokens', chubMaxTokens.toString());
-        }
-        if (chubMinAiRating > 0) {
-            if (chubAiRatingSupported()) {
-                params.set('min_ai_rating', chubMinAiRating.toString());
-            } else if (!chubAiRatingSortWarned) {
-                chubAiRatingSortWarned = true;
-                showToast('Min AI Score is ignored for the Trending, Hot This Week, Top Rated (Week), and Recent Hits sorts (ChubAI limitation)', 'info');
-            }
-        }
+        const params = chubParams(chubStateNow(), {
+            page: chubCurrentPage,
+            author: chubAuthorFilter || '',
+            authorSort: chubAuthorSort,
+            alsoExclude: getProviderExcludeTags('chub'),
+        });
 
         debugLog('[ChubAI] Search params:', params.toString());
         
@@ -2968,6 +2369,7 @@ async function loadChubCharacters(forceRefresh = false) {
         }
         
         if (chubCurrentPage === 1) {
+            setChubResultLine(data.count ?? data.data?.count);
             chubCharacters = nodes;
             // Extract popular tags from search results on first page
             extractChubTagsFromResults(nodes);
@@ -3467,6 +2869,7 @@ function closeChubCharPreview() {
 }
 
 async function openChubCharPreview(char) {
+    chubBrowseView.offerSaveInPreview(char);
     // Abort any in-flight detail fetch from a previous preview
     abortChubDetailFetch();
     chubSelectedChar = char;

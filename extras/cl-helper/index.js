@@ -871,11 +871,33 @@ function captureCtExpiry(setCookieHeader) {
 }
 
 // CT API paths the proxy is allowed to forward (read-only endpoints only).
+// CharacterTavern's old JSON API is gone (404 since December 2026). Its pages read their data from
+// <page>/__data.json: the catalogue, a card, a creator. Suggestions are the one endpoint left.
 const CT_ALLOWED_PATHS = [
-    /^\/api\/search\/cards\b/,
-    /^\/api\/character\/[^/]+\/[^/]+$/,
-    /^\/api\/catalog\/top-tags$/,
+    /^\/search\/cards\/__data\.json$/,
+    /^\/character\/[^/]+\/[^/]+\/__data\.json$/,
+    /^\/author\/[^/]+\/__data\.json$/,
+    /^\/api\/search\/suggestions$/,
 ];
+
+/**
+ * Who the site takes us for, from the catalogue's page data (the layout's node and the results).
+ * Values are packed: every object holds indexes into its node's one flat array.
+ * @returns {{signedIn: boolean, mature: boolean, count: number}|null} null when it is not that data
+ */
+export function readCtSession(text) {
+    let page;
+    try { page = JSON.parse(String(text).split('\n')[0]); } catch { return null; }
+    const [layout, , results] = Array.isArray(page?.nodes) ? page.nodes : [];
+    const l = layout?.data;
+    const r = results?.data;
+    if (page?.type !== 'data' || !Array.isArray(l) || !Array.isArray(r) || typeof l[0]?.user !== 'number') return null;
+    const hits = r[r[r[0]?.searchResults]?.hits];
+    if (!Array.isArray(hits)) return null;
+    // the site lists content warnings only on mature cards, and mature cards only to those who may see them
+    const mature = hits.some(i => Array.isArray(r[r[i]?.contentWarnings]) && r[r[i].contentWarnings].length > 0);
+    return { signedIn: !!l[l[0].user], mature, count: hits.length };
+}
 
 function registerCharacterTavernRoutes(router) {
     /**
@@ -929,8 +951,9 @@ function registerCharacterTavernRoutes(router) {
         }
 
         try {
-            // Search a term that returns both SFW and NSFW results when authenticated
-            const response = await fetch('https://character-tavern.com/api/search/cards?query=sara+lane&limit=5', {
+            // The catalogue as this session sees it: the layout says who is signed in, the results
+            // carry content warnings only for a session that may see mature cards.
+            const response = await fetch('https://character-tavern.com/search/cards/__data.json?x-sveltekit-invalidated=101&tags=nsfw&sort=popular', {
                 headers: {
                     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)',
                     'Accept': 'application/json',
@@ -939,17 +962,15 @@ function registerCharacterTavernRoutes(router) {
             });
 
             if (response.ok) {
-                const data = await response.json();
-                const hits = data?.hits || [];
-                // Authenticated sessions return NSFW results (isNSFW=true, contentWarnings populated)
-                const hasNsfw = hits.some(h => h.isNSFW === true);
-                
-                // Check if server rejected the cookie (by setting it to empty/expired)
+                const seen = readCtSession(await response.text());
+                if (!seen) {
+                    res.json({ valid: false, transient: true, reason: 'CharacterTavern answered with an unexpected page' });
+                    return;
+                }
                 const setCookie = response.headers.get('set-cookie');
-                const isRejected = setCookie && (setCookie.includes('session=;') || setCookie.includes('Max-Age=0'));
-                
+                const isRejected = !seen.signedIn || (setCookie && (setCookie.includes('session=;') || setCookie.includes('Max-Age=0')));
                 if (isRejected) {
-                    console.warn('[cl-helper] CT session rejected (Set-Cookie deletion detected)');
+                    console.warn('[cl-helper] CT session rejected (the site does not know it)');
                     ctSessionCookies = null; // Clear our invalid cookie
                     ctSessionExpires = null;
                     res.json({ valid: false, definitive: true, reason: 'Session rejected/expired by server' });
@@ -957,8 +978,8 @@ function registerCharacterTavernRoutes(router) {
                 }
 
                 captureCtExpiry(setCookie); // this authed request slid the window; snapshot the new expiry
-                console.log(`[cl-helper] CT validate: ${hits.length} hits, totalHits=${data?.totalHits}, hasNSFW=${hasNsfw}`);
-                res.json({ valid: true, hasNsfw, expires: ctSessionExpires });
+                console.log(`[cl-helper] CT validate: ${seen.count} cards, mature ones listed: ${seen.mature}`);
+                res.json({ valid: true, hasNsfw: seen.mature, expires: ctSessionExpires });
             } else if (response.status === 403) {
                 ctSessionCookies = null;
                 ctSessionExpires = null;

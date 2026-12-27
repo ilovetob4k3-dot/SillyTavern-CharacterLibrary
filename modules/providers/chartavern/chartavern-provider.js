@@ -34,7 +34,7 @@ let api = null;
 // ========================================
 
 /**
- * Build V2 card from the detail API response (/api/character/{author}/{slug}).
+ * Build V2 card from a card's details (fetchCharacterDetail).
  * Field mapping:
  *   definition_character_description → V2 description
  *   definition_first_message        → V2 first_mes
@@ -44,8 +44,10 @@ let api = null;
  *   definition_system_prompt        → V2 system_prompt
  *   definition_post_history_prompt  → V2 post_history_instructions
  *   tagline / description           → V2 creator_notes
+ *   alternateGreetings              → V2 alternate_greetings
+ *   characterBook                   → V2 character_book
  */
-function buildV2FromDetail(card, authorName, altGreetings) {
+function buildV2FromDetail(card, authorName) {
     return {
         spec: 'chara_card_v2',
         spec_version: '2.0',
@@ -62,7 +64,7 @@ function buildV2FromDetail(card, authorName, altGreetings) {
             creator: authorName || '',
             character_version: '',
             tags: card.tags ? parseTags(card.tags) : [],
-            alternate_greetings: Array.isArray(altGreetings) ? altGreetings.filter(Boolean) : [],
+            alternate_greetings: Array.isArray(card.alternateGreetings) ? card.alternateGreetings : [],
             extensions: {
                 chartavern: {
                     id: card.id || null,
@@ -70,43 +72,14 @@ function buildV2FromDetail(card, authorName, altGreetings) {
                     tagline: card.tagline || ''
                 }
             },
-            character_book: undefined,
+            character_book: card.characterBook || undefined,
         }
     };
 }
 
-/**
- * Build V2 card from a search hit (less detailed than the full API response).
- * Search hits include the actual character definitions.
- */
-function buildV2FromSearchHit(hit) {
-    return {
-        spec: 'chara_card_v2',
-        spec_version: '2.0',
-        data: {
-            name: getCtCharName(hit),
-            description: hit.characterDefinition || '',
-            personality: hit.characterPersonality || '',
-            scenario: hit.characterScenario || '',
-            first_mes: hit.characterFirstMessage || '',
-            mes_example: hit.characterExampleMessages || '',
-            system_prompt: '',
-            post_history_instructions: hit.characterPostHistoryPrompt || '',
-            creator_notes: hit.pageDescription || '',
-            creator: hit.author || '',
-            character_version: '',
-            tags: hit.tags ? parseTags(hit.tags) : [],
-            alternate_greetings: Array.isArray(hit.alternativeFirstMessage) ? hit.alternativeFirstMessage.filter(Boolean) : [],
-            extensions: {
-                chartavern: {
-                    id: hit.id || null,
-                    path: hit.path || null,
-                    tagline: hit.tagline || ''
-                }
-            },
-            character_book: undefined,
-        }
-    };
+/** A listed card, the shape the browse view shows, made from its details. */
+function hitFromDetail(card) {
+    return { ...card, author: card.path?.split('/')[0] || '', totalTokens: card.tokenTotal ?? 0, isNSFW: !!card.isNSFW };
 }
 
 // ========================================
@@ -121,13 +94,14 @@ class ChartavernProvider extends ProviderBase {
     get icon() { return 'fa-solid fa-beer-mug-empty'; }
     get iconUrl() { return `${CT_SITE_BASE}/favicon.ico`; }
     // Base SFW browse works without cl-helper (ctFetch falls to ST /proxy/ when no session), so
-    // NO global minClHelperVersion. Only NSFW (cookie session via /ct-proxy) is cl-helper-gated.
-    get clHelperFeatures() { return { nsfw: { minVersion: '1.0.0', label: 'NSFW browsing' } }; }
+    // NO global minClHelperVersion. Only NSFW (cookie session via /ct-proxy) is cl-helper-gated: 1.16.0
+    // is the first that knows the site's December 2026 addresses.
+    get clHelperFeatures() { return { nsfw: { minVersion: '1.16.0', label: 'NSFW browsing' } }; }
     get browseView() { return chartavernBrowseView; }
 
     get linkStatFields() {
         return {
-            stat1: { icon: 'fa-solid fa-download', label: 'Downloads' },
+            stat1: { icon: 'fa-solid fa-comments', label: 'Messages' },
             stat2: { icon: 'fa-solid fa-heart', label: 'Likes' },
             stat3: { icon: 'fa-solid fa-coins', label: 'Tokens' },
         };
@@ -224,15 +198,12 @@ class ChartavernProvider extends ProviderBase {
         const path = linkInfo?.fullPath;
         if (!path) return null;
 
-        // Find this character via the search API to get the same hit shape the browse view uses
-        const slug = path.split('/')[1] || '';
+        const [author, slug] = path.split('/');
         try {
-            const data = await searchCards({ query: slug, sort: 'most_popular', page: 1, limit: 10 }, api?.apiRequest);
-            const hits = data?.hits || [];
-            const match = hits.find(h => h.path === path);
-            if (match) return match;
+            const { card } = await fetchCharacterDetail(author, slug, api?.apiRequest);
+            return hitFromDetail(card);
         } catch (e) {
-            console.warn('[ChartavernProvider] buildPreviewObject search failed:', e.message);
+            console.warn('[ChartavernProvider] buildPreviewObject failed:', e.message);
         }
 
         // Fallback to local data if remote fetch failed
@@ -352,24 +323,10 @@ class ChartavernProvider extends ProviderBase {
             const parts = path.split('/');
             if (parts.length < 2) return null;
 
-            // Detail API uses different field names than search: analytics_downloads, tokenTotal.
-            // It has no likes/favorites field, so fall back to a search query for that.
-            const data = await fetchCharacterDetail(parts[0], parts[1], api?.apiRequest);
-            const card = data?.card;
-            if (!card) return null;
-
-            // Try to get likes from a search hit matched by path
-            let likes = null;
-            try {
-                const slug = parts[1];
-                const searchData = await searchCards({ query: slug, sort: 'most_popular', page: 1, limit: 10 }, api?.apiRequest);
-                const match = (searchData?.hits || []).find(h => h.path === path);
-                if (match) likes = match.likes ?? null;
-            } catch (_) { /* search is best-effort */ }
-
+            const { card } = await fetchCharacterDetail(parts[0], parts[1], api?.apiRequest);
             return {
-                stat1: card.analytics_downloads ?? null,
-                stat2: likes,
+                stat1: card.analytics_messages ?? null,
+                stat2: card.likes ?? null,
                 stat3: card.tokenTotal ?? null
             };
         } catch (e) {
@@ -399,8 +356,7 @@ class ChartavernProvider extends ProviderBase {
             const parts = linkInfo.fullPath.split('/');
             if (parts.length < 2) return null;
 
-            // Primary: extract full V2 card from CDN PNG (canonical source with alt greetings).
-            // The CT detail API doesn't return alternate_greetings, but the PNG embeds the complete card.
+            // Primary: the full V2 card embedded in the picture; the site's details fill what it lacks.
             const pngUrl = getCardPngUrl(linkInfo.fullPath);
             try {
                 const resp = await fetchWithProxy(pngUrl);
@@ -417,7 +373,9 @@ class ChartavernProvider extends ProviderBase {
                             if (!cardData.data.extensions) cardData.data.extensions = {};
                             if (!cardData.data.extensions.chartavern) cardData.data.extensions.chartavern = {};
                             cardData.data.extensions.chartavern.tagline = detail.card.tagline || '';
-                            // The PNG embeds the listing title as its name; only the API knows the real one
+                            if (!cardData.data.alternate_greetings?.length) cardData.data.alternate_greetings = detail.card.alternateGreetings;
+                            if (!cardData.data.character_book && detail.card.characterBook) cardData.data.character_book = detail.card.characterBook;
+                            // The PNG embeds the listing title as its name; only the site knows the real one
                             cardData.data.name = getCtCharName(detail.card);
                         }
                     } catch (_) { /* detail enrichment is best-effort */ }
@@ -428,7 +386,7 @@ class ChartavernProvider extends ProviderBase {
                 console.warn('[ChartavernProvider] PNG extraction failed, falling back to detail API:', e.message);
             }
 
-            // Fallback: detail API only (alternate_greetings will be empty)
+            // Fallback: the site's details alone
             const data = await fetchCharacterDetail(parts[0], parts[1], api?.apiRequest);
             if (!data?.card) return null;
             const result = buildV2FromDetail(data.card, parts[0]);
@@ -538,10 +496,8 @@ class ChartavernProvider extends ProviderBase {
 
     /**
      * Import a character from CharacterTavern.
-     * CT serves PNG cards with embedded V2 data, so the primary approach is:
-     * 1. Download the full PNG from the CDN (already has card data embedded)
-     * 2. Upload to ST's import endpoint
-     * 3. Patch in our link metadata afterward
+     * The card is built from the site's details, with what they lack taken from the card embedded in
+     * the picture; without the details, the picture's card is used whole.
      *
      * @param {string} path - "author/slug" format
      * @param {Object} [hitData] - Optional pre-fetched search hit data
@@ -553,39 +509,43 @@ class ChartavernProvider extends ProviderBase {
             const author = parts[0];
             const slug = parts[1];
 
-            // Fetch full details for richer V2 card
             let cardData = null;
             try {
-                const detail = await fetchCharacterDetail(author, slug, api?.apiRequest);
-                if (detail?.card) cardData = detail.card;
+                cardData = (await fetchCharacterDetail(author, slug, api?.apiRequest)).card;
             } catch (e) {
-                console.warn('[ChartavernProvider] Detail fetch failed, falling back to hit data:', e.message);
+                console.warn('[ChartavernProvider] Detail fetch failed, using the card inside the picture:', e.message);
             }
 
-            const characterName = (cardData || hitData) ? getCtCharName(cardData || hitData) : slug;
+            // The picture has a whole card embedded in it.
+            const pngUrl = getCardPngUrl(path);
+            let imageBuffer = null;
+            try {
+                const resp = await fetchWithProxy(pngUrl);
+                imageBuffer = await resp.arrayBuffer();
+            } catch (e) {
+                console.warn('[ChartavernProvider] PNG download failed:', e.message);
+            }
+            let pngCard = null;
+            if (imageBuffer) {
+                try { pngCard = api.extractCharacterDataFromPng?.(imageBuffer)?.data || null; } catch { /* a picture without a card */ }
+            }
 
-            // Build the V2 card from the best available data
-            const altGreetings = Array.isArray(hitData?.alternativeFirstMessage) ? hitData.alternativeFirstMessage : [];
             let characterCard;
             if (cardData) {
-                characterCard = buildV2FromDetail(cardData, author, altGreetings);
-                // Backfill tags from hitData or search if detail API returned none
-                if (!characterCard.data.tags?.length) {
-                    if (hitData?.tags) {
-                        characterCard.data.tags = parseTags(hitData.tags);
-                    } else {
-                        try {
-                            const searchData = await searchCards({ query: slug, sort: 'most_popular', page: 1, limit: 10 }, api?.apiRequest);
-                            const match = (searchData?.hits || []).find(h => h.path === path);
-                            if (match?.tags) characterCard.data.tags = parseTags(match.tags);
-                        } catch (_) { /* search fallback is best-effort */ }
-                    }
-                }
-            } else if (hitData) {
-                characterCard = buildV2FromSearchHit(hitData);
+                characterCard = buildV2FromDetail(cardData, author);
+                const d = characterCard.data;
+                if (!d.alternate_greetings.length && pngCard?.alternate_greetings?.length) d.alternate_greetings = pngCard.alternate_greetings;
+                if (!d.tags.length) d.tags = pngCard?.tags?.length ? pngCard.tags : parseTags(hitData?.tags);
+                // The picture's lorebook has fields the site's page leaves out (secondary keys, positions)
+                if (pngCard?.character_book) d.character_book = pngCard.character_book;
+            } else if (pngCard && (pngCard.description || pngCard.first_mes || pngCard.personality || pngCard.scenario)) {
+                characterCard = { spec: 'chara_card_v2', spec_version: '2.0', data: pngCard };
             } else {
+                // a listed card has only its name and tagline: importing that would write a blank character
                 throw new Error('Could not fetch character data from CharacterTavern');
             }
+
+            const characterName = cardData || hitData ? getCtCharName(cardData || hitData) : (characterCard.data.name || slug);
 
             // Ensure link metadata
             if (!characterCard.data.extensions) characterCard.data.extensions = {};
@@ -599,35 +559,6 @@ class ChartavernProvider extends ProviderBase {
             };
 
             assignGalleryId(characterCard, options, api);
-
-            // Download the PNG card from CDN (already has card data embedded)
-            const pngUrl = getCardPngUrl(path);
-            let imageBuffer = null;
-            try {
-                const resp = await fetchWithProxy(pngUrl);
-                imageBuffer = await resp.arrayBuffer();
-            } catch (e) {
-                console.warn('[ChartavernProvider] PNG download failed:', e.message);
-            }
-
-            // Extract fields from PNG card data that the detail API omits
-            // (alt greetings, tags, character_book/lorebook)
-            if (imageBuffer) {
-                try {
-                    const pngCard = api.extractCharacterDataFromPng?.(imageBuffer);
-                    if (pngCard?.data) {
-                        if (!characterCard.data.alternate_greetings?.length && pngCard.data.alternate_greetings?.length) {
-                            characterCard.data.alternate_greetings = pngCard.data.alternate_greetings;
-                        }
-                        if (!characterCard.data.tags?.length && pngCard.data.tags?.length) {
-                            characterCard.data.tags = pngCard.data.tags;
-                        }
-                        if (pngCard.data.character_book && !characterCard.data.character_book) {
-                            characterCard.data.character_book = pngCard.data.character_book;
-                        }
-                    }
-                } catch (_) { /* PNG extraction is best-effort */ }
-            }
 
             return await importFromPng({
                 characterCard, imageBuffer,
