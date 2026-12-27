@@ -3,6 +3,7 @@
 import { BrowseView } from '../browse-view.js';
 import { normalizeChubState, chubParams, chubAiRatingApplies, chubPresetState } from './chub-filters.js';
 import { chubSheetSpec } from './chub-sheet.js';
+import { appSigninAvailable, openAppSignin, readAppSignin } from '../app-signin.js';
 import CoreAPI from '../../core-api.js';
 import { IMG_PLACEHOLDER, formatNumber, BROWSE_PURIFY_CONFIG, skeletonLines, deferRender, deferCall, isMobileMode, finishBrowseImport, proxyEncode, readJsonClassified, renderBrowseError } from '../provider-utils.js';
 import {
@@ -576,8 +577,16 @@ class ChubBrowseView extends BrowseView {
                 </p>
                 <p class="browse-login-info">
                     <i class="fa-solid fa-key" style="color: var(--accent);"></i>
-                    <strong>Optional:</strong> Add your URQL_TOKEN to access your favorites and restricted content.
+                    <strong>Optional:</strong> Sign in, or add your URQL_TOKEN, to access your favorites and restricted content.
                 </p>
+
+                <!-- In the CL app: sign in on chub.ai itself; CL reads the token the site keeps -->
+                <div id="chubAppSigninRow" class="browse-app-signin" style="display:none;">
+                    <button id="chubAppSigninBtn" class="action-btn primary">
+                        <i class="fa-solid fa-right-to-bracket"></i> Sign in on Chub
+                    </button>
+                    <p class="browse-app-signin-hint">Opens chub.ai in the app. Log in there, then tap Done. If Chub stops taking the token later, CL takes the new one from there by itself.</p>
+                </div>
 
                 <div class="browse-login-form">
                     <div class="form-group">
@@ -1193,6 +1202,7 @@ function initChubView() {
             }
         });
         on('chubSaveKeyBtn', 'click', saveChubToken);
+        on('chubAppSigninBtn', 'click', () => chubSignInThroughApp());
         on('chubClearKeyBtn', 'click', clearChubToken);
 
         window.registerOverlay?.({ id: 'chubCharModal', tier: 7, close: closeChubCharPreview });
@@ -1288,6 +1298,51 @@ function saveChubToken() {
     }
 }
 
+/** Keeps `token` as the Chub sign-in (what Save Token does with a pasted one). */
+function useChubToken(token) {
+    chubToken = token;
+    setSettings({ chubToken: token, chubRememberToken: true });
+    const tokenInput = document.getElementById('chubApiKeyInput');
+    if (tokenInput) tokenInput.value = token;
+    view?.refreshSheetTop?.();
+}
+
+/** In the CL app: the person logs in on chub.ai itself, then CL reads the token the site keeps. */
+async function chubSignInThroughApp() {
+    const opened = await openAppSignin('chub');
+    if (!opened) {
+        showToast('The app could not open its sign-in window.', 'error');
+        return;
+    }
+    const got = await readAppSignin(CoreAPI.apiRequest, 'chub');
+    if (!got.ok) {
+        showToast(got.signedIn === false
+            ? 'Not logged in to Chub yet. Tap Sign in again, log in on the page, then tap Done.'
+            : `Couldn't read the sign-in: ${got.error || 'unknown error'}`, 'warning', 6000);
+        return;
+    }
+    useChubToken(got.value);
+    hideModal('chubLoginModal');
+    showToast('Signed in to Chub', 'success');
+    if (chubViewMode === 'timeline') { chubTimelineCharacters = []; loadChubTimeline(); }
+    else if (chubFilterFavorites) loadChubCharacters();
+}
+
+let chubRenewTried = 0;
+/**
+ * When Chub refuses the kept token: inside the app, take the one chub.ai keeps there now (the site
+ * renews its own when it loads). Quiet, at most once in ten minutes; true when there is a new one.
+ */
+async function renewChubTokenFromApp() {
+    if (!appSigninAvailable() || Date.now() - chubRenewTried < 10 * 60 * 1000) return false;
+    chubRenewTried = Date.now();
+    const got = await readAppSignin(CoreAPI.apiRequest, 'chub');
+    if (!got.ok || got.value === chubToken) return false;
+    useChubToken(got.value);
+    debugLog('[ChubToken] Renewed from the app\'s browser');
+    return true;
+}
+
 function clearChubToken() {
     chubToken = null;
 
@@ -1344,6 +1399,8 @@ export function openChubTokenModal() {
     if (clearBtn) {
         clearBtn.style.display = chubToken ? '' : 'none';
     }
+    const appRow = document.getElementById('chubAppSigninRow');
+    if (appRow) appRow.style.display = appSigninAvailable() ? '' : 'none';
     
     // Sync remember checkbox from saved setting
     const rememberCheckbox = document.getElementById('chubRememberKey');
@@ -1538,6 +1595,11 @@ async function loadChubTimeline(forceRefresh = false, _isAutoPage = false, _appe
         });
         
         if (response.status === 401) {
+            if (await renewChubTokenFromApp()) {
+                // after this load's finally lets go of the in-flight guard
+                setTimeout(() => loadChubTimeline(true), 0);
+                return;
+            }
             renderTimelineEmpty('login');
             return;
         }

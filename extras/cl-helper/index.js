@@ -899,6 +899,67 @@ export function readCtSession(text) {
     return { signedIn: !!l[l[0].user], mature, count: hits.length };
 }
 
+// ── Sign-in through the CL app's browser ──────────────────────────────────────────────────────
+// Inside the CL phone app the person signs in on the site's own page, in the app's sign-in window.
+// That window shares cookies and storage with the hidden views cl-helper drives, so afterwards
+// cl-helper reads back what CL needs. CL keeps the value as it keeps a pasted one. Never logged.
+const APP_SIGNIN_SITES = Object.freeze({
+    chartavern: { cookieUrl: 'https://character-tavern.com/', cookie: 'session', domain: /^(?:.+\.)?character-tavern\.com$/ },
+    chub: { page: 'https://chub.ai/', storageKey: 'URQL_TOKEN' },
+});
+
+/**
+ * What the app's browser holds for `site`, read through `page` (a CdpPage there).
+ * @returns {Promise<{ok: true, value: string, expires?: number} | {ok: false, signedIn: false}>}
+ *   expires: the cookie's end, in ms, when it has one
+ */
+export async function readAppSignin(site, page) {
+    const spec = Object.hasOwn(APP_SIGNIN_SITES, site) ? APP_SIGNIN_SITES[site] : null;
+    if (!spec) throw new Error(`No app sign-in for ${String(site).slice(0, 40)}`);
+    if (spec.cookie) {
+        // the cookie store answers for any address; no page has to load
+        const cookies = await page.cookies([spec.cookieUrl]);
+        const hit = (Array.isArray(cookies) ? cookies : []).find(c => c?.name === spec.cookie
+            && spec.domain.test(String(c.domain || '').replace(/^\./, ''))
+            && typeof c.value === 'string' && c.value.trim());
+        if (!hit) return { ok: false, signedIn: false };
+        const out = { ok: true, value: hit.value.trim() };
+        if (Number.isFinite(hit.expires) && hit.expires > 0) out.expires = Math.round(hit.expires * 1000);
+        return out;
+    }
+    // storage belongs to the site's own origin, so the page goes there first
+    await page.goto(spec.page);
+    const value = await page.evaluate(`(() => { try { return localStorage.getItem(${JSON.stringify(spec.storageKey)}); } catch { return null; } })()`);
+    const token = typeof value === 'string' ? value.trim() : '';
+    return token ? { ok: true, value: token } : { ok: false, signedIn: false };
+}
+
+function registerAppSigninRoutes(router) {
+    /** POST /app-signin-read { site } → readAppSignin's answer, from the app's browser. */
+    router.post('/app-signin-read', async (req, res) => {
+        const site = typeof req.body?.site === 'string' ? req.body.site : '';
+        if (!Object.hasOwn(APP_SIGNIN_SITES, site)) return res.status(400).json({ ok: false, error: 'No app sign-in for that site' });
+        if (!jiuguanAvailable()) {
+            return res.status(409).json({ ok: false, error: 'Signing in through the app works only inside the CL app.' });
+        }
+        let client = null;
+        let page = null;
+        try {
+            client = await CdpClient.connect(JIUGUAN_ENDPOINT);
+            page = await CdpPage.create(client);
+            const out = await readAppSignin(site, page);
+            console.log(`[cl-helper] app sign-in for ${site}: ${out.ok ? 'found' : 'not signed in'}`);
+            res.json(out);
+        } catch (err) {
+            console.warn(`[cl-helper] app sign-in for ${site} failed:`, err.message);
+            res.status(502).json({ ok: false, error: err.message });
+        } finally {
+            if (page) await page.close().catch(() => {});
+            client?.close();
+        }
+    });
+}
+
 function registerCharacterTavernRoutes(router) {
     /**
      * POST /ct-set-cookie
@@ -5402,7 +5463,7 @@ function isAlphaDoneFrame(payload) {
 // keeps one of each for the whole SillyTavern server, so on a server with several accounts any user
 // could act on the account of whoever signed in last; only an admin may use them. With accounts off,
 // SillyTavern's default user is an admin, so a one-person setup is unaffected.
-const ACCOUNT_ROUTE_RE = /^\/(?:pyg|botbooru|ct|dc|civitai|pixiv|saucepan|janitorai)-/;
+const ACCOUNT_ROUTE_RE = /^\/(?:pyg|botbooru|ct|dc|civitai|pixiv|saucepan|janitorai|app)-/;
 const ADMIN_ONLY_ERROR = "cl-helper's site sign-ins are shared by every account on this SillyTavern server, so only an admin account can use them.";
 
 function adminOnly(handler) {
@@ -5540,6 +5601,7 @@ export async function init(stRouter) {
     registerSaucepanRoutes(router);
     registerDropboxRoutes(router);
     registerJanitoraiBrowserRoutes(router);
+    registerAppSigninRoutes(router);
 
     console.log('[cl-helper] Character Library helper plugin loaded');
 

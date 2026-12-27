@@ -2601,3 +2601,22 @@ html.cl-mobile .browse-char-body { padding: 8px; gap: var(--space-sm); }
     html.cl-mobile .browse-card { contain-intrinsic-size: 120px 190px; }
 
 }
+
+/* Sign in on the site itself, in the CL app's sign-in window (app-signin.js) */
+.browse-app-signin {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 12px 0;
+    padding: 12px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-lg, 10px);
+    background: rgba(255, 255, 255, 0.03);
+}
+.browse-app-signin .action-btn { align-self: stretch; justify-content: center; }
+.browse-app-signin-hint {
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+    line-height: 1.4;
+}

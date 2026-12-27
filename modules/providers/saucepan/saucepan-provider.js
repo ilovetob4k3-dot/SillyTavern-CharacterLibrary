@@ -30,6 +30,7 @@ import {
     pushSaucepanToken,
     validateSaucepanSession,
     clearSaucepanToken,
+    setSaucepanRelogin,
     saucepanCdnUrl,
     SAUCEPAN_IMG_FULL,
 } from './saucepan-api.js';
@@ -126,6 +127,19 @@ class SaucepanProvider extends ProviderBase {
         api = coreAPI;
         setSaucepanApiRequest(coreAPI.apiRequest);
         setSaucepanTokenGetter(() => coreAPI.getSetting('saucepanToken') || null);
+        // "Stay signed in": when Saucepan stops taking the token, sign in again with the kept details
+        setSaucepanRelogin(async () => {
+            const handle = coreAPI.getSetting('saucepanHandle');
+            const password = coreAPI.getSetting('saucepanPassword');
+            if (!handle || !password || coreAPI.getSetting('saucepanRememberCredentials') === false) return false;
+            const data = await saucepanLogin(handle, password);
+            if (!data?.ok || !data.token) {
+                console.warn('[SaucepanProvider] Signing in again failed:', data?.error || 'no token');
+                return false;
+            }
+            coreAPI.setSetting('saucepanToken', data.token); // cl-helper's login keeps it too
+            return true;
+        });
 
         // Push any persisted Saucepan token into cl-helper so search and other
         // stateless proxy calls are authenticated without a manual login after
@@ -599,13 +613,19 @@ export default saucepanProvider;
 // and native extraction key off) and mirrored into cl-helper's in-memory store
 // for proxy auth. These are invoked by the provider's auth UI.
 
-window.saucepanLogin = async (handle, password) => {
+/** @param {{ remember?: boolean }} [opts] remember: keep the handle and password to sign in again later */
+window.saucepanLogin = async (handle, password, { remember = false } = {}) => {
     if (!await checkClHelperAvailable()) {
         return { ok: false, error: 'cl-helper plugin not available' };
     }
     const data = await saucepanLogin(handle, password);
     if (data?.ok && data.token) {
-        CoreAPI.setSetting('saucepanToken', data.token);
+        CoreAPI.setSettings({
+            saucepanToken: data.token,
+            saucepanHandle: handle,
+            saucepanPassword: remember ? password : null,
+            saucepanRememberCredentials: !!remember,
+        });
     }
     return data;
 };
@@ -631,8 +651,9 @@ window.saucepanValidateSession = async () => {
 };
 
 window.saucepanClearSession = async () => {
-    // Drop the persisted token even when cl-helper is unreachable.
-    CoreAPI.setSetting('saucepanToken', null);
+    // Drop the persisted token even when cl-helper is unreachable, and the kept password with it,
+    // or CL would sign straight back in.
+    CoreAPI.setSettings({ saucepanToken: null, saucepanPassword: null });
     if (!await checkClHelperAvailable()) return false;
     return await clearSaucepanToken();
 };

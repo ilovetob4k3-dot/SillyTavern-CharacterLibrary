@@ -110,13 +110,43 @@ async function tryPushSavedToken() {
     return attempt;
 }
 
+// "Stay signed in": signs in again with the handle and password the person let CL keep. Set by the
+// provider; resolves true when cl-helper holds a fresh token. A failed sign-in waits a minute
+// before the next try, so a changed password is not sent on every request.
+let _relogin = null;
+let _reloginInFlight = null;
+let _reloginFailedAt = 0;
+const RELOGIN_PAUSE_MS = 60 * 1000;
+
+/** @param {(() => Promise<boolean>) | null} fn */
+export function setSaucepanRelogin(fn) {
+    _relogin = typeof fn === 'function' ? fn : null;
+    _reloginFailedAt = 0;
+}
+
+function tryRelogin() {
+    if (!_relogin) return Promise.resolve(false);
+    if (_reloginInFlight) return _reloginInFlight;
+    if (Date.now() - _reloginFailedAt < RELOGIN_PAUSE_MS) return Promise.resolve(false);
+    const attempt = Promise.resolve()
+        .then(() => _relogin())
+        .then(ok => { if (!ok) _reloginFailedAt = Date.now(); return !!ok; })
+        .catch(() => { _reloginFailedAt = Date.now(); return false; })
+        .finally(() => { if (_reloginInFlight === attempt) _reloginInFlight = null; });
+    _reloginInFlight = attempt;
+    return attempt;
+}
+
 async function saucepanFetch(method, apiPath, body) {
     if (!_apiRequest) throw new Error('Saucepan: apiRequest not bound (cl-helper required)');
     const url = `${SAUCEPAN_PROXY_BASE}${apiPath}`;
     const send = () => (method === 'POST' ? _apiRequest(url, 'POST', body) : _apiRequest(url));
     let resp = await send();
-    if (resp.status === 401 || resp.status === 403) {
+    const refused = (r) => r.status === 401 || r.status === 403;
+    if (refused(resp)) {
         if (await tryPushSavedToken()) resp = await send();
+        // still refused: the token itself ran out
+        if (refused(resp) && await tryRelogin()) resp = await send();
     }
     return resp;
 }
