@@ -481,7 +481,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         // Isolated so one failing step cant silently kill every later one; failures log the step name.
         [
             createSearchButton, createSettingsButton, createMenuButton, createProviderQuickSwitch,
-            setupBottomNav, migrateTopbarToBottomNav, setupSearchBar, setupHideTopbarOnScroll, setupBottomSheetDismiss,
+            setupBottomNav, setupModalNavHiding, migrateTopbarToBottomNav, setupSearchBar, setupHideTopbarOnScroll, setupBottomSheetDismiss,
             setupPullToRefresh, setupCardSwipeGestures, setupOnlineSearchOverlay, setupModalAvatar,
             setupGallerySwipe, setupGreetingsSwipe, setupTabSwipe,
             setupCharModalNavSwipe, setupViewSwipe, setupContextMenu, setupViewportFix,
@@ -542,6 +542,33 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             };
             window.visualViewport.addEventListener('resize', checkKeyboard);
         }
+    }
+
+    /**
+     * The bottom bar steps aside while a pop-up owns the screen (html.cl-modal-open). This watches the
+     * pop-ups themselves, which all live directly in <body>: a body:has() rule did the same job, but it
+     * made the browser restyle the whole page every time a card was added to the grid.
+     */
+    function setupModalNavHiding() {
+        const KINDS = '.modal-overlay, .cl-modal, .confirm-modal, .mobile-online-search-overlay';
+        const OPEN = '.modal-overlay:not(.hidden), .cl-modal.visible, .confirm-modal:not(.hidden), .mobile-online-search-overlay:not(.hidden)';
+        const root = document.documentElement;
+        let queued = false;
+        const sync = () => { queued = false; root.classList.toggle('cl-modal-open', !!document.querySelector(OPEN)); };
+        const queue = () => { if (!queued) { queued = true; queueMicrotask(sync); } };
+        const classWatch = new MutationObserver(queue);
+        const watch = (el) => classWatch.observe(el, { attributes: true, attributeFilter: ['class'] });
+        const popupsIn = (node) => node.nodeType === 1 ? [...(node.matches(KINDS) ? [node] : []), ...node.querySelectorAll(KINDS)] : [];
+        document.querySelectorAll(KINDS).forEach(watch);
+        new MutationObserver((mutations) => {
+            let touched = false;
+            for (const m of mutations) {
+                for (const n of m.addedNodes) for (const el of popupsIn(n)) { watch(el); touched = true; }
+                for (const n of m.removedNodes) if (popupsIn(n).length) touched = true;
+            }
+            if (touched) queue();
+        }).observe(document.body, { childList: true });
+        sync();
     }
 
     /* ========== TOPBAR MIGRATION (mobile only) ========== */

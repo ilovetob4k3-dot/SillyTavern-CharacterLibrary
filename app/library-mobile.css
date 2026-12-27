@@ -145,24 +145,16 @@ html.cl-mobile .card-image {
     transition: none !important;
 }
 
-/* Mobile skeleton shimmer: brighter alpha for phone viewing distance, negative animation-delay so the sweep is visible from t=0, opacity cross-fade instead of desktop's display:none snap. */
-html.cl-mobile .char-card::after {
-    transition: opacity 0.3s ease;
-}
-html.cl-mobile .char-card:not(.loaded)::after {
-    background: linear-gradient(
-        110deg,
-        transparent 25%,
-        rgba(255, 255, 255, 0.18) 50%,
-        transparent 75%
-    );
-    background-size: 200% 100%;
-    animation-delay: -1s;
-    opacity: 1;
-}
-html.cl-mobile .char-card.loaded::after {
-    display: block !important;
-    opacity: 0;
+/* Loading placeholders sit still on the phone. The shimmer animates a background on every waiting card,
+   so the browser repaints all of them on every frame; while scrolling a big library that was more than a
+   third of the main thread. The card's own background is the placeholder. */
+html.cl-mobile .char-card::after,
+html.cl-mobile .browse-card-image::before,
+html.cl-mobile .browse-gallery-cell::before,
+html.cl-mobile .chat-avatar-wrap::before,
+html.cl-mobile .chat-group-composite::before {
+    content: none;
+    animation: none;
 }
 html.cl-mobile .chat-card,
 html.cl-mobile .glass-btn,
@@ -3025,11 +3017,9 @@ html.cl-mobile .mobile-bottom-nav.hidden-by-keyboard {
     transform: translateY(100%);
 }
 
-/* Modal owns the screen; peeking chrome triggers accidental view switches */
-html.cl-mobile body:has(.modal-overlay:not(.hidden)) .mobile-bottom-nav,
-html.cl-mobile body:has(.cl-modal.visible) .mobile-bottom-nav,
-html.cl-mobile body:has(.confirm-modal:not(.hidden)) .mobile-bottom-nav,
-html.cl-mobile body:has(.mobile-online-search-overlay:not(.hidden)) .mobile-bottom-nav {
+/* Modal owns the screen; peeking chrome triggers accidental view switches. cl-modal-open is set by
+   library-mobile.js (setupModalNavHiding): a body:has() rule restyled the whole page on every card added. */
+html.cl-mobile.cl-modal-open .mobile-bottom-nav {
     transform: translateY(120%) !important;
     opacity: 0;
     pointer-events: none;
@@ -3814,3 +3804,4 @@ html.cl-mobile .cl-list-page {
 }
 html.cl-mobile .cl-list-page:disabled { opacity: 0.35; }
 .cl-list-range { font-size: var(--font-sm); color: var(--text-secondary); }
+

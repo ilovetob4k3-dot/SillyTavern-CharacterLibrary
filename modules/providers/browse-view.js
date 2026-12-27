@@ -1570,16 +1570,18 @@ export class BrowseView {
         // :not(.loaded) keeps getBoundingClientRect off already-loaded cards; on a deep grid
         // this scan ran over every card ever appended and was the main forced-layout source.
         const images = container.querySelectorAll('.browse-card-image:not(.loaded) img[data-src]');
+        // Measure every card first, then load: loadImage writes the img's style, so measuring after it
+        // made the browser redo the layout once per card. Measure the card, not the img: cards are
+        // content-visibility: auto, and asking where something inside one is forces it to render.
+        const due = [];
         for (const img of images) {
             if (img.dataset.failed) continue;
-            const rect = img.getBoundingClientRect();
-            if (rect.bottom > -160 && rect.top < preloadBottom) {
-                const realSrc = img.dataset.src;
-                if (realSrc && img.src !== realSrc) {
-                    BrowseView.loadImage(img, realSrc);
-                }
-            }
+            const realSrc = img.dataset.src;
+            if (!realSrc || img.src === realSrc) continue;
+            const rect = (img.closest('.browse-card') || img).getBoundingClientRect();
+            if (rect.bottom > -160 && rect.top < preloadBottom) due.push(img);
         }
+        for (const img of due) BrowseView.loadImage(img, img.dataset.src);
     }
 
     /**
