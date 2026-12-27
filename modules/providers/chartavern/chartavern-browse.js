@@ -891,10 +891,6 @@ function initCtView() {
     if (delegatesInitialized) return;
     delegatesInitialized = true;
 
-    // Convert native selects to styled custom dropdowns
-    const sortEl = document.getElementById('ctSortSelect');
-    if (sortEl) CoreAPI.initCustomSelect?.(sortEl);
-
     // Grid card click → open preview (delegation)
     const grid = document.getElementById('ctGrid');
     if (grid) {

@@ -764,10 +764,6 @@ class ChubBrowseView extends BrowseView {
     init() {
         super.init();
         initChubView();
-        this._registerDropdownDismiss([
-            { dropdownId: 'chubFiltersDropdown', buttonId: 'chubFiltersBtn' },
-            { dropdownId: 'chubTagsDropdown', buttonId: 'chubTagsBtn' },
-        ]);
     }
 
     getSearchModes() { return ['character', 'creator']; }
@@ -871,10 +867,6 @@ class ChubBrowseView extends BrowseView {
         }
     }
 
-    closeDropdowns() {
-        document.getElementById('chubTagsDropdown')?.classList.add('hidden');
-        document.getElementById('chubFiltersDropdown')?.classList.add('hidden');
-    }
 }
 
 // ========================================
@@ -1320,8 +1312,6 @@ function clearChubToken() {
 
     if (chubFilterFavorites) {
         chubFilterFavorites = false;
-        const favCheckbox = document.getElementById('chubFilterFavorites');
-        if (favCheckbox) favCheckbox.checked = false;
         updateChubFiltersButtonState();
     }
 
@@ -1464,12 +1454,6 @@ async function switchChubViewMode(mode) {
         browseSection?.classList.remove('hidden');
         timelineSection?.classList.add('hidden');
         
-        // Show advanced options (API-only params) in browse mode
-        const advancedOpts = document.getElementById('chubAdvancedOptions');
-        const advancedDivider = document.getElementById('chubAdvancedDivider');
-        if (advancedOpts) advancedOpts.style.display = '';
-        if (advancedDivider) advancedDivider.style.display = '';
-        
         const grid = document.getElementById('chubGrid');
         if (grid) {
             renderSkeletonGrid(grid);
@@ -1482,12 +1466,6 @@ async function switchChubViewMode(mode) {
     } else if (mode === 'timeline') {
         browseSection?.classList.add('hidden');
         timelineSection?.classList.remove('hidden');
-        
-        // Hide advanced options (sort direction, token limits) - not applicable to timeline
-        const advancedOpts = document.getElementById('chubAdvancedOptions');
-        const advancedDivider = document.getElementById('chubAdvancedDivider');
-        if (advancedOpts) advancedOpts.style.display = 'none';
-        if (advancedDivider) advancedDivider.style.display = 'none';
         
         // If favorites filter is enabled, fetch the favorite IDs first
         if (chubFilterFavorites && chubToken) {
