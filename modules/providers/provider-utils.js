@@ -215,6 +215,86 @@ export function proxyEncode(url) {
     return encodeURIComponent(url).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
 }
 
+// ── A source's own Authorization behind a SillyTavern login ───────────────────────────────────
+// Behind the CL app's login gate (or ST's own basic auth) the browser sends the login in the
+// Authorization header of every request to SillyTavern. A site request that sets its own
+// Authorization replaces it on the way through ST's /proxy/, and the gate refuses it (401). Such a
+// request goes through cl-helper's relay (1.18.0+) instead, the site's token in X-CL-Auth.
+const AUTH_RELAY_SINCE = '1.18.0';
+let _stLogin = null;      // { basic, relay } once cl-helper has answered
+let _stLoginProbe = null;
+
+/** Forget what cl-helper said about the login (tests; and after cl-helper is updated). */
+export function resetStLoginCheck() {
+    _stLogin = null;
+    _stLoginProbe = null;
+}
+
+function versionAtLeast(version, want) {
+    const a = String(version || '').split('.').map(n => parseInt(n, 10) || 0);
+    const b = want.split('.').map(Number);
+    for (let i = 0; i < 3; i++) if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i];
+    return true;
+}
+
+/** @returns {Promise<{basic: boolean, relay: boolean}>} whether ST sits behind a Basic login, and whether cl-helper can relay */
+async function stLoginState() {
+    if (_stLogin) return _stLogin;
+    if (!_stLoginProbe) {
+        _stLoginProbe = (async () => {
+            try {
+                const r = await CoreAPI.apiRequest(`${CL_HELPER_PLUGIN_BASE}/health`);
+                const d = r.ok ? await r.json().catch(() => null) : null;
+                // only a definite answer is kept; a failed probe is asked again next time
+                if (d?.ok) _stLogin = { basic: !!d.basicAuth, relay: versionAtLeast(d.version, AUTH_RELAY_SINCE) };
+                return _stLogin || { basic: false, relay: false };
+            } catch {
+                return { basic: false, relay: false };
+            } finally {
+                _stLoginProbe = null;
+            }
+        })();
+    }
+    return _stLoginProbe;
+}
+
+function headerPairs(headers) {
+    if (!headers) return [];
+    if (typeof headers.forEach === 'function' && !Array.isArray(headers)) {
+        const out = [];
+        headers.forEach((value, name) => out.push([name, value]));
+        return out;
+    }
+    return Array.isArray(headers) ? headers : Object.entries(headers);
+}
+
+/** The relay's form of a request: its own Authorization apart, its body as text; null if it can't go. */
+function relayable(url, opts) {
+    let auth = null;
+    const headers = {};
+    for (const [name, value] of headerPairs(opts.headers)) {
+        if (/^authorization$/i.test(name)) auth = String(value);
+        else headers[name] = String(value);
+    }
+    if (!auth) return null;
+    let body = opts.body ?? null;
+    if (body instanceof URLSearchParams) {
+        if (!Object.keys(headers).some(h => /^content-type$/i.test(h))) headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+        body = body.toString();
+    }
+    if (body != null && typeof body !== 'string') return null; // files and forms keep ST's proxy
+    return { auth, data: { url, method: String(opts.method || 'GET').toUpperCase(), headers, body } };
+}
+
+async function fetchThroughRelay(req, opts) {
+    const r = await CoreAPI.apiRequest(`${CL_HELPER_PLUGIN_BASE}/auth-relay`, 'POST', req.data, {
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CoreAPI.getCSRFToken?.() || '', 'X-CL-Auth': req.auth },
+        signal: opts.signal,
+    });
+    if (!r.ok) throw httpFailureError(r.status, await r.text().catch(() => ''));
+    return r;
+}
+
 /**
  * Fetch with automatic CORS proxy fallback.
  * Remembers origins that need proxying to avoid redundant direct attempts.
@@ -236,6 +316,16 @@ export async function fetchWithProxy(url, opts = {}) {
         if (directResponse) {
             if (!directResponse.ok) throw httpFailureError(directResponse.status, await directResponse.text().catch(() => ''));
             return directResponse;
+        }
+    }
+    const relay = relayable(url, opts);
+    if (relay) {
+        const login = await stLoginState();
+        if (login.basic) {
+            if (!login.relay) {
+                throw classifiedError('Update cl-helper (Settings → Info): signed-in requests need it while SillyTavern is behind a login.', 401, '');
+            }
+            return fetchThroughRelay(relay, opts);
         }
     }
     let r;

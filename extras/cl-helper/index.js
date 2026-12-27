@@ -934,6 +934,72 @@ export async function readAppSignin(site, page) {
     return token ? { ok: true, value: token } : { ok: false, signedIn: false };
 }
 
+// ── Relay for a source's own Authorization behind a SillyTavern login ────────────────────────
+// Behind the CL app's login gate (or ST's own basic auth) every request to SillyTavern carries the
+// login in its Authorization header, so a site request with its own Authorization cannot go through
+// ST's /proxy/: the browser replaces the login with the site's token and the gate refuses it. CL
+// sends such a request here instead, the site's token in X-CL-Auth, and cl-helper sets it on the
+// way out. Only to the sources' API hosts, over https.
+const AUTH_RELAY_HOSTS = new Set([
+    'api.wyvern.chat',
+    'api.chub.ai',
+    'gateway.chub.ai',
+    'server.pygmalion.chat',
+    'search.jannyai.com',
+    'datacat.run',
+    'mcmzxtzommpnxkynddbo.supabase.co', // JanitorAI's sign-in, used by DataCat
+]);
+const AUTH_RELAY_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
+// never forwarded: the login, cookies, and what the outgoing request sets itself
+const AUTH_RELAY_DROP = /^(?:authorization|cookie|host|connection|content-length|transfer-encoding|origin|referer|x-csrf-token|x-cl-auth|proxy-.*|sec-.*)$/i;
+
+/** The relayed request's headers: what CL sent, less AUTH_RELAY_DROP, plus the site's token. */
+function authRelayHeaders(sent, auth) {
+    const out = {};
+    let n = 0;
+    for (const [name, value] of Object.entries(sent && typeof sent === 'object' ? sent : {})) {
+        if (AUTH_RELAY_DROP.test(name) || typeof value !== 'string' || value.length > 8192) continue;
+        if (++n > 40) break;
+        out[name] = value;
+    }
+    out.Authorization = auth;
+    return out;
+}
+
+function registerAuthRelayRoutes(router) {
+    /** POST /auth-relay { url, method, headers, body } + X-CL-Auth → the site's answer as it came. */
+    router.post('/auth-relay', async (req, res) => {
+        const auth = req.headers?.['x-cl-auth'];
+        if (typeof auth !== 'string' || !auth.trim() || auth.length > 4096) return res.status(400).json({ error: 'Missing or invalid X-CL-Auth' });
+        const { url, method = 'GET', headers, body } = req.body || {};
+        const verb = String(method).toUpperCase();
+        if (!AUTH_RELAY_METHODS.has(verb)) return res.status(400).json({ error: 'Method not allowed' });
+        let target;
+        try { target = new URL(String(url)); } catch { return res.status(403).json({ error: 'Relay target not allowed' }); }
+        if (target.protocol !== 'https:' || target.port || target.username || target.password || !AUTH_RELAY_HOSTS.has(target.hostname)) {
+            return res.status(403).json({ error: 'Relay target not allowed' });
+        }
+        if (body != null && (typeof body !== 'string' || body.length > 2 * 1024 * 1024)) return res.status(400).json({ error: 'Body must be text under 2 MB' });
+        try {
+            const response = await fetch(target.toString(), {
+                method: verb,
+                headers: authRelayHeaders(headers, auth),
+                body: body != null && verb !== 'GET' ? body : undefined,
+                redirect: 'follow',
+            });
+            res.status(response.status);
+            const contentType = response.headers.get('content-type') || '';
+            if (contentType) res.set('Content-Type', contentType);
+            if (response.status === 204) return res.end();
+            if (contentType.includes('json') || contentType.startsWith('text/')) res.send(await response.text());
+            else res.send(Buffer.from(await response.arrayBuffer()));
+        } catch (err) {
+            console.warn(`[cl-helper] Auth relay to ${target.hostname} failed:`, err.message);
+            res.status(502).json({ error: `Failed to reach ${target.hostname}` });
+        }
+    });
+}
+
 function registerAppSigninRoutes(router) {
     /** POST /app-signin-read { site } → readAppSignin's answer, from the app's browser. */
     router.post('/app-signin-read', async (req, res) => {
@@ -5602,6 +5668,7 @@ export async function init(stRouter) {
     registerDropboxRoutes(router);
     registerJanitoraiBrowserRoutes(router);
     registerAppSigninRoutes(router);
+    registerAuthRelayRoutes(router);
 
     console.log('[cl-helper] Character Library helper plugin loaded');
 
