@@ -1851,8 +1851,50 @@ function clHelperFallbackUpdateFiles(runningVersion) {
         : ['package.json', 'index.js'];
 }
 
+/**
+ * The Jiuguan CL app's bridge when it can update cl-helper itself (updateClHelper), on this page or
+ * on SillyTavern's when CL is its iframe; null anywhere else.
+ */
+function clHelperAppUpdater(win) {
+    for (const w of [win, (() => { try { return win?.top; } catch { return null; } })()]) {
+        if (typeof w?.TavernDroidNative?.updateClHelper === 'function') return w.TavernDroidNative;
+    }
+    return null;
+}
+
+/**
+ * Update inside the app: the app copies the newest cl-helper from Character Library into the
+ * plugins folder (as App settings' Install cl-helper does), turns plugins on and restarts
+ * SillyTavern; the app reloads this page when it is back. Nothing is left to the person to restart.
+ */
+async function performClHelperAppUpdate(btn, bridge) {
+    const origHtml = btn.innerHTML;
+    const bundled = await _fetchBundledClHelperVersion().catch(() => null);
+    const confirmed = await showConfirm({
+        title: 'Update cl-helper?',
+        icon: 'fa-solid fa-arrows-rotate',
+        confirmLabel: 'Update and restart',
+        cancelLabel: 'Cancel',
+        content: [{ type: 'note', text: `The app copies cl-helper${bundled ? ` v${bundled}` : ''} from Character Library into SillyTavern's plugins (the old files are kept as .bak) and restarts SillyTavern. This page reloads by itself when it's back.` }],
+    });
+    if (!confirmed) return;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Updating...';
+    let answer = null;
+    try { answer = JSON.parse(String(bridge.updateClHelper())); } catch (e) { answer = { ok: false, error: e.message }; }
+    if (answer?.ok) {
+        showToast(`cl-helper v${answer.version || bundled || ''} installed. SillyTavern is restarting…`, 'success', 8000);
+        return;
+    }
+    showToast(`Update failed: ${answer?.error || 'the app did not say why'}`, 'error', 8000);
+    btn.disabled = false;
+    btn.innerHTML = origHtml;
+}
+
 async function performClHelperSelfUpdate(btn) {
     if (!btn) return;
+    const appBridge = clHelperAppUpdater(typeof window !== 'undefined' ? window : null);
+    if (appBridge) return performClHelperAppUpdate(btn, appBridge);
     const origHtml = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Preparing...';

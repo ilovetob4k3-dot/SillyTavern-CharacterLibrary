@@ -61,7 +61,7 @@ test('the /health check passes incomplete on to the banner', async () => {
 
 function dialogFns(routes, files = {}) {
     let shown = null;
-    const ctx = loadFunctions(LIBRARY, ['performClHelperSelfUpdate', 'compareVersions', 'clHelperFallbackUpdateFiles'], {
+    const ctx = loadFunctions(LIBRARY, ['performClHelperSelfUpdate', 'performClHelperAppUpdate', 'clHelperAppUpdater', 'compareVersions', 'clHelperFallbackUpdateFiles'], {
         document: dom().document,
         apiRequest: async (url) => (routes[url] ? routes[url]() : json({}, 404)),
         fetch: async (url) => {
@@ -147,4 +147,47 @@ test('a browser, or the upstream Jiuguan app, keeps the setup guide', async () =
         assert.equal(els.clHelperMissingGuide.classList.contains('cl-hidden'), false);
         assert.equal(els.clHelperMissingApp.classList.contains('cl-hidden'), true);
     }
+});
+
+// Inside the Jiuguan CL app, Update asks the app to do it: the app copies the newest cl-helper from
+// Character Library and restarts SillyTavern itself, so there is no restart left to the person.
+function appDialogFns(answer, { confirm = true } = {}) {
+    let shown = null;
+    const toasts = [];
+    const asked = [];
+    const calls = [];
+    const ctx = loadFunctions(LIBRARY, ['performClHelperSelfUpdate', 'performClHelperAppUpdate', 'clHelperAppUpdater', 'compareVersions', 'clHelperFallbackUpdateFiles'], {
+        document: dom().document,
+        window: { TavernDroidNative: { updateClHelper() { calls.push('update'); return answer; } } },
+        apiRequest: async (url) => { asked.push(url); return json({}, 404); },
+        fetch: async () => ({ ok: false, status: 404 }),
+        _fetchBundledClHelperVersion: async () => '1.18.0',
+        showConfirm: async (opts) => { shown = opts; return confirm; },
+        showToast: (msg, type) => toasts.push([type, msg]),
+    });
+    const btn = { innerHTML: 'Update', disabled: false };
+    return { run: () => ctx.performClHelperSelfUpdate(btn), shown: () => shown, toasts, asked, calls, btn };
+}
+
+test('in the app: Update asks the app, which copies cl-helper and restarts SillyTavern itself', async () => {
+    const t = appDialogFns('{"ok":true,"version":"1.18.0"}');
+    await t.run();
+    assert.match(JSON.stringify(t.shown()), /restarts SillyTavern/);
+    assert.deepEqual(t.calls, ['update']);
+    assert.equal(t.asked.some(u => u.includes('self-update')), false, 'cl-helper is not asked to copy itself');
+    assert.ok(t.toasts.some(([type, msg]) => type === 'success' && /1\.18\.0/.test(msg) && /restart/i.test(msg)), JSON.stringify(t.toasts));
+});
+
+test('in the app: what the app could not do is shown, and the button comes back', async () => {
+    const t = appDialogFns('{"ok":false,"error":"Character Library\'s copy of cl-helper wasn\'t found"}');
+    await t.run();
+    assert.ok(t.toasts.some(([type, msg]) => type === 'error' && /wasn't found/.test(msg)), JSON.stringify(t.toasts));
+    assert.equal(t.btn.disabled, false);
+    assert.equal(t.btn.innerHTML, 'Update');
+});
+
+test('in the app: Cancel does nothing', async () => {
+    const t = appDialogFns('{"ok":true}', { confirm: false });
+    await t.run();
+    assert.deepEqual(t.calls, []);
 });
