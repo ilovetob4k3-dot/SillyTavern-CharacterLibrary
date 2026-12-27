@@ -7,8 +7,8 @@
     <meta name="referrer" content="no-referrer">
     <meta name="character-library" content="1"><!-- marker for the optional JanitorAI bridge userscript -->
     <title>SillyTavern Character Library</title>
-    <link rel="stylesheet" href="library.css?v=110">
-    <link rel="stylesheet" href="library-mobile.css?v=38">
+    <link rel="stylesheet" href="library.css?v=111">
+    <link rel="stylesheet" href="library-mobile.css?v=39">
     <!-- Noto Sans from SillyTavern's bundled webfonts -->
     <link rel="stylesheet" href="/webfonts/NotoSans/stylesheet.css">
     <!-- Font Awesome from SillyTavern's bundled copy (solid + brands faces; the regular face is vendored, its font-face lives in library.css) -->
@@ -3660,9 +3660,7 @@ https://jannyai.com/characters/uuid_slug
         </div>
     </nav>
 
-    <!-- Mobile floating action button: per-view primary action. JS configures icon+behavior per view. -->
-
-    <!-- Mobile Online search overlay, spawned by the FAB on Online view. -->
+    <!-- Mobile Online search overlay, opened from the search bar on Online for sources without a filter sheet. -->
     <div id="mobileOnlineSearchOverlay" class="mobile-online-search-overlay hidden" aria-hidden="true">
         <div class="mobile-online-search-panel" role="dialog" aria-label="Search online characters">
             <header class="mobile-online-search-header">
@@ -3697,7 +3695,7 @@ https://jannyai.com/characters/uuid_slug
 
     <!-- Scripts -->
     <script src="library.js?v=200"></script>
-    <script type="module" src="../modules/module-loader.js?v=51"></script>
-    <script src="library-mobile.js?v=26"></script>
+    <script type="module" src="../modules/module-loader.js?v=52"></script>
+    <script src="library-mobile.js?v=27"></script>
 </body>
 </html>
