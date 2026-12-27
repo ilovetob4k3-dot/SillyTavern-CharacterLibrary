@@ -400,3 +400,9 @@ test('tagPicker: the empty-box heading comes from emptyTitle, "Popular tags" by 
     assert.doesNotMatch(text(one(all, {}, { tags: [] })), /Popular tags/);
     assert.match(text(one(all, { _ui: { text: { tags: 'elf' } } }, { tags: [] })), /Matching tags/);
 });
+
+test('numbers: a help line under the boxes when the section has one', () => {
+    const html = one({ type: 'numbers', items: [{ key: 'n', label: 'N' }], help: (s) => s.n ? `n is ${s.n}` : null }, { n: 3 });
+    assert.match(text(html), /n is 3/);
+    assert.doesNotMatch(one({ type: 'numbers', items: [{ key: 'n', label: 'N' }], help: () => null }, {}), /fs-help/);
+});

@@ -74,13 +74,13 @@ function switches({ items }, state) {
 }
 
 /** Number boxes side by side; an empty box stands for null (data-fs-number makes parseAction read a number). */
-function numbers({ items }, state) {
+function numbers({ items, help }, state) {
     return section('numbers', '<div class="fs-number-row">' + items.map(({ key, label, placeholder = '' }) => {
         const value = getPath(state, key);
         return `<label class="fs-field"><span class="fs-label">${esc(label)}</span>`
             + `<input type="number" inputmode="numeric" min="0" class="fs-input"${data({ fsAction: 'set', key, fsNumber: '1' })}`
             + ` value="${esc(value ?? '')}" placeholder="${esc(placeholder)}"></label>`;
-    }).join('') + '</div>');
+    }).join('') + '</div>' + line('fs-help', help?.(state)));
 }
 
 const toggleChip = (attrs, label, pressed, disabled) =>
