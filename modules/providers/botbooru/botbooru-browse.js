@@ -771,6 +771,10 @@ class BotbooruBrowseView extends BrowseView {
                         <label for="botbooruPasswordInput">Password</label>
                         <input type="password" id="botbooruPasswordInput" class="glass-input" placeholder="Password" autocomplete="current-password">
                     </div>
+                    <label class="checkbox-label" style="margin-top: 8px;">
+                        <input type="checkbox" id="botbooruRememberInput" checked> Stay signed in
+                    </label>
+                    <p class="browse-app-signin-hint">Keeps your username and password in CL's settings on this device, so CL signs in again before the 90-day token runs out.</p>
                     <div class="browse-login-status" id="botbooruLoginStatus" style="display:none;"></div>
                 </div>
 
@@ -1399,7 +1403,11 @@ async function loginToBotbooru() {
 
         // New token = possibly a different account; re-sync the content switches
         // and drop the cached identity/follows on next use
-        setSettings({ botbooruToken: data.access_token, botbooruNsfwAccountSynced: false, botbooruUseTagWeights: false });
+        const remember = document.getElementById('botbooruRememberInput')?.checked !== false;
+        setSettings({
+            botbooruToken: data.access_token, botbooruNsfwAccountSynced: false, botbooruUseTagWeights: false,
+            botbooruUsername: username, botbooruPassword: remember ? password : null, botbooruRememberCredentials: remember,
+        });
         bbMyUserId = null;
         bbFollowedUsers = null;
         bbFollowedTagsMap = null;

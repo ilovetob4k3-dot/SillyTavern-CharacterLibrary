@@ -543,6 +543,9 @@ const DEFAULT_SETTINGS = {
     datacatJanitoraiToken: null,
     datacatJanitoraiRefreshToken: null,
     saucepanToken: null,
+    saucepanHandle: null,
+    saucepanPassword: null,
+    saucepanRememberCredentials: true,
     // Capture through the user's own endpoint (extras/cl-capture): link, when, how many sends.
     saucepanCaptureLink: '',
     saucepanCaptureOnImport: true,
@@ -567,6 +570,7 @@ const DEFAULT_SETTINGS = {
     botbooruToken: null,
     botbooruUsername: null,
     botbooruPassword: null,
+    botbooruRememberCredentials: true,
     botbooruTrackDownloads: true,
     botbooruMinTokens: 0,
     botbooruNsfw: false,
@@ -2075,6 +2079,7 @@ function setupSettingsModal() {
     const saucepanHandleInput = document.getElementById('settingsSaucepanHandle');
     const saucepanPasswordInput = document.getElementById('settingsSaucepanPassword');
     const saucepanTokenInput = document.getElementById('settingsSaucepanToken');
+    const saucepanRememberCheckbox = document.getElementById('settingsSaucepanRememberCredentials');
     const toggleSaucepanTokenVisibility = document.getElementById('toggleSaucepanTokenVisibility');
     const saucepanPluginBanner = document.getElementById('saucepanPluginBanner');
     const saucepanSettingsFields = document.getElementById('saucepanSettingsFields');
@@ -2674,6 +2679,9 @@ function setupSettingsModal() {
         if (wyvernRememberCredsCheckbox) wyvernRememberCredsCheckbox.checked = getSetting('wyvernRememberCredentials') || false;
         if (datacatTokenInput) datacatTokenInput.value = getSetting('datacatToken') || '';
         if (saucepanTokenInput) saucepanTokenInput.value = getSetting('saucepanToken') || '';
+        if (saucepanHandleInput) saucepanHandleInput.value = getSetting('saucepanHandle') || '';
+        if (saucepanPasswordInput) saucepanPasswordInput.value = getSetting('saucepanPassword') || '';
+        if (saucepanRememberCheckbox) saucepanRememberCheckbox.checked = getSetting('saucepanRememberCredentials') !== false;
         // Not just field repopulation: this also re-reads the managed browser's live state, which
         // can have started or idle-stopped since the panel was last built.
         refreshJanitoraiSettingsUi();
@@ -3691,6 +3699,11 @@ function setupSettingsModal() {
             wyvernEmail: wyvernEmailInput ? (wyvernEmailInput.value || null) : null,
             wyvernPassword: wyvernPasswordInput ? (wyvernPasswordInput.value || null) : null,
             wyvernRememberCredentials: wyvernRememberCredsCheckbox ? wyvernRememberCredsCheckbox.checked : false,
+            ...(saucepanRememberCheckbox ? {
+                saucepanRememberCredentials: saucepanRememberCheckbox.checked,
+                saucepanHandle: saucepanHandleInput?.value.trim() || getSetting('saucepanHandle') || null,
+                saucepanPassword: saucepanRememberCheckbox.checked ? (saucepanPasswordInput?.value || getSetting('saucepanPassword') || null) : null,
+            } : {}),
             duplicateMinScore: parseInt(minScoreSlider.value),
             possibleMatchMinScore: possibleMatchScoreSlider ? parseInt(possibleMatchScoreSlider.value) : 65,
             importDirectDownloads: importDirectDownloadsCheckbox ? importDirectDownloadsCheckbox.checked : false,
@@ -4379,11 +4392,12 @@ function setupSettingsModal() {
             saucepanLoginBtn.disabled = true;
             saucepanLoginBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
             try {
-                const result = await window.saucepanLogin(handle, password);
+                const remember = saucepanRememberCheckbox ? saucepanRememberCheckbox.checked : true;
+                const result = await window.saucepanLogin(handle, password, { remember });
                 if (result?.ok && result.token) {
                     if (saucepanTokenInput) saucepanTokenInput.value = result.token;
-                    if (saucepanPasswordInput) saucepanPasswordInput.value = '';
-                    showToast('Saucepan login successful!', 'success');
+                    if (saucepanPasswordInput && !remember) saucepanPasswordInput.value = '';
+                    showToast(remember ? 'Signed in to Saucepan. CL will keep you signed in.' : 'Saucepan login successful!', 'success');
                 } else {
                     showToast(`Saucepan login failed: ${result?.error || 'unknown error'}`, 'error');
                 }
@@ -4499,7 +4513,8 @@ function setupSettingsModal() {
                 if (window.saucepanClearSession) await window.saucepanClearSession();
                 else setSetting('saucepanToken', null);
                 if (saucepanTokenInput) saucepanTokenInput.value = '';
-                showToast('Saucepan token cleared', 'info');
+                if (saucepanPasswordInput) saucepanPasswordInput.value = '';
+                showToast('Signed out of Saucepan', 'info');
             } catch (err) {
                 showToast(`Clear error: ${err.message}`, 'error');
             }

@@ -25,6 +25,7 @@ import {
     isCtSessionActive,
     getCtCharName,
 } from './chartavern-api.js';
+import { appSigninAvailable, openAppSignin, readAppSignin } from '../app-signin.js';
 
 const {
     onElement: on,
@@ -989,6 +990,7 @@ function initCtView() {
         });
 
         on('ctLogoutBtn', 'click', () => ctLogoutAction());
+        on('ctAppSigninBtn', 'click', () => ctSignInThroughApp());
 
         // Enter key on cookie field
         on('ctCookieInput', 'keydown', (e) => {
@@ -1113,6 +1115,50 @@ function updateCtLoginUI() {
     if (logoutBtn) logoutBtn.style.display = sessionActive ? '' : 'none';
     if (saveBtn) saveBtn.style.display = sessionActive ? 'none' : '';
     if (cookieFields) cookieFields.style.display = sessionActive ? 'none' : '';
+
+    const appRow = document.getElementById('ctAppSigninRow');
+    if (appRow) appRow.style.display = !sessionActive && ctPluginAvailable && appSigninAvailable() ? '' : 'none';
+    const appBtn = document.getElementById('ctAppSigninBtn');
+    if (appBtn) appBtn.disabled = ctLoginInProgress;
+}
+
+/** In the CL app: the person signs in on CharacterTavern's own page, then CL takes the session from there. */
+async function ctSignInThroughApp() {
+    if (ctLoginInProgress) return;
+    const opened = await openAppSignin('chartavern');
+    if (!opened) {
+        showToast('The app could not open its sign-in window.', 'error');
+        return;
+    }
+    const got = await readAppSignin(apiRequest, 'chartavern');
+    if (!got.ok) {
+        showToast(got.signedIn === false
+            ? 'Not signed in to CharacterTavern yet. Tap Sign in again, sign in on the page, then tap Done.'
+            : `Couldn't read the sign-in: ${got.error || 'unknown error'}`, 'warning', 6000);
+        return;
+    }
+    await saveCookieAndConnect(`session=${got.value}`);
+}
+
+/**
+ * When the kept session is refused: inside the app, take a newer one from the app's browser if the
+ * person signed in there since. Quiet; true when CL is signed in again.
+ */
+async function ctRenewFromApp(refused) {
+    if (!appSigninAvailable()) return false;
+    const got = await readAppSignin(apiRequest, 'chartavern');
+    if (!got.ok) return false;
+    const cookieStr = `session=${got.value}`;
+    if (cookieStr === refused) return false;
+    const set = await ctSetCookie(apiRequest, cookieStr);
+    if (!set.ok) return false;
+    const validation = await ctValidateSession(apiRequest);
+    if (!validation.valid) return false;
+    setSetting('ctCookie', cookieStr);
+    ctNsfwEnabled = getSetting('ctNsfw') === true && validation.hasNsfw !== false;
+    updateNsfwToggle();
+    debugLog('[CTAuth] Renewed the session from the app\'s browser');
+    return true;
 }
 
 async function saveCookieAndConnect(cookieStr) {
@@ -1192,6 +1238,7 @@ async function tryCheckSession() {
                 return;
             }
             debugLog('[CTAuth] Session cookies expired:', validation.reason);
+            if (validation.definitive && await ctRenewFromApp(getSetting('ctCookie'))) return;
             await ctLogout(apiRequest);
             ctNsfwEnabled = false;
             // Only a DEFINITIVE rejection (CT answered and refused) may destroy the persisted
@@ -1233,6 +1280,7 @@ async function tryCheckSession() {
                     debugLog('[CTAuth] Saved-cookie validation transient failure, keeping cookie:', validation.reason);
                     return;
                 }
+                if (validation.definitive && await ctRenewFromApp(savedCookie)) return;
                 await ctLogout(apiRequest);
                 if (validation.definitive) {
                     // This clear used to be silent, which read as the cookie vanishing for no
@@ -1393,11 +1441,19 @@ class ChartavernBrowseView extends BrowseView {
                 </p>
                 <p class="browse-login-info">
                     <i class="fa-solid fa-cookie-bite" style="color: var(--accent);"></i>
-                    <strong>Optional:</strong> Paste your session cookies to see NSFW-tagged content.
+                    <strong>Optional:</strong> Sign in, or paste your session cookie, to see NSFW-tagged content.
                 </p>
 
                 <!-- Session status -->
                 <div id="ctSessionStatus" class="pyg-auth-status" style="display:none;"></div>
+
+                <!-- In the CL app: sign in on the site itself; CL keeps the session alive after -->
+                <div id="ctAppSigninRow" class="browse-app-signin" style="display:none;">
+                    <button id="ctAppSigninBtn" class="action-btn primary">
+                        <i class="fa-solid fa-right-to-bracket"></i> Sign in on CharacterTavern
+                    </button>
+                    <p class="browse-app-signin-hint">Opens CharacterTavern's own sign-in page. Sign in there, then tap Done. CL keeps you signed in after that.</p>
+                </div>
 
                 <!-- Cookie form (requires cl-helper plugin) -->
                 <div class="pyg-login-section">
@@ -1426,7 +1482,7 @@ class ChartavernBrowseView extends BrowseView {
                                         <li>Find the <code>session</code> cookie for <code>character-tavern.com</code></li>
                                         <li>Copy and paste the value here</li>
                                     </ol>
-                                    <p class="ct-cookie-note"><i class="fa-solid fa-clock"></i> The session cookie expires after ~10 days. You'll need to re-paste when it expires.</p>
+                                    <p class="ct-cookie-note"><i class="fa-solid fa-clock"></i> CL renews the session each time it starts. If you don't open CL for about 10 days, it runs out and needs pasting again.</p>
                                 </details>
                             </div>
                         </div>

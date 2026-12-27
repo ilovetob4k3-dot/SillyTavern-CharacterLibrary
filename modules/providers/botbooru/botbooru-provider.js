@@ -9,6 +9,7 @@ import { ProviderBase } from '../provider-interface.js';
 import CoreAPI from '../../core-api.js';
 import { assignGalleryId, importFromPng, slugify } from '../provider-utils.js';
 import botbooruBrowseView, { openBotbooruLoginModal } from './botbooru-browse.js';
+import { renewBotbooruIfDue } from './botbooru-renew.js';
 import {
     initBotbooruApi,
     BOTBOORU_BASE,
@@ -76,6 +77,11 @@ class BotbooruProvider extends ProviderBase {
             apiRequest: coreAPI.apiRequest,
             getCSRFToken: coreAPI.getCSRFToken,
         });
+        // "Stay signed in": a token within a week of running out is renewed with the kept details.
+        // Not awaited: provider init is on the boot path, and cl-helper may be absent.
+        renewBotbooruIfDue({ getSetting: coreAPI.getSetting, setSettings: coreAPI.setSettings, apiRequest: coreAPI.apiRequest })
+            .then(r => { if (r === 'renewed' || r === 'failed') coreAPI.debugLog?.(`[Botbooru] Sign-in renewal: ${r}`); })
+            .catch(() => {});
     }
 
     async activate(container, options = {}) {
