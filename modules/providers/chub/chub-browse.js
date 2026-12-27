@@ -361,7 +361,7 @@ class ChubBrowseView extends BrowseView {
         let s = state;
         // favorites and Following both need the Chub token
         if ((s.favorites || s.view === 'timeline') && !chubToken) {
-            showToast(`Your Chub token is needed for ${s.view === 'timeline' ? 'Following' : 'favorites'}. Add it here.`, 'warning');
+            showToast(`${s.view === 'timeline' ? 'Following' : 'Favorites'} needs you signed in to Chub.`, 'warning');
             openChubTokenModal();
             s = { ...s, favorites: false, view: 'browse' };
         }
@@ -577,16 +577,8 @@ class ChubBrowseView extends BrowseView {
                 </p>
                 <p class="browse-login-info">
                     <i class="fa-solid fa-key" style="color: var(--accent);"></i>
-                    <strong>Optional:</strong> Sign in, or add your URQL_TOKEN, to access your favorites and restricted content.
+                    <strong>Optional:</strong> Add your URQL_TOKEN to access your favorites and restricted content.
                 </p>
-
-                <!-- In the CL app: sign in on chub.ai itself; CL reads the token the site keeps -->
-                <div id="chubAppSigninRow" class="browse-app-signin" style="display:none;">
-                    <button id="chubAppSigninBtn" class="action-btn primary">
-                        <i class="fa-solid fa-right-to-bracket"></i> Sign in on Chub
-                    </button>
-                    <p class="browse-app-signin-hint">Opens chub.ai in the app. Log in there, then tap Done. If Chub stops taking the token later, CL takes the new one from there by itself.</p>
-                </div>
 
                 <div class="browse-login-form">
                     <div class="form-group">
@@ -1020,7 +1012,7 @@ function initChubView() {
             
             // Timeline requires token
             if (newMode === 'timeline' && !chubToken) {
-                showToast('URQL token required for Timeline. Click the key icon to add your ChubAI token.', 'warning');
+                showToast('Following needs you signed in to Chub.', 'warning');
                 openChubTokenModal();
                 return;
             }
@@ -1202,7 +1194,6 @@ function initChubView() {
             }
         });
         on('chubSaveKeyBtn', 'click', saveChubToken);
-        on('chubAppSigninBtn', 'click', () => chubSignInThroughApp());
         on('chubClearKeyBtn', 'click', clearChubToken);
 
         window.registerOverlay?.({ id: 'chubCharModal', tier: 7, close: closeChubCharPreview });
@@ -1307,26 +1298,31 @@ function useChubToken(token) {
     view?.refreshSheetTop?.();
 }
 
-/** In the CL app: the person logs in on chub.ai itself, then CL reads the token the site keeps. */
+/**
+ * In the CL app (Settings' Sign in on Chub): the person logs in on chub.ai itself, then CL reads the
+ * token the site keeps. True when CL has it.
+ */
 async function chubSignInThroughApp() {
     const opened = await openAppSignin('chub');
     if (!opened) {
         showToast('The app could not open its sign-in window.', 'error');
-        return;
+        return false;
     }
     const got = await readAppSignin(CoreAPI.apiRequest, 'chub');
     if (!got.ok) {
         showToast(got.signedIn === false
             ? 'Not logged in to Chub yet. Tap Sign in again, log in on the page, then tap Done.'
             : `Couldn't read the sign-in: ${got.error || 'unknown error'}`, 'warning', 6000);
-        return;
+        return false;
     }
     useChubToken(got.value);
     hideModal('chubLoginModal');
     showToast('Signed in to Chub', 'success');
     if (chubViewMode === 'timeline') { chubTimelineCharacters = []; loadChubTimeline(); }
     else if (chubFilterFavorites) loadChubCharacters();
+    return true;
 }
+window.chubSignInThroughApp = chubSignInThroughApp;
 
 let chubRenewTried = 0;
 /**
@@ -1384,6 +1380,8 @@ function clearChubToken() {
 }
 
 export function openChubTokenModal() {
+    // Inside the CL app, signing in is Settings' (Sign in on Chub); go there instead
+    if (appSigninAvailable() && window.openSettingsToProvider?.('settingsChubSection')) return;
     const modal = document.getElementById('chubLoginModal');
     if (!modal) return;
     
@@ -1399,8 +1397,6 @@ export function openChubTokenModal() {
     if (clearBtn) {
         clearBtn.style.display = chubToken ? '' : 'none';
     }
-    const appRow = document.getElementById('chubAppSigninRow');
-    if (appRow) appRow.style.display = appSigninAvailable() ? '' : 'none';
     
     // Sync remember checkbox from saved setting
     const rememberCheckbox = document.getElementById('chubRememberKey');

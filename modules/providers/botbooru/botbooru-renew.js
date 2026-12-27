@@ -11,7 +11,7 @@ export function jwtExpiresAt(token) {
     if (!part) return null;
     try {
         const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
-        const json = typeof atob === 'function' ? atob(b64) : Buffer.from(b64, 'base64').toString('utf8');
+        const json = typeof atob === 'function' ? atob(b64) : globalThis.Buffer.from(b64, 'base64').toString('utf8');
         const exp = Number(JSON.parse(json)?.exp);
         return Number.isFinite(exp) && exp > 0 ? exp * 1000 : null;
     } catch {

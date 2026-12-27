@@ -64,6 +64,10 @@ let ctSearch = normalizeCtState({}).state;
  *  sign-in code below keeps it. */
 let ctNsfwEnabled = false;
 let ctNsfwWarnedThisSession = false;
+// Wired once per page: the grid's delegated handlers (cleared on a new DOM) and the preview and
+// sign-in boxes, which persist across source switches.
+let delegatesInitialized = false;
+let modalEventsAttached = false;
 let ctSelectedChar = null;
 let ctGridRenderedCount = 0;
 let ctLoadToken = 0; // Generation counter for search requests
@@ -990,7 +994,6 @@ function initCtView() {
         });
 
         on('ctLogoutBtn', 'click', () => ctLogoutAction());
-        on('ctAppSigninBtn', 'click', () => ctSignInThroughApp());
 
         // Enter key on cookie field
         on('ctCookieInput', 'keydown', (e) => {
@@ -1060,6 +1063,8 @@ async function askToSignInForNsfw() {
 // ========================================
 
 async function openCtLoginModal() {
+    // Inside the CL app, signing in is Settings' (Sign in on CharacterTavern); go there instead
+    if (appSigninAvailable() && window.openSettingsToProvider?.('settingsCtSection')) return;
     ctPluginAvailable = await checkCtPluginAvailable(apiRequest);
     const sessionActive = await checkCtSession(apiRequest);
     updateCtLoginUI();
@@ -1115,30 +1120,30 @@ function updateCtLoginUI() {
     if (logoutBtn) logoutBtn.style.display = sessionActive ? '' : 'none';
     if (saveBtn) saveBtn.style.display = sessionActive ? 'none' : '';
     if (cookieFields) cookieFields.style.display = sessionActive ? 'none' : '';
-
-    const appRow = document.getElementById('ctAppSigninRow');
-    if (appRow) appRow.style.display = !sessionActive && ctPluginAvailable && appSigninAvailable() ? '' : 'none';
-    const appBtn = document.getElementById('ctAppSigninBtn');
-    if (appBtn) appBtn.disabled = ctLoginInProgress;
 }
 
-/** In the CL app: the person signs in on CharacterTavern's own page, then CL takes the session from there. */
+/**
+ * In the CL app (Settings' Sign in on CharacterTavern): the person signs in on CharacterTavern's own
+ * page, then CL takes the session from there. True when CL is signed in.
+ */
 async function ctSignInThroughApp() {
-    if (ctLoginInProgress) return;
+    if (ctLoginInProgress) return false;
     const opened = await openAppSignin('chartavern');
     if (!opened) {
         showToast('The app could not open its sign-in window.', 'error');
-        return;
+        return false;
     }
     const got = await readAppSignin(apiRequest, 'chartavern');
     if (!got.ok) {
         showToast(got.signedIn === false
             ? 'Not signed in to CharacterTavern yet. Tap Sign in again, sign in on the page, then tap Done.'
             : `Couldn't read the sign-in: ${got.error || 'unknown error'}`, 'warning', 6000);
-        return;
+        return false;
     }
-    await saveCookieAndConnect(`session=${got.value}`);
+    return saveCookieAndConnect(`session=${got.value}`);
 }
+window.ctSignInThroughApp = ctSignInThroughApp;
+window.clAppSigninAvailable = () => appSigninAvailable();
 
 /**
  * When the kept session is refused: inside the app, take a newer one from the app's browser if the
@@ -1161,8 +1166,9 @@ async function ctRenewFromApp(refused) {
     return true;
 }
 
+/** Keeps `cookieStr` as the session if CharacterTavern takes it. True when connected. */
 async function saveCookieAndConnect(cookieStr) {
-    if (ctLoginInProgress) return;
+    if (ctLoginInProgress) return false;
 
     ctLoginInProgress = true;
     updateCtLoginUI();
@@ -1171,7 +1177,7 @@ async function saveCookieAndConnect(cookieStr) {
         const result = await ctSetCookie(apiRequest, cookieStr);
         if (!result.ok) {
             showToast(result.error || 'Failed to store cookies', 'error');
-            return;
+            return false;
         }
 
         // Validate the cookies work
@@ -1179,7 +1185,7 @@ async function saveCookieAndConnect(cookieStr) {
         if (!validation.valid) {
             showToast(`Cookie validation failed: ${validation.reason || 'unknown'}`, 'error');
             await ctLogout(apiRequest);
-            return;
+            return false;
         }
 
         // Save cookie string to settings
@@ -1188,7 +1194,9 @@ async function saveCookieAndConnect(cookieStr) {
         ctNsfwEnabled = getSetting('ctNsfw') === true;
         updateNsfwToggle();
 
-        if (validation.hasNsfw) {
+        if (validation.hasNsfw && !ctNsfwEnabled) {
+            showToast('Signed in to CharacterTavern. Turn on Show NSFW cards in Filters to see them.', 'success', 6000);
+        } else if (validation.hasNsfw) {
             showToast('Connected to CharacterTavern — NSFW content available!', 'success');
         } else {
             showToast('Connected, but NSFW content not detected. Check that your content preferences are enabled on character-tavern.com, or your session may be expired.', 'warning', 6000);
@@ -1197,9 +1205,11 @@ async function saveCookieAndConnect(cookieStr) {
 
         ctCurrentPage = 1;
         loadCharacters(false);
+        return true;
     } catch (err) {
         console.error('[CTAuth] Cookie save error:', err);
         showToast(`Connection error: ${err.message}`, 'error');
+        return false;
     } finally {
         ctLoginInProgress = false;
         updateCtLoginUI();
@@ -1441,19 +1451,11 @@ class ChartavernBrowseView extends BrowseView {
                 </p>
                 <p class="browse-login-info">
                     <i class="fa-solid fa-cookie-bite" style="color: var(--accent);"></i>
-                    <strong>Optional:</strong> Sign in, or paste your session cookie, to see NSFW-tagged content.
+                    <strong>Optional:</strong> Paste your session cookies to see NSFW-tagged content.
                 </p>
 
                 <!-- Session status -->
                 <div id="ctSessionStatus" class="pyg-auth-status" style="display:none;"></div>
-
-                <!-- In the CL app: sign in on the site itself; CL keeps the session alive after -->
-                <div id="ctAppSigninRow" class="browse-app-signin" style="display:none;">
-                    <button id="ctAppSigninBtn" class="action-btn primary">
-                        <i class="fa-solid fa-right-to-bracket"></i> Sign in on CharacterTavern
-                    </button>
-                    <p class="browse-app-signin-hint">Opens CharacterTavern's own sign-in page. Sign in there, then tap Done. CL keeps you signed in after that.</p>
-                </div>
 
                 <!-- Cookie form (requires cl-helper plugin) -->
                 <div class="pyg-login-section">

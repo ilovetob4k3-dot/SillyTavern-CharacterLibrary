@@ -47,6 +47,10 @@ const {
 // ========================================
 
 let jannyCharacters = [];
+// Wired once per page: the grid's delegated handlers (cleared on a new DOM) and the preview and
+// sign-in boxes, which persist across source switches.
+let delegatesInitialized = false;
+let modalEventsAttached = false;
 let jannyCurrentPage = 1;
 let jannyHasMore = true;
 let jannyIsLoading = false;

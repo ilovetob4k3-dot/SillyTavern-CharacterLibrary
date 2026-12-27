@@ -2517,7 +2517,7 @@ https://jannyai.com/characters/uuid_slug
                         </div>
 
                         <!-- ChubAI provider settings -->
-                        <details class="settings-provider-section">
+                        <details class="settings-provider-section" id="settingsChubSection">
                             <summary>
                                 <i class="fa-solid fa-cloud-arrow-down provider-icon"></i> ChubAI
                                 <i class="fa-solid fa-chevron-right provider-chevron"></i>
@@ -2525,6 +2525,13 @@ https://jannyai.com/characters/uuid_slug
                             <div class="settings-provider-body">
                                 <div class="settings-group">
                                     <div class="settings-group-title"><i class="fa-solid fa-key"></i> Authentication</div>
+                                    <!-- Inside the CL app: log in on chub.ai itself (app-signin.js) -->
+                                    <div class="settings-row" id="settingsChubAppSigninRow" style="display:none;">
+                                        <button id="settingsChubAppSigninBtn" class="action-btn primary" type="button">
+                                            <i class="fa-solid fa-right-to-bracket"></i> Sign in on Chub
+                                        </button>
+                                        <span class="settings-hint">Opens chub.ai in the app. Log in there, then tap Done. If Chub stops taking the token later, CL takes the new one from there by itself.</span>
+                                    </div>
                                     <div class="settings-row">
                                         <label for="settingsChubToken">URQL Token:</label>
                                         <div class="settings-input-group">
@@ -2538,7 +2545,7 @@ https://jannyai.com/characters/uuid_slug
                                         <label>
                                             <input type="checkbox" id="settingsRememberToken" checked> Remember token
                                         </label>
-                                        <span class="settings-hint">Token location: DevTools → Application → Cookies → "__Secure-next-auth.session-token"</span>
+                                        <span class="settings-hint">On a computer: chub.ai → DevTools → Application → Local Storage → copy the value of URQL_TOKEN.</span>
                                     </div>
                                 </div>
                                 <div class="settings-group">
@@ -2835,6 +2842,13 @@ https://jannyai.com/characters/uuid_slug
                                 </div>
                                 <div class="settings-group" id="ctSettingsFields">
                                     <div class="settings-group-title"><i class="fa-solid fa-cookie-bite"></i> Session Cookies</div>
+                                    <!-- Inside the CL app: sign in on CharacterTavern itself (app-signin.js) -->
+                                    <div class="settings-row" id="settingsCtAppSigninRow" style="display:none;">
+                                        <button id="settingsCtAppSigninBtn" class="action-btn primary" type="button">
+                                            <i class="fa-solid fa-right-to-bracket"></i> Sign in on CharacterTavern
+                                        </button>
+                                        <span class="settings-hint">Opens CharacterTavern's own sign-in page in the app. Sign in there, then tap Done. CL keeps you signed in after that.</span>
+                                    </div>
                                     <div class="settings-row">
                                         <label for="settingsCtCookie">Cookie String:</label>
                                         <div class="settings-input-group">
@@ -2846,7 +2860,7 @@ https://jannyai.com/characters/uuid_slug
                                                 <i class="fa-solid fa-check"></i>
                                             </button>
                                         </div>
-                                        <span class="settings-hint">Paste your session cookie from DevTools → Application → Cookies. Expires after ~10 days. Required for NSFW content visibility.</span>
+                                        <span class="settings-hint">On a computer: paste your session cookie from DevTools → Application → Cookies. Required for NSFW content visibility.</span>
                                     </div>
                                     <div class="settings-row">
                                         <span class="settings-hint" id="ctSessionTimer" style="display:none;"></span>
@@ -3700,8 +3714,8 @@ https://jannyai.com/characters/uuid_slug
     <div id="toastContainer" class="toast-container"></div>
 
     <!-- Scripts -->
-    <script src="library.js?v=201"></script>
-    <script type="module" src="../modules/module-loader.js?v=53"></script>
+    <script src="library.js?v=202"></script>
+    <script type="module" src="../modules/module-loader.js?v=54"></script>
     <script src="library-mobile.js?v=27"></script>
 </body>
 </html>

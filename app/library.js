@@ -2019,6 +2019,16 @@ async function stopJanitoraiManagedBrowser(btn, after) {
  * @param {Function} [afterNav] - runs 100ms after the section click (deep-link extras)
  * @returns {boolean} false when the settings button is missing (embedded contexts)
  */
+/** Opens Settings on the Online tab with one source's section (a <details> id) open and in view. */
+function openSettingsToProvider(detailsId) {
+    return openSettingsToSection('online', () => {
+        const section = document.getElementById(detailsId);
+        if (!section) return;
+        section.open = true;
+        section.scrollIntoView({ block: 'start' });
+    });
+}
+
 function openSettingsToSection(section, afterNav) {
     const btn = document.getElementById('gallerySettingsBtn');
     if (!btn) return false;
@@ -2672,6 +2682,12 @@ function setupSettingsModal() {
         if (pygmalionPasswordInput) pygmalionPasswordInput.value = getSetting('pygmalionPassword') || '';
         if (pygmalionRememberCredsCheckbox) pygmalionRememberCredsCheckbox.checked = getSetting('pygmalionRememberCredentials') || false;
         if (ctCookieInput) ctCookieInput.value = getSetting('ctCookie') || '';
+        // Sign in on CharacterTavern / Chub: only inside a CL app build with the sign-in window
+        const inApp = !!window.clAppSigninAvailable?.();
+        for (const id of ['settingsCtAppSigninRow', 'settingsChubAppSigninRow']) {
+            const row = document.getElementById(id);
+            if (row) row.style.display = inApp ? '' : 'none';
+        }
         if (ctAutoKeepAliveCheckbox) ctAutoKeepAliveCheckbox.checked = getSetting('ctAutoKeepAlive') !== false;
         renderCtSessionTimer();
         if (wyvernEmailInput) wyvernEmailInput.value = getSetting('wyvernEmail') || '';
@@ -4043,6 +4059,31 @@ function setupSettingsModal() {
             toggleCtCookieBtn.innerHTML = `<i class="fa-solid fa-eye${revealed ? '-slash' : ''}"></i>`;
         };
     }
+
+    // Sign in on the site itself, inside the CL app. The fields take the new sign-in at once, so
+    // Save Settings keeps it instead of writing back what was there before.
+    const wireAppSignin = (btnId, run, after) => {
+        const btn = document.getElementById(btnId);
+        if (!btn) return;
+        btn.addEventListener('click', async () => {
+            if (btn.disabled || typeof run() !== 'function') return;
+            btn.disabled = true;
+            try {
+                if (await run()()) after();
+            } finally {
+                btn.disabled = false;
+            }
+        });
+    };
+    wireAppSignin('settingsCtAppSigninBtn', () => window.ctSignInThroughApp, () => {
+        if (ctCookieInput) ctCookieInput.value = getSetting('ctCookie') || '';
+        renderCtSessionTimer();
+    });
+    wireAppSignin('settingsChubAppSigninBtn', () => window.chubSignInThroughApp, () => {
+        chubTokenInput.value = getSetting('chubToken') || '';
+        const remember = document.getElementById('settingsRememberToken');
+        if (remember) remember.checked = true;
+    });
 
     // Passive expiry timer for CT's sliding 10-day session. Reads cl-helper's last-snapshotted
     // Expires (from whatever authed request happened last: keep-alive, browsing, or validate) via
@@ -29613,6 +29654,7 @@ window.showToast = showToast;
 window.showConfirm = showConfirm;
 window.ensureFeatureClHelper = ensureFeatureClHelper;
 window.openSettingsToSection = openSettingsToSection;
+window.openSettingsToProvider = openSettingsToProvider;
 window.providerStatusBadgeHtml = providerStatusBadgeHtml;
 window.savePresetPicker = savePresetPicker;
 window.escapeHtml = escapeHtml;
