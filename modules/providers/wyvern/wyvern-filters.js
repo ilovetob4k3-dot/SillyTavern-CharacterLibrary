@@ -11,11 +11,13 @@ import { num, reduceCommon, chipList } from '../filter-sheet/sheet-kit.js';
 export const WY_TAG_KEYS = Object.freeze({ inc: 'tags', exc: 'notTags' });
 const MAX_TAGS = 20;
 
+// Popular is Wyvern's trending list, about 30 cards in all (28 SFW in December 2026), so it is
+// not the default: Top chatted ranks the whole catalogue.
 export const WY_SORTS = [
-    { value: 'popular', label: 'Popular' },
-    { value: 'created_at', label: 'Recent' },
-    { value: 'votes', label: 'Top liked' },
     { value: 'messages', label: 'Top chatted' },
+    { value: 'votes', label: 'Top liked' },
+    { value: 'created_at', label: 'Recent' },
+    { value: 'popular', label: 'Popular now (about 30 cards)' },
     { value: 'nsfw-popular', label: 'Popular NSFW' },
     { value: 'recommended', label: 'Recommended for you' },
     { value: 'relevance', label: 'Best match' },
@@ -41,7 +43,7 @@ export const wyOrdered = (sort) => ORDERED.has(sort);
 export const WY_DEFAULT_STATE = Object.freeze({
     view: 'browse',
     q: '',
-    sort: 'popular',
+    sort: 'messages',
     order: 'desc',
     tags: [],
     notTags: [],

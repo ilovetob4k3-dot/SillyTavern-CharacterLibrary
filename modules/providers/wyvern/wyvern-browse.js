@@ -61,7 +61,7 @@ let wyvernCurrentPage = 1;
 let wyvernHasMore = true;
 let wyvernIsLoading = false;
 let wyvernLoadGeneration = 0;
-let wyvernCurrentSort = 'popular';
+let wyvernCurrentSort = 'messages'; // WY_DEFAULT_STATE's
 let wyvernCurrentSearch = '';
 let wyvernSelectedChar = null;
 let wyvernToken = null;
@@ -434,12 +434,12 @@ class WyvernBrowseView extends BrowseView {
     getSettingsConfig() {
         return {
             browseSortOptions: [
-                { value: 'popular', label: 'Popular' },
+                { value: 'messages', label: 'Top chatted' },
+                { value: 'votes', label: 'Top liked' },
+                { value: 'created_at', label: 'Recent' },
+                { value: 'popular', label: 'Popular now (about 30 cards)' },
                 { value: 'nsfw-popular', label: 'Popular NSFW' },
                 { value: 'recommended', label: 'Recommended' },
-                { value: 'created_at', label: 'New' },
-                { value: 'votes', label: 'Most Likes' },
-                { value: 'messages', label: 'Most Messages' },
             ],
             viewModes: [
                 { value: 'browse', label: 'Browse' },
@@ -804,7 +804,7 @@ class WyvernBrowseView extends BrowseView {
             wyvernFilterHasLorebook = false;
             wyvernFilterHasAltGreetings = false;
             wyvernNsfwEnabled = false;
-            wyvernCurrentSort = 'popular';
+            wyvernCurrentSort = 'messages';
             wyvernViewMode = 'browse';
             wyvernCreatorFilter = null;
             wyvernSelectedChar = null;

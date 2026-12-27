@@ -32,6 +32,7 @@ export function wyvernSheetSpec(view, ctx) {
                     help: (s) => {
                         if (s.sort === 'recommended') return signedIn ? 'Picked for your Wyvern account. It takes no words, tags or filters.' : 'Needs you logged in to Wyvern.';
                         if (s.sort === 'relevance') return 'Ranks by how well cards match your words.';
+                        if (s.sort === 'popular') return 'Wyvern’s trending list is short: about 30 cards in all. Top chatted ranks the whole catalogue.';
                         return null;
                     },
                 },
@@ -85,7 +86,7 @@ export function wyvernSheetSpec(view, ctx) {
     return {
         title: 'Search & filters',
         searchLabel: 'Search Wyvern',
-        defaultLine: 'Popular · SFW only',
+        defaultLine: 'Top chatted · SFW only',
         sections,
         reduce: (state, action) => reduceWy(state, action, { catalogue: ctx.catalogue() || [] }),
         lookups: (state) => ({ tags: wyTagRows(state, ctx.catalogue(), state._ui?.text?.tags) }),

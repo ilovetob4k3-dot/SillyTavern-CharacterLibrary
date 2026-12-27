@@ -9,9 +9,9 @@ import {
 
 const catalogue = [{ tag: 'Female', count: 2369 }, { tag: 'Fantasy', count: 1085 }, { tag: 'AnyPOV', count: 400 }];
 
-test('the default: popular, newest-first order, SFW only, no auth', () => {
+test('the default: Top chatted (the whole catalogue; Popular is Wyvern’s ~30-card trending list), SFW only, no auth', () => {
     const r = wyParams(WY_DEFAULT_STATE);
-    assert.deepEqual(r.params, { limit: '48', page: '1', sort: 'popular', order: 'DESC', rating: 'none' });
+    assert.deepEqual(r.params, { limit: '48', page: '1', sort: 'messages', order: 'DESC', rating: 'none' });
     assert.equal(r.authed, false);
     assert.equal(r.recommended, false);
 });
@@ -50,19 +50,20 @@ test('words: Best match sends no sort; typing picks it and clearing goes back', 
     assert.equal(r.params.q, 'dragon');
     assert.equal('sort' in r.params || 'order' in r.params, false);
     s = reduceWy(s, { type: 'set', key: 'q', value: '' });
-    assert.equal(s.sort, 'popular');
-    assert.equal(normalizeWyState({ sort: 'relevance' }).state.sort, 'popular', 'Best match without words is Popular');
+    assert.equal(s.sort, 'messages');
+    assert.equal(normalizeWyState({ sort: 'relevance' }).state.sort, 'messages', 'Best match without words is the default');
 });
 
 test('Recommended is its own feed; the sorts are the site’s', () => {
-    assert.deepEqual(WY_SORTS.map(s => s.value), ['popular', 'created_at', 'votes', 'messages', 'nsfw-popular', 'recommended', 'relevance']);
+    assert.deepEqual(WY_SORTS.map(s => s.value), ['messages', 'votes', 'created_at', 'popular', 'nsfw-popular', 'recommended', 'relevance']);
+    assert.match(WY_SORTS.find(s => s.value === 'popular').label, /about 30/, 'Popular says it is short');
     assert.equal(wyParams({ ...WY_DEFAULT_STATE, sort: 'recommended' }).recommended, true);
 });
 
 test('normalize: unknown sort and content are dropped; tags are kept as written, each once', () => {
     const { state, dropped } = normalizeWyState({ sort: 'hot', content: 'spicy', tags: ['Female', 'female', ' Fantasy '], order: 'sideways', view: 'elsewhere' });
     assert.deepEqual(dropped.sort(), ['content', 'order', 'sort', 'view']);
-    assert.deepEqual([state.sort, state.content, state.order, state.view], ['popular', 'sfw', 'desc', 'browse']);
+    assert.deepEqual([state.sort, state.content, state.order, state.view], ['messages', 'sfw', 'desc', 'browse']);
     assert.deepEqual(state.tags, ['Female', 'Fantasy']);
 });
 
@@ -75,6 +76,7 @@ test('chips: one per thing set, the rating wish says when it needs an account', 
     const st = { ...WY_DEFAULT_STATE, q: 'elf', sort: 'relevance', tags: ['Female'], notTags: ['NTR'], minTokens: 500, hasNpcs: true, content: 'all', order: 'desc' };
     const labels = wyChips(st).map(c => c.label);
     assert.deepEqual(labels, ['“elf”', '+ Female', '− NTR', '≥ 500 tokens', 'Has NPCs', 'Rating: all — log in to see it', 'Best match']);
+    assert.ok(wyChips({ ...WY_DEFAULT_STATE, sort: 'popular' }).some(c => c.id === 'sort'), 'Popular is no longer the default, so it shows');
     assert.equal(wyChips(st, { signedIn: true }).find(c => c.id === 'content').label, 'Rating: all');
     assert.deepEqual(wyChips(WY_DEFAULT_STATE).map(c => c.label), ['SFW only (default)']);
     const order = wyChips({ ...WY_DEFAULT_STATE, sort: 'created_at', order: 'asc' }).map(c => c.label);
