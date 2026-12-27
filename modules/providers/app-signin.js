@@ -7,9 +7,19 @@
 export const APP_SIGNIN_CLOSED_EVENT = 'jiuguan-signin-closed';
 const READ_PATH = '/plugins/cl-helper/app-signin-read';
 
+/** The app's page bridge: on this window, or on SillyTavern's page when CL is its iframe. */
+function bridgeOf(win) {
+    if (typeof win?.TavernDroidNative?.openSiteBrowser === 'function') return win.TavernDroidNative;
+    try {
+        const top = win?.top;
+        if (top && top !== win && typeof top.TavernDroidNative?.openSiteBrowser === 'function') return top.TavernDroidNative;
+    } catch { /* another origin's top */ }
+    return null;
+}
+
 /** True inside a CL app build that can open a site's sign-in window. */
 export function appSigninAvailable(win = globalThis.window) {
-    return typeof win?.TavernDroidNative?.openSiteBrowser === 'function';
+    return !!bridgeOf(win);
 }
 
 /**
@@ -18,19 +28,22 @@ export function appSigninAvailable(win = globalThis.window) {
  */
 export function openAppSignin(site, win = globalThis.window) {
     if (!appSigninAvailable(win)) return Promise.resolve(false);
+    // CL runs in an iframe of SillyTavern's page; the app may tell the page, the frame, or both
+    const targets = [win];
+    try { if (win.top && win.top !== win) targets.push(win.top); } catch { /* another origin's top */ }
     return new Promise((resolve) => {
-        const onClosed = (e) => {
-            if (e?.detail?.site !== site) return;
-            win.removeEventListener(APP_SIGNIN_CLOSED_EVENT, onClosed);
-            resolve(true);
+        let settled = false;
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            for (const t of targets) t.removeEventListener(APP_SIGNIN_CLOSED_EVENT, onClosed);
+            resolve(value);
         };
-        win.addEventListener(APP_SIGNIN_CLOSED_EVENT, onClosed);
+        const onClosed = (e) => { if (e?.detail?.site === site) finish(true); };
+        for (const t of targets) t.addEventListener(APP_SIGNIN_CLOSED_EVENT, onClosed);
         let opened = false;
-        try { opened = win.TavernDroidNative.openSiteBrowser(site) === true; } catch { opened = false; }
-        if (!opened) {
-            win.removeEventListener(APP_SIGNIN_CLOSED_EVENT, onClosed);
-            resolve(false);
-        }
+        try { opened = bridgeOf(win).openSiteBrowser(site) === true; } catch { opened = false; }
+        if (!opened) finish(false);
     });
 }
 

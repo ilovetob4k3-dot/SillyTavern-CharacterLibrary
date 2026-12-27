@@ -40,6 +40,33 @@ test('open waits for that site’s window to close, then lets go of the listener
     assert.equal(win.listeners.size, 0);
 });
 
+test('inside SillyTavern’s page CL is an iframe: the close heard on the top page counts, once', async () => {
+    const top = fakeWindow({ bridge: false });
+    const frame = fakeWindow();
+    frame.top = top;
+    let answers = 0;
+    const p = openAppSignin('chub', frame).then(v => { answers += v ? 1 : 0; });
+    top.close('chub'); // the app told only the top page
+    await Promise.race([p, new Promise(r => setTimeout(r, 50))]);
+    assert.equal(answers, 1, 'heard through the top page');
+    top.close('chub');
+    frame.close('chub');
+    await Promise.resolve();
+    assert.equal(answers, 1, 'and only once');
+    assert.equal(top.listeners.size + frame.listeners.size, 0, 'both listeners let go');
+});
+
+test('a bridge only on the top page is used from the frame', async () => {
+    const top = fakeWindow();
+    const frame = fakeWindow({ bridge: false });
+    frame.top = top;
+    assert.equal(appSigninAvailable(frame), true);
+    const p = openAppSignin('chartavern', frame);
+    assert.deepEqual(top.opened, ['chartavern']);
+    top.close('chartavern');
+    assert.equal(await p, true);
+});
+
 test('a window the app would not open answers false at once', async () => {
     const win = fakeWindow({ opens: false });
     assert.equal(await openAppSignin('chub', win), false);
